@@ -13,12 +13,16 @@ analysis (like mq.py), not a pipeline stage.
      level, each foe is beaten by somebody. The Champion's team follows your
      starter, so a six without a starter line takes the starter whose Champion
      it beats lowest (reported).
-  4. The best of those sixes are re-run through the real League simulation
-     (sections.solve_section: cumulative damage, PP, the League's items and
-     tactics), then replayed with real rolls (clear_rate): a six clears at the
-     lowest shared level that wins CLEAR_RATE of its replays.
+  4. For each of the tab's eight yes/no filter combinations (trades, must hold
+     the starter, legendary birds) its best CANDIDATES_PER_COMBO sixes are
+     re-run through the real League simulation (sections.solve_section:
+     cumulative damage, PP, the League's items and tactics), then replayed with
+     real rolls (clear_rate): a six clears at the lowest shared level that wins
+     CLEAR_RATE of its replays. Each combination keeps its SHOW_PER_COMBO
+     lowest clears.
 
-Usage:  LGMAX_VERSION=lg python3 league_sets.py [--sim N]   (N sixes simulated)
+Usage:  LGMAX_VERSION=lg python3 league_sets.py
+        (LGMAX_LEAGUE_DRY=1 only reports how many sixes it would simulate)
 Writes data/league_sets_<v>.json.
 """
 import json, os, sys, time, itertools, collections, math, random
@@ -194,11 +198,11 @@ def required(foes):
             for st in STARTERS}
 
 
-def covers_at(level, cand, mk, need, moon_cap, copies):
+def covers_at(level, cand, mk, need, moon_cap, copies, must=frozenset()):
     """Every legal six of `cand` whose members, all at `level`, beat every foe
     in `need` under some hand-out of the one-copy TMs: [(six, hand-out)].
     Depth-first in a fixed order, pruned by what the remaining lines could still
-    cover even with every TM."""
+    cover even with every TM. With `must`, the six holds at least one of those lines."""
     m = [mk[t][level][2] for t in cand]
     n = len(cand)
     reach = [0] * (n + 1)                   # union of masks from i on
@@ -206,9 +210,12 @@ def covers_at(level, cand, mk, need, moon_cap, copies):
     root = [C.line_root(t) for t in cand]
     grp = [C.exclusive_group(t) for t in cand]
     moon = [t in S.MOON_EVOS for t in cand]
+    last_must = max((j for j, t in enumerate(cand) if t in must), default=-1)
     out = []
     def dfs(i, picked, got, roots, groups, moons):
         left = 6 - len(picked)
+        if must and (left == 0 or i > last_must) and not any(cand[j] in must for j in picked):
+            return
         if left == 0:
             if got & need == need:
                 six = tuple(cand[j] for j in picked)
@@ -228,10 +235,11 @@ def covers_at(level, cand, mk, need, moon_cap, copies):
     return out
 
 
-def all_covers(table, foes, starter, exclude=frozenset()):
+def all_covers(table, foes, starter, exclude=frozenset(), must=frozenset()):
     """{six (sorted tuple): min shared level} against the League you face having
     picked `starter` (its Champion team), listed level by level until LIST_CAP.
-    A six holds this starter's line or none, and none of the `exclude` lines.
+    A six holds this starter's line or none, none of the `exclude` lines, and
+    (when given) at least one of the `must` lines.
     Returns (sets, counts, last level)."""
     mk = masks(table, foes)
     need = required(foes)[starter]
@@ -242,7 +250,7 @@ def all_covers(table, foes, starter, exclude=frozenset()):
         cand = [t for t in table if C.starter_of(t) in (None, starter) and mk[t][lv][2]
                 and t not in exclude]
         new = 0
-        for six, plan in covers_at(lv, cand, mk, need, moon_cap, copies):
+        for six, plan in covers_at(lv, cand, mk, need, moon_cap, copies, must):
             key = tuple(sorted(six))
             if key not in found:
                 found[key] = (lv, plan); new += 1
@@ -254,23 +262,50 @@ def all_covers(table, foes, starter, exclude=frozenset()):
 
 
 # ------------------------------------------------------------------ step 4
-SIM_TOP = int(os.environ.get("LGMAX_SIM_TOP", 1200))   # sixes simulated, split per starter
+# The League tab filters by three yes/no choices -- trade evolutions allowed,
+# must hold my starter, legendary birds allowed -- and for each of those eight
+# combinations it shows the SHOW_PER_COMBO sixes that clear lowest. Clear levels
+# come only from the full simulation (~10 s a six), and tens of thousands of
+# sixes tie on the 1v1 screen, so each combination simulates its best
+# CANDIDATES_PER_COMBO by screen rank and keeps the lowest-clearing
+# SHOW_PER_COMBO of them. The combinations overlap, so one six is simulated once
+# however many it belongs to.
+SHOW_PER_COMBO = 100
+CANDIDATES_PER_COMBO = int(os.environ.get("LGMAX_LEAGUE_CANDIDATES", 150))
 RANK_LEVEL = 50      # the 1v1 margin that orders sixes for the full simulation
-# Share of each starter's simulated sixes held for teams without a legendary bird.
-# Ranking by screen level alone let the birds crowd them out: picking Squirtle,
-# the Champion's Venusaur (L63) is beaten one on one only by Moltres until L48
-# and by no other line until L50, so all 33k sixes listed by the L46 cap held a
-# bird and the League tab's "no birds" filter showed nothing for that path.
-BIRDLESS_SHARE = 0.25
+# combination index bits (also the payload's per-row mask, read by the app):
+# 4 = no trades, 2 = must hold the starter line, 1 = no legendary bird
+COMBOS = range(8)
 
-def pick_for_sim(ranked, per_top, birdless):
-    """The top `per_top` of `ranked` (best first), with up to BIRDLESS_SHARE of
-    them held for the best bird-free sixes (fewer when fewer exist); rank order kept."""
-    keep = {kv[0] for kv in [kv for kv in ranked if birdless(kv[0])][:int(per_top * BIRDLESS_SHARE)]}
-    for kv in ranked:
-        if len(keep) >= per_top: break
-        keep.add(kv[0])
+def in_combo(idx, fl):
+    """Whether a six with flags() `fl` is allowed under combination `idx`."""
+    return (not (idx & 4 and fl["trade"]) and not (idx & 2 and not fl["starterLine"])
+            and not (idx & 1 and fl["bird"]))
+
+def combo_lines(idx, starter, table, avail):
+    """(exclude, must) line sets that list only combination `idx`'s sixes."""
+    exclude = set()
+    if idx & 4: exclude |= {t for t in table if (avail.get(t) or {}).get("requiresTrade")}
+    if idx & 1: exclude |= {t for t in table if t in S.NO_TEAM_SPECIES}
+    must = {t for t in table if C.starter_of(t) == starter} if idx & 2 else set()
+    return frozenset(exclude), frozenset(must)
+
+def pick_for_sim(ranked, fl):
+    """The union, in rank order, of every combination's best CANDIDATES_PER_COMBO."""
+    keep = set()
+    for idx in COMBOS:
+        keep.update([six for six, _v in ranked if in_combo(idx, fl[six])][:CANDIDATES_PER_COMBO])
     return [kv for kv in ranked if kv[0] in keep]
+
+def shown_combos(rows):
+    """Mark each cleared row with the combinations whose SHOW_PER_COMBO lowest
+    clears it is among (row["combos"], a bitmask over COMBOS)."""
+    for r in rows: r["combos"] = 0
+    order = sorted((r for r in rows if r["clearLevel"]),
+                   key=lambda r: (r["clearLevel"], r.get("faints", 0), r.get("turns", 0), r["six"]))
+    for idx in COMBOS:
+        for r in [r for r in order if in_combo(idx, r)][:SHOW_PER_COMBO]:
+            r["combos"] |= 1 << idx
 
 def _member_costs(t, lv, table, plan):
     """A line's per-foe costs at lv with the one-copy TMs `plan` gives it."""
@@ -488,7 +523,7 @@ def simulate(ranked):
 
 
 # ------------------------------------------------------------------ caching
-# A full run is ~20 minutes per version, so build.sh's step reuses the last
+# A full run is ~3 hours per version, so build.sh's step reuses the last
 # result when nothing it reads has changed (training.py does the same).
 INPUT_MODULES = ("league_sets.py", "engine.py", "abilities.py", "sections.py", "optimize.py",
                  "core.py", "progression.py", "constraints.py", "tms.py", "tactics.py",
@@ -507,7 +542,7 @@ def inputs_hash():
     for name in INPUT_DATA:
         p = os.path.join(S.OUT, name)
         if os.path.exists(p): h.update(name.encode()); h.update(open(p, "rb").read())
-    h.update(f"{E.VERSION}|{SIM_TOP}|{LIST_CAP}|{BIRDLESS_SHARE}|{CLEAR_RATE}|{TRIALS}|{ABOVE_SLACK}|{os.environ.get('LGMAX_POKEFIRERED', '')}".encode())
+    h.update(f"{E.VERSION}|{SHOW_PER_COMBO}|{CANDIDATES_PER_COMBO}|{LIST_CAP}|{CLEAR_RATE}|{TRIALS}|{ABOVE_SLACK}|{os.environ.get('LGMAX_POKEFIRERED', '')}".encode())
     return h.hexdigest()
 
 
@@ -544,39 +579,46 @@ if __name__ == "__main__":
     need = required(foes)
     tbl = {t: {lv: rows[lv] for lv in LEVELS} for t, rows in table.items()}
     name = lambda t: E.SPECIES[t]["name"]
-    per_top = max(1, SIM_TOP // len(STARTERS))
     report = {"version": E.VERSION, "inputsHash": want, "levels": [LEVELS[0], LEVELS[-1]],
               "starters": {}}
     order = os.environ.get("LGMAX_LEAGUE_STARTERS", " ".join(STARTERS)).split()
     for st in order:
         found, counts, last = all_covers(table, foes, st)
-        birds = frozenset(t for t in table if t in S.NO_TEAM_SPECIES)
-        birdless = lambda six: not birds.intersection(six)
         listed = len(found)
-        n_free = sum(1 for six in found if birdless(six))
-        if n_free < per_top * BIRDLESS_SHARE:
-            # the cap stopped the listing before bird-free sixes appear: list them
-            # on their own (levels already listed find nothing new; earlier wins)
-            free, _c, free_last = all_covers(table, foes, st, exclude=birds)
-            for six, v in free.items():
-                found.setdefault(six, v)
-            n_free = sum(1 for six in found if birdless(six))
-            print(f"[{st}] bird-free sixes: {n_free} (listed through L{free_last})", flush=True)
+        fl = {six: flags(six, st, avail) for six in found}
+        for idx in COMBOS:
+            if sum(1 for six in found if in_combo(idx, fl[six])) >= CANDIDATES_PER_COMBO:
+                continue
+            # the cap stopped the listing before enough of this combination's
+            # sixes appeared (Moltres crowds Squirtle's out): list them on their
+            # own (levels already listed find nothing new; earlier wins)
+            exclude, must = combo_lines(idx, st, table, avail)
+            extra, _c, extra_last = all_covers(table, foes, st, exclude=exclude, must=must)
+            for six, v in extra.items():
+                if six not in found:
+                    found[six] = v; fl[six] = flags(six, st, avail)
+            print(f"[{st}] combination {idx}: "
+                  f"{sum(1 for six in found if in_combo(idx, fl[six]))} sixes "
+                  f"(listed through L{extra_last})", flush=True)
+        n_free = sum(1 for six in found if not fl[six]["bird"])
         # rank by the screen's own hand-out (cheap), then complete the hand-out
         # only for the sixes that go on to the full simulation
         ranked = sorted(found.items(), key=lambda kv: (
             kv[1][0], margin(kv[0], tbl, need[st], foes, kv[1][1]), kv[0]))
         top = [(six, st, lv, full_plan(six, plan, tbl, need[st], foes))
-               for six, (lv, plan) in pick_for_sim(ranked, per_top, birdless)]
-        print(f"[{st}] {len(found)} sixes through L{last}; simulating the top {len(top)}", flush=True)
+               for six, (lv, plan) in pick_for_sim(ranked, fl)]
+        print(f"[{st}] {len(found)} sixes through L{last}; simulating {len(top)} "
+              f"(the best {CANDIDATES_PER_COMBO} of each filter combination)", flush=True)
+        if os.environ.get("LGMAX_LEAGUE_DRY") == "1": continue
         sims = simulate(top)
         rows = [{"six": [name(t) for t in six], "species": list(six), "screenLevel": lv1,
                  "margin": margin(six, tbl, need[st], foes, plan),
                  "tms": {E.MOVES[mv]["name"]: [name(t) for t in h] for mv, h in plan.items()},
                  "clearLevel": lv, **flags(six, st, avail), **(info or {})}
                 for (six, _st, lv1, plan), (_s, lv, info) in zip(top, sims)]
-        rows.sort(key=lambda r: (r["clearLevel"] is None, r["clearLevel"] or 0,
-                                 r.get("faints", 0), r.get("turns", 0)))
+        shown_combos(rows)
+        rows = [r for r in rows if r["combos"]]
+        rows.sort(key=lambda r: (r["clearLevel"], r.get("faints", 0), r.get("turns", 0)))
         cleared = sorted(((six, plan, lv) for (six, _st, _l1, plan), (_s, lv, _i)
                           in zip(top, sims) if lv), key=lambda c: (c[2], c[0]))
         report["starters"][st] = {"listed": listed, "listedThrough": last,
@@ -588,5 +630,7 @@ if __name__ == "__main__":
             tms = "; ".join(f"{m}: {', '.join(h)}" for m, h in r["tms"].items())
             print(f"  L{r['clearLevel']}  {', '.join(r['six'])}  (faints {r.get('faints')}, "
                   f"screen L{r['screenLevel']}; TMs {tms or 'none'})", flush=True)
+    if os.environ.get("LGMAX_LEAGUE_DRY") == "1":
+        sys.exit(0)        # a dry run only reports how many sixes it would simulate
     json.dump(report, open(out_path, "w"), indent=1)
     print(f"done ({time.time() - t0:.0f}s)", flush=True)

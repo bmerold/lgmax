@@ -4517,6 +4517,9 @@ function renderMoney(){
    (outcome 1 finished it, 0 wore it down, -1 knocked out before moving).
    r[8] is the % of League replays (real accuracy, damage and item rolls) the six won at its
    clear level, r[9] how many replays ran there; faints and turns are the replays' means.
+   r[10] marks the filter combinations (trades allowed? must hold the starter? birds allowed?)
+   whose 100 lowest clears hold this six: bit index 4 no trades | 2 starter | 1 no bird.
+   The tab shows exactly the current combination's rows; the other filters narrow those.
    Pokémon filters go both ways: `inc` sixes must hold every one, `exc` sixes must hold none,
    so "no Zapdos" is one click instead of including everyone else. Birds are tri-state
    ("any" | "none" | "only") because "no birds" and "a bird" are both common asks. */
@@ -4556,14 +4559,16 @@ function lgMember([n, moves, beats]){
 const LG_COLS = [["clear", "Clears at", r => r[1] || 999], ["rate", "Wins", r => -(r[8] || 0)],
                  ["faints", "Faints", r => r[2]],
                  ["turns", "Turns", r => r[3]], ["screen", "1v1 level", r => r[4]]];
-function leagueRows(blk, st){
+// The rows of the current yes/no combination (league_sets.COMBOS): its 100 lowest clears.
+// "At least one bird" narrows the birds-allowed combination rather than having its own.
+function leagueComboRows(blk){
   const allowTrade = lg.trades == null ? trading : lg.trades;
-  return blk.rows.filter(r => {
-    const names = r[0].map(str), f = r[6];
-    if (!allowTrade && (f & 1)) return false;
-    if (lg.birds === "none" && (f & 2)) return false;
-    if (lg.birds === "only" && !(f & 2)) return false;
-    if (lg.starterLine && !(f & 4)) return false;
+  const bit = 1 << ((allowTrade ? 0 : 4) | (lg.starterLine ? 2 : 0) | (lg.birds === "none" ? 1 : 0));
+  return blk.rows.filter(r => (r[10] & bit) && !(lg.birds === "only" && !(r[6] & 2)));
+}
+function leagueRows(blk, st){
+  return leagueComboRows(blk).filter(r => {
+    const names = r[0].map(str);
     if ((r[1] || 999) > lg.max) return false;
     for (const n of lg.inc) if (!names.includes(n)) return false;
     for (const n of lg.exc) if (names.includes(n)) return false;
@@ -4581,7 +4586,7 @@ function renderLeague(){
                       || a[2] - b[2] || a[3] - b[3]);
   // species chips: everyone who appears in a six, with how many sixes hold them
   const freq = {};
-  blk.rows.forEach(r => r[0].forEach(i => { const n = str(i); freq[n] = (freq[n] || 0) + 1; }));
+  leagueComboRows(blk).forEach(r => r[0].forEach(i => { const n = str(i); freq[n] = (freq[n] || 0) + 1; }));
   const other = lg.mode === "inc" ? "exclude" : "must include";
   const q = lg.find.trim().toLowerCase();
   const chips = Object.keys(freq).sort((a, b) => freq[b] - freq[a] || a.localeCompare(b))
@@ -4613,7 +4618,8 @@ function renderLeague(){
     <section class="card">
       <div class="card-h"><h2>Teams that clear the Elite Four</h2>
         <span class="note">${blk.listed.toLocaleString()} sixes cover your League one-on-one by L${blk.through};
-          the best ${blk.simulated.toLocaleString()} were run through the full League fight</span></div>
+          the best ${blk.simulated.toLocaleString()} across all filter settings were run through the full
+          League fight, and the 100 that clear lowest for your settings are listed</span></div>
       <div class="lg-filters">
         <div class="lg-row"><span class="lg-lab">Champion</span>
           ${STARTERS.map(s2 => `<button class="chip" data-lgstarter="${s2}" aria-pressed="${s2 === st}">you chose ${esc(s2)}</button>`).join("")}</div>

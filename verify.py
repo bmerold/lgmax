@@ -740,6 +740,21 @@ if os.path.exists(_lsp):
                    if any(_r["clearLevel"] for _r in _blk["sixes"]) and not _blk.get("aboveClear")]
     check("a League-tab six still wins its replays one and two levels above its clear level",
           not _ls_above and not _ls_noabove, str((_ls_noabove, _ls_above[:3])))
+    # The tab shows, per yes/no filter combination (trades, must hold the starter,
+    # birds), that combination's SHOW_PER_COMBO lowest clears (row "combos" bits).
+    # Every shipped row is shown somewhere, only where its flags allow it, no
+    # combination lists more than its quota, and none comes up empty.
+    _ls_combo = []
+    for _st, _blk in json.load(open(_lsp))["starters"].items():
+        for _i in _LS.COMBOS:
+            _in = [_r for _r in _blk["sixes"] if _r.get("combos", 0) >> _i & 1]
+            if not _in or len(_in) > _LS.SHOW_PER_COMBO:
+                _ls_combo.append((_st, _i, len(_in)))
+            _ls_combo += [(_st, _i, _r["six"]) for _r in _in
+                          if not _r["clearLevel"] or not _LS.in_combo(_i, _r)]
+        _ls_combo += [(_st, "unshown", _r["six"]) for _r in _blk["sixes"] if not _r.get("combos")]
+    check(f"each League-tab filter combination lists at most {_LS.SHOW_PER_COMBO} clearing sixes it allows, and some",
+          not _ls_combo, str(_ls_combo[:4]))
 
 # ------------------------------------------------------------------ walk order
 # The completionist route decides the order battles happen in, and the

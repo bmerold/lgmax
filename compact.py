@@ -3,7 +3,7 @@
 single self-contained page. Same information, far fewer bytes: repeated object
 keys become positional arrays, and shared strings become indices into pools.
 """
-import base64, json, os, re
+import base64, json, os, re, sys
 import engine, progression, capture
 progression.use_evo_timing()     # the evolution-timing plan sections.py solved under
 
@@ -662,11 +662,19 @@ def main():
     #   (appended) clearRate = % of the League replays (league_sets.TRIALS, real
     #   rolls) the six won at its clear level; faints/battleTurns are their means
     #   [r[8]], and trials = how many replays were run there [r[9]]
+    #   (appended) combos = bitmask of the filter combinations whose lowest
+    #   league_sets.SHOW_PER_COMBO clears hold this six [r[10]]; bit index =
+    #   4 no trades | 2 must hold the starter line | 1 no legendary bird
     league_sets = {}
     _lp = f"{OUT}/league_sets_{engine.VERSION}.json"
     if os.path.exists(_lp):
         _ls = json.load(open(_lp))
         for _st, _blk in _ls.get("starters", {}).items():
+            # A file written before rows carried "combos" would pack every row as
+            # 0, and the tab (which filters on r[10]) would silently show nothing.
+            if any("combos" not in r for r in _blk["sixes"]):
+                sys.exit(f"{_lp}: League rows lack 'combos' (stale file); rerun "
+                         "league_sets.py with LGMAX_FORCE_LEAGUE=1")
             league_sets[_st] = {
                 "listed": _blk["listed"], "through": _blk["listedThrough"],
                 "simulated": _blk["simulated"],
@@ -678,7 +686,7 @@ def main():
                           [[S(m["name"]), [[S(mv), u] for mv, u in m["moves"]],
                             [[S(o), lv, S(mv), out] for o, lv, mv, out in m["beats"]]]
                            for m in r.get("team", [])],
-                          r.get("clearRate", 0), r.get("trials", 0)]
+                          r.get("clearRate", 0), r.get("trials", 0), r.get("combos", 0)]
                          for r in _blk["sixes"]]}
 
     payload = {"pool": pool, "stages": stages, "encounters": out_encs,
