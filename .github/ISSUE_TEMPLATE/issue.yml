@@ -1,0 +1,45 @@
+name: Issue
+description: Work that fits one session / one PR (size XS, S or M)
+body:
+  - type: textarea
+    id: why
+    attributes:
+      label: Why
+      description: What goes wrong today, or what we gain (1-2 sentences)
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: Scope
+      description: What changes. Add an "Out of scope" line for tempting adjacent work.
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance criteria
+      description: Verifiable checklist
+      value: |
+        - [ ]
+    validations:
+      required: true
+  - type: textarea
+    id: pointers
+    attributes:
+      label: Pointers
+      description: Files (path:line), tables, commands, URLs, related issues, blockers
+  - type: dropdown
+    id: size
+    attributes:
+      label: Size
+      options:
+        - XS (< 30 min)
+        - S (~1-2 hr)
+        - M (~half a day)
+    validations:
+      required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: Notes

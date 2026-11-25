@@ -150,3 +150,16 @@ JSON in `data/`. `tour.py` runs before `sections.py`, so `sections.py` may read 
 
 - Before pushing a non-trivial change, run **`/code-review`** on the diff.
 - Keep functions small and the `verify.py` guards green; those two habits carry most of the load.
+
+## Backlog
+
+Issues follow the shared `brett-skills:issue-standard` skill (installed for this project from
+[bmerold/claude-skills](https://github.com/bmerold/claude-skills) via `.claude/settings.json`):
+one `type:`, one `size:` (XS/S/M; bigger is a `type: pitch`), one of `p1`/`p2`/`p3`, and an `area:`.
+File follow-ups "for later" as issues with the skill rather than leaving them in chat.
+Every issue also goes on the cross-repo board (`gh project item-add 1 --owner bmerold --url <issue>`).
+The pre-launch work is the **Public launch** milestone.
+
+Areas: `area: league` (League tab, `league_sets.py`), `area: app` (`app_template.html`, UI),
+`area: sync` (`sync/worker.js` and the app's sync), `area: pipeline` (the Python build and solver),
+`area: repo` (hygiene, tooling).

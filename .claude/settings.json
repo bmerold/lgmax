@@ -1,0 +1,13 @@
+{
+  "extraKnownMarketplaces": {
+    "claude-skills": {
+      "source": {
+        "source": "github",
+        "repo": "bmerold/claude-skills"
+      }
+    }
+  },
+  "enabledPlugins": {
+    "brett-skills@claude-skills": true
+  }
+}

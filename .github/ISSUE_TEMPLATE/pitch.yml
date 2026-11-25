@@ -1,0 +1,33 @@
+name: Pitch
+description: Bigger than M, or not yet understood. Shape it before splitting into issues.
+labels: ["type: pitch"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: The situation and why it matters now, with a concrete example
+    validations:
+      required: true
+  - type: dropdown
+    id: appetite
+    attributes:
+      label: Appetite
+      description: How much time this is worth (not an estimate)
+      options:
+        - Small batch (1-2 weeks)
+        - Big batch (~6 weeks)
+    validations:
+      required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: Solution sketch
+  - type: textarea
+    id: rabbit_holes
+    attributes:
+      label: Rabbit holes
+  - type: textarea
+    id: no_gos
+    attributes:
+      label: No-gos
