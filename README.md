@@ -2,6 +2,8 @@
 
 ### ▶ Play it live: **https://lgmax.arcane-collectibles.com/**
 
+*Fan project, not affiliated with Nintendo, Game Freak or The Pokémon Company.*
+
 A step-by-step companion for an efficient, 100%-completion playthrough of Pokémon
 LeafGreen. Open it on your phone beside the game: it tells you exactly where to walk,
 which fights are next, the smallest party that clears each stretch, who to teach the
@@ -247,3 +249,9 @@ See `docs/` for the working notes behind each of these.
   one the game would send you to. Because the route heals as it passes each Center, the nearest open
   one is almost always that spot anyway. Teleport is treated like an optional HM — a spare slot or a
   dedicated carrier takes it, never a sacrificed attack.
+
+## License
+
+The code is MIT-licensed (see [LICENSE](LICENSE)). Pokémon names, game data and the map art
+the build renders belong to Nintendo, Game Freak and The Pokémon Company; the pipeline reads them
+from your own checkout of the pret/pokefirered decompilation and the repo does not include them.
