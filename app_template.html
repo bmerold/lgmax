@@ -72,6 +72,7 @@ button{font:inherit;color:inherit}
 .mast-title .dim{color:var(--ink-3);font-weight:500}
 .mast-sub{color:var(--ink-2);max-width:60ch;margin-top:6px;font-size:13.5px}
 .mast-fb{margin-top:6px;font-size:12px}
+.lg-assume{max-width:75ch;margin:4px 0 14px;font-size:12.5px;color:var(--ink-2);line-height:1.5}
 .mast-fb a{color:var(--ink-3)}
 .mast-fb a:hover{color:var(--accent)}
 .mast-right{display:flex;flex-direction:column;gap:12px;align-items:flex-start}
@@ -4637,6 +4638,11 @@ function renderLeague(){
         <span class="note">${blk.listed.toLocaleString()} sixes cover your League one-on-one by L${blk.through};
           the best ${blk.simulated.toLocaleString()} across all filter settings were run through the full
           League fight, and the 100 that clear lowest for your settings are listed</span></div>
+      <p class="lg-assume"><b>These are perfect-play levels.</b> Each replay picks the best line every
+        turn, knowing every foe's team, and spends a bag bought from the marts on the way: X items and
+        setup moves, up to two potions per foe, and Revives and a full heal between Elite Four rooms.
+        Only PP carries through. <b>Clears at</b> is the lowest level that wins at least 90% of 60
+        replays. Played by feel, expect to need a few levels more.</p>
       <div class="lg-filters">
         <div class="lg-row"><span class="lg-lab">Champion</span>
           ${STARTERS.map(s2 => `<button class="chip" data-lgstarter="${s2}" aria-pressed="${s2 === st}">you chose ${esc(s2)}</button>`).join("")}</div>
