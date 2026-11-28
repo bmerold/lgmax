@@ -1,0 +1,26 @@
+name: Report a problem with the site
+description: A wrong number, a bad route step, a broken page — anything that looks off
+labels: ["type: bug", "from: site"]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What looks wrong
+      description: What the site says, and what you saw in the game (or expected)
+    validations:
+      required: true
+  - type: input
+    id: context
+    attributes:
+      label: Your picks
+      description: Filled in by the site's report link (version · starter · trades · approach · tab)
+  - type: textarea
+    id: where
+    attributes:
+      label: Where
+      description: The section, trainer, map or step, if it's about one
+  - type: textarea
+    id: extra
+    attributes:
+      label: Anything else
+      description: Screenshots, your party's levels, the emulator or cartridge you played on

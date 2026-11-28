@@ -71,6 +71,9 @@ button{font:inherit;color:inherit}
 .mast-title{font-size:26px;font-weight:700;line-height:1.1}
 .mast-title .dim{color:var(--ink-3);font-weight:500}
 .mast-sub{color:var(--ink-2);max-width:60ch;margin-top:6px;font-size:13.5px}
+.mast-fb{margin-top:6px;font-size:12px}
+.mast-fb a{color:var(--ink-3)}
+.mast-fb a:hover{color:var(--accent)}
 .mast-right{display:flex;flex-direction:column;gap:12px;align-items:flex-start}
 .mast-stats{display:flex;gap:20px;flex-wrap:wrap;align-items:center}
 .mast-prog{display:flex;align-items:center;gap:9px}
@@ -930,6 +933,8 @@ details.notes[open] summary::after{content:"−"}
         <p class="mast-sub">Every trainer battle and wild encounter in Pokémon LeafGreen, ordered by
           when you can reach it and solved with the Game Boy Advance's own damage formula — plus a
           recommended party for each stretch of the game, with PP and HP counted across it.</p>
+        <p class="mast-fb"><a id="feedbackLink" href="https://github.com/bmerold/lgmax/issues/new?template=report.yml"
+          target="_blank" rel="noopener">Found a wrong number or a bug? Report it ↗</a></p>
       </div>
       <div class="mast-right">
         <div class="starter" id="versionPick" hidden>
@@ -1708,6 +1713,18 @@ document.getElementById("tradeBtns").addEventListener("click", ev => {
   try { seen = !!localStorage.getItem("lgmax-onboarded"); hadUi = !!localStorage.getItem("lgmax-ui"); } catch (e) {}
   if (!seen && !hadUi){ syncPicks(); ob.hidden = false; }
 })();
+
+/* The report link opens the visitor issue form (.github/ISSUE_TEMPLATE/report.yml)
+   with the picks that shape every number on the page, so a report can be reproduced.
+   Only the picks and the tab go in the URL: never the sync key or Dex progress. */
+document.getElementById("feedbackLink").addEventListener("click", ev => {
+  const tab = document.querySelector(`#nav [data-view="${view}"]`);
+  const ctx = [VER_NAME[VER] || VER, starter, trading ? "Trades OK" : "Solo",
+               approach === "max" ? "Maximalist" : "Core six " + approach.slice(5),
+               "tab: " + (tab ? tab.textContent.trim() : view)].join(" · ");
+  ev.currentTarget.href = "https://github.com/bmerold/lgmax/issues/new?template=report.yml"
+    + "&context=" + encodeURIComponent(ctx);
+});
 
 document.getElementById("nav").addEventListener("click", ev => {
   const b = ev.target.closest("[data-view]"); if (!b) return;
