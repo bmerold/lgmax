@@ -157,8 +157,9 @@ Issues follow the shared `brett-skills:issue-standard` skill (installed for this
 [bmerold/claude-skills](https://github.com/bmerold/claude-skills) via `.claude/settings.json`):
 one `type:`, one `size:` (XS/S/M; bigger is a `type: pitch`), one of `p1`/`p2`/`p3`, and an `area:`.
 File follow-ups "for later" as issues with the skill rather than leaving them in chat.
-Every issue also goes on the cross-repo board (`gh project item-add 1 --owner bmerold --url <issue>`).
-The pre-launch work is the **Public launch** milestone.
+Every issue also goes on the cross-repo board, and `brett-skills:work-graph` sets its priority
+and order from the board's Value field and the issue's blocked-by links (don't set `p1`–`p3` by hand).
+The current goal is sharing the site on Reddit: the **Reddit launch** milestone.
 
 Areas: `area: league` (League tab, `league_sets.py`), `area: app` (`app_template.html`, UI),
 `area: sync` (`sync/worker.js` and the app's sync), `area: pipeline` (the Python build and solver),
