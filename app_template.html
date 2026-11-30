@@ -412,7 +412,9 @@ tr.loses{opacity:.62}
 .gtm{font-size:11px;padding:5px 11px;background:var(--surface);color:var(--ink-2);border:none;border-right:1px solid var(--line);cursor:pointer}
 .gtm:last-child{border-right:none}
 .gtm.on{background:var(--good);color:#fff;font-weight:600}
-.grind-tbl{width:calc(100% - 32px);margin:0 16px 8px;border-collapse:collapse;font-size:12px}
+/* the wrap scrolls a grind table sideways on a phone instead of widening the page */
+.grind-wrap{overflow-x:auto;margin:0 16px 8px}
+.grind-tbl{width:100%;border-collapse:collapse;font-size:12px}
 .grind-tbl th,.grind-tbl td{border-bottom:1px solid var(--line);padding:5px 8px;text-align:left;vertical-align:baseline}
 .grind-tbl th{font-size:10px;letter-spacing:.06em;text-transform:uppercase;color:var(--ink-3);font-weight:600}
 .grind-tbl td b{font-variant-numeric:tabular-nums}
@@ -544,6 +546,9 @@ tr.loses{opacity:.62}
 .zoomb:hover,.hdone:hover{color:var(--accent);border-color:var(--accent)}
 .hidedone .side-row.done,.hidedone .rt-row.done,.hidedone .logrow.done{display:none}
 @media(max-width:960px){.mapblock{flex-direction:column}
+  /* stacked, the map box must take the column's width, not the map's: its own
+     overflow-x then scrolls the map instead of the page */
+  .mapblock .mapwrap{align-self:stretch;max-width:100%}
   .mapside{position:static;flex:auto;width:100%;max-height:300px}}
 .mapbox svg{position:absolute;left:0;top:0;pointer-events:none}
 .rpath{fill:none;stroke:#fff;stroke-width:5;stroke-linejoin:round;stroke-linecap:round;opacity:.55}
@@ -924,6 +929,7 @@ details.notes[open] summary::after{content:"−"}
               padding:1px 4px;border-radius:0}
 .foot{color:var(--ink-3);font-size:12px;text-align:center;padding-top:8px;max-width:70ch;
       margin-inline:auto}
+.foot a{color:var(--accent)}
 </style>
 
 <div class="wrap">
@@ -1738,6 +1744,7 @@ document.getElementById("nav").addEventListener("click", ev => {
   VIEWS.forEach(v =>
     document.getElementById("view-" + v).hidden = v !== view);
   if (view === "dex") renderDex();     // reflects whatever you've checked off so far
+  if (view === "play") refitPlayMap(); // its map was fitted while hidden, if at all
   if (view === "money") renderMoney();
   if (view === "league") renderLeague();
   if (view === "cat") renderCatch();
@@ -2249,9 +2256,9 @@ function grindCard(d, L, id){
       ${btn("none", "No TMs", "level-up and HM moves only")}${
         btn("renew", "Renewable TMs", "also restockable Dept.-store / Game Corner TMs")}${
         btn("any", "Any TM", "also single-use TMs — may spend one the plan wants elsewhere")}</div>
-    <table class="grind-tbl">
+    <div class="grind-wrap"><table class="grind-tbl">
       <thead><tr><th>Pokémon</th><th>Best spot</th><th>Turns / level</th><th>Sustain before healing</th><th>Best move</th></tr></thead>
-      <tbody>${rows}</tbody></table>
+      <tbody>${rows}</tbody></table></div>
     <p class="grind-note">The spot balances battle speed against sustainability — “sustain” is how many fights before HP or PP runs out and you head to the nearest Center. It stays with this mon — no switching to a stronger sweeper.</p>
   </section>`;
 }
@@ -3672,6 +3679,9 @@ function fitPlayMap(W, H){
   const wrap = document.getElementById("playMap");
   const holder = document.getElementById("playFit");
   const availW = wrap.clientWidth - 16, availH = wrap.clientHeight - 16;
+  // Hidden (Play rendered from another tab), the viewer measures 0 and the scale
+  // would go negative, flipping the map off-screen; refitPlayMap runs on show.
+  if (availW <= 0 || availH <= 0) return;
   const fitAll = Math.min(availW / W, availH / H);
   let scale, cx = W / 2, cy = H / 2;
   if (PLAY_BBOX){
@@ -3695,14 +3705,14 @@ function fitPlayMap(W, H){
   if (box){ box.style.transformOrigin = "0 0";
             box.style.transform = `translate(${tx}px,${ty}px) scale(${scale})`; }
 }
-window.addEventListener("resize", () => {
-  if (view !== "play") return;
+function refitPlayMap(){
   const ctx = playCtx();
   if (ctx && ctx.node && MAPART[ctx.node.map]){
     const [W, H] = MAPART[ctx.node.map];
     fitPlayMap(W, H);
   }
-});
+}
+window.addEventListener("resize", () => { if (view === "play") refitPlayMap(); });
 
 /* an in-game trade, drawn: the Pokémon you give, an arrow, the one you get */
 function tradeBand(s){
@@ -4450,9 +4460,9 @@ function renderTrain(){
     <div class="train-head">
       ${spr ? `<img src="data:image/png;base64,${spr}" alt="">` : `<span class="pb-ball">◓</span>`}
       <div class="tr-head">${esc(pickSpecies)}</div></div>
-    ${segs.length ? `<table class="grind-tbl it-tbl">
+    ${segs.length ? `<div class="grind-wrap"><table class="grind-tbl it-tbl">
         <thead><tr><th>Levels</th><th>Where</th><th>Turns/lvl</th><th>Sustain before healing</th><th>Wild Pokémon → move</th></tr></thead>
-        <tbody>${rows}</tbody></table>`
+        <tbody>${rows}</tbody></table></div>`
       : `<p class="tr-none">No reachable grind spots for ${esc(pickSpecies)} in range (Lv ${GRIND_RANGE[0]}–${GRIND_RANGE[1]}).</p>`}
     <p class="grind-note">The pick balances battle speed against sustainability: “sustain” is how many fights before HP or PP runs out and you walk to the nearest Center (round-trip shown), and the recommended spot is the one with the least real grind time, not just the fewest turns. Each wild Pokémon there gets the move that beats it fastest.</p>
   </section>`;
