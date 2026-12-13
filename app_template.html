@@ -1,4 +1,18 @@
 <meta charset="utf-8">
+<!-- Content-Security-Policy: defence in depth behind esc() for the page's innerHTML
+     sinks. GitHub Pages sends no custom headers, so it lives in a meta tag, which
+     cannot carry frame-ancestors, report-uri or sandbox (browsers ignore them here).
+     script-src: only the inline scripts the build hashed (inject.py fills
+       them in at build time); an injected script element or javascript: URL won't run. The
+       application/json payload is data, never executed, so it needs no hash.
+     worker-src 'self': sw.js (without it the SW would fall back to script-src).
+     style-src 'unsafe-inline': the rendered HTML uses style="" attributes, which
+       hashes can't cover; style injection can't run script.
+     connect-src: the deployed sync Worker only (SYNC_ENDPOINT_DEFAULT; inject.py
+       fails the build if the two disagree). A custom sync server needs its origin
+       added here and a rebuild.
+     img-src: sprites and map art are data: URIs; icons are same-origin. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src __CSP_SCRIPT_HASHES__; worker-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self' https://lgmax-sync.bmerold.workers.dev; manifest-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>LeafGreen Encounter Atlas</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -4129,7 +4143,7 @@ function renderSyncPanel(){
     </div>
     <div class="sync-sec sync-adv">
       <h4>Advanced — server URL</h4>
-      <div class="sync-p">Point at your deployed sync Worker without rebuilding.</div>
+      <div class="sync-p">Point at another path on the default sync Worker. A different server's origin must first be added to the page's Content-Security-Policy (connect-src) and the page rebuilt.</div>
       <div class="sync-row">
         <input class="sync-in" id="syncUrlIn" placeholder="https://lgmax-sync.…workers.dev"
           value="${esc(SYNC_ENDPOINT)}" autocomplete="off" spellcheck="false">
