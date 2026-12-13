@@ -13,6 +13,7 @@ import progression as P
 P.use_evo_timing()
 import constraints as C
 import world as WORLD
+import script_json
 
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
 fails = []
@@ -1577,7 +1578,13 @@ check("every encounter has an analysis",
 # The Dex tab lists every obtainable species; the payload must carry one entry
 # per obtainable species, each with a National Dex number and a resolvable
 # evolves-from link, so the app's chain-based registration can't dangle.
-_pl = json.load(open(f"{OUT}/payload.json"))
+_pl_text = open(f"{OUT}/payload.json").read()
+_pl = json.loads(_pl_text)
+# The page inlines the payload as the text of a <script> element; a raw "<"
+# (say "</script>" in a name) would end that element and run the rest as markup.
+check("the payload has no raw '<' (script-safe for the page)",
+      script_json.is_script_safe(_pl_text),
+      f"{_pl_text.count('<')} raw '<'")
 _dex, _pool = _pl.get("dex", []), _pl["pool"]
 _dex_names = {_pool[d[1]] for d in _dex}
 check("the dex covers every obtainable species",

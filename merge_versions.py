@@ -10,6 +10,7 @@ teams, the Dex, economy, trades, grind -- is nested under byVersion[<v>] with
 that version's own pool, exactly how the app's _vd()/VER switch reads it.
 """
 import json, os
+import script_json
 
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
 # Pool-independent assets, identical (or a clean union) across versions. Everything
@@ -39,8 +40,7 @@ def main():
     out["versions"] = versions
     out["defaultVersion"] = "lg" if "lg" in versions else versions[0]
 
-    with open(f"{OUT}/payload.json", "w") as f:
-        json.dump(out, f, separators=(",", ":"))
+    script_json.dump(out, f"{OUT}/payload.json")   # inlined in a <script> element
     mb = os.path.getsize(f"{OUT}/payload.json") / 1e6
     print(f"merged payload.json: {mb:.2f} MB  (versions: {', '.join(versions)})")
 

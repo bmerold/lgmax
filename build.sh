@@ -130,7 +130,13 @@ unset LGMAX_VERSION
 python3 merge_versions.py  # data/payload_*.json -> one data/payload.json
 
 python3 - <<'PY'
+import script_json
 tpl = open("app_template.html").read()
-open("app.html", "w").write(tpl.replace("__PAYLOAD__", open("data/payload.json").read()))
+payload = open("data/payload.json").read()
+# merge_versions.py writes it escaped; refuse a page whose payload could close
+# its own <script> element rather than publish it (script_json.py)
+if not script_json.is_script_safe(payload):
+    raise SystemExit("payload.json has a raw '<'; it must be written with script_json")
+open("app.html", "w").write(tpl.replace("__PAYLOAD__", payload))
 print("app.html written")
 PY
