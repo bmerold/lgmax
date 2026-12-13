@@ -27,6 +27,23 @@ const ALLOWED_ORIGINS = new Set([
 const MAX_BODY_BYTES = 256 * 1024; // a full done-list is a few thousand short strings
 const KEY_RE = /^[A-Za-z0-9_-]{8,64}$/;
 
+// Bundle limits. Every field is client-supplied, so each gets a type and a size
+// bound before it can reach the merge (issue #24). The real values are small:
+// `done` holds stop keys like "trainer|TRAINER_X|MAP_Y|12|7|Species" (a few
+// thousand of them across every starter/approach), `dex` holds one boolean per
+// species name (386 at most), `play` is three small section/leg/node indices.
+const MAX_DONE = 20000;           // stop ids; a full run is a few thousand
+const MAX_ID_LEN = 512;           // one stop id; real ones are well under 100 chars
+const MAX_DEX_KEYS = 1000;        // species overrides; the National Dex is 386
+const MAX_DEX_KEY_LEN = 32;       // a species name
+const MAX_CHOICE_LEN = 64;        // starter / approach ("core:<six>") / version
+const MAX_STORED_BYTES = 1024 * 1024; // the merged row; KV allows 25 MiB, a real one is ~100 KiB
+// Newest-wins fields (play, starter, trading, approach, version) follow `ts`, so a
+// `ts` far ahead of the server clock would win every later merge and freeze those
+// fields for the key on every device. Accept a little device clock skew; anything
+// further ahead is clamped to the server's now.
+const MAX_TS_SKEW_MS = 24 * 60 * 60 * 1000;
+
 function corsHeaders(origin) {
   const h = {
     "Access-Control-Allow-Methods": "GET, PUT, OPTIONS",
@@ -43,6 +60,57 @@ function json(body, status, origin) {
     status,
     headers: { "Content-Type": "application/json", ...corsHeaders(origin) },
   });
+}
+
+const isPlainObject = x => x !== null && typeof x === "object" && !Array.isArray(x);
+const isIndex = x => Number.isSafeInteger(x) && x >= 0;
+const isShortString = (x, max) => typeof x === "string" && x.length > 0 && x.length <= max;
+
+// Keep only the well-formed fields of a bundle, in the shape `merge` reads.
+// Returns {bundle, errors}: a PUT with any error is refused outright (400), while
+// a stored row (written by an older Worker) is used with its bad fields dropped.
+// `ts` is never an error, only clamped, so a device with a fast clock still syncs.
+function cleanBundle(b, now) {
+  const errors = [];
+  const out = {};
+  if (!isPlainObject(b)) return { bundle: out, errors: ["bundle must be a JSON object"] };
+  const bad = field => errors.push(`bad ${field}`);
+  const present = field => b[field] !== undefined && b[field] !== null;
+
+  if (present("done")) {
+    if (Array.isArray(b.done) && b.done.length <= MAX_DONE &&
+        b.done.every(id => isShortString(id, MAX_ID_LEN))) out.done = b.done;
+    else bad("done");
+  }
+  if (present("dex")) {
+    const keys = isPlainObject(b.dex) ? Object.keys(b.dex) : null;
+    if (keys && keys.length <= MAX_DEX_KEYS &&
+        keys.every(k => isShortString(k, MAX_DEX_KEY_LEN) && typeof b.dex[k] === "boolean"))
+      out.dex = b.dex;
+    else bad("dex");
+  }
+  if (present("play")) {
+    const p = b.play;
+    if (isPlainObject(p) && isIndex(p.sec) &&
+        (p.leg === undefined || isIndex(p.leg)) && (p.node === undefined || isIndex(p.node)))
+      out.play = { sec: p.sec, leg: p.leg || 0, node: p.node || 0 };
+    else bad("play");
+  }
+  for (const field of ["starter", "approach", "version"]) {
+    if (!present(field)) continue;
+    if (isShortString(b[field], MAX_CHOICE_LEN)) out[field] = b[field];
+    else bad(field);
+  }
+  if (present("trading")) {
+    if (typeof b.trading === "boolean") out.trading = b.trading;
+    else bad("trading");
+  }
+  if (present("ts")) {
+    if (typeof b.ts === "number" && Number.isFinite(b.ts) && b.ts >= 0)
+      out.ts = b.ts > now + MAX_TS_SKEW_MS ? now : b.ts;
+    else bad("ts");
+  }
+  return { bundle: out, errors };
 }
 
 // Fold the incoming bundle into what is already stored: union the checked
@@ -68,6 +136,18 @@ function merge(stored, incoming) {
   };
 }
 
+// A stored row came from an earlier Worker, which trusted every field: drop what
+// is malformed and clamp a far-future `ts` rather than serve or merge it as is.
+function readStored(raw, now) {
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (e) {
+    return {};
+  }
+  return cleanBundle(parsed, now).bundle;
+}
+
 export default {
   async fetch(request, env) {
     const origin = request.headers.get("Origin");
@@ -85,24 +165,36 @@ export default {
     if (!key || !KEY_RE.test(key))
       return json({ error: "bad or missing key" }, 400, origin);
 
+    const now = Date.now();
+
     if (request.method === "GET") {
-      const stored = await env.LGMAX.get(key);
-      return json(stored ? JSON.parse(stored) : {}, 200, origin);
+      const raw = await env.LGMAX.get(key);
+      // merging into nothing gives the cleaned row the same shape a PUT returns
+      return json(raw ? merge(readStored(raw, now), {}) : {}, 200, origin);
     }
 
     if (request.method === "PUT") {
-      const raw = await request.text();
-      if (raw.length > MAX_BODY_BYTES)
+      const body = await request.text();
+      if (body.length > MAX_BODY_BYTES)
         return json({ error: "payload too large" }, 413, origin);
-      let incoming;
+      let parsed;
       try {
-        incoming = JSON.parse(raw || "{}");
+        parsed = JSON.parse(body || "{}");
       } catch (e) {
         return json({ error: "invalid json" }, 400, origin);
       }
-      const stored = await env.LGMAX.get(key);
-      const merged = merge(stored ? JSON.parse(stored) : null, incoming);
-      await env.LGMAX.put(key, JSON.stringify(merged));
+      const { bundle: incoming, errors } = cleanBundle(parsed, now);
+      if (errors.length) return json({ error: errors.join("; ") }, 400, origin);
+      const raw = await env.LGMAX.get(key);
+      const merged = merge(raw ? readStored(raw, now) : null, incoming);
+      const out = JSON.stringify(merged);
+      // The done-list only grows by union, so cap the merged row too: many
+      // in-limit PUTs to one key must not build an unbounded value.
+      if (merged.done.length > MAX_DONE || out.length > MAX_STORED_BYTES)
+        return json({ error: "stored bundle too large" }, 413, origin);
+      // KV writes are the scarce quota (bmerold/lgmax#5): a PUT that changes
+      // nothing (a re-push, a pull-then-push) needn't write.
+      if (out !== raw) await env.LGMAX.put(key, out);
       return json(merged, 200, origin);
     }
 
