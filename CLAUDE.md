@@ -97,6 +97,10 @@ JSON in `data/`. `tour.py` runs before `sections.py`, so `sections.py` may read 
   section the six can't clear at that level gets the cheaper of a specialist or a grind, and
   nothing else. Fly is required only once a core member can carry it. The user approved
   "one curve per approach"; the maximalist curve stays shared across all its combinations.
+  The core's League level is set by real-roll replays (`core.league_replays`: the lowest level
+  winning `LEAGUE_RATE` of 200 and holding above it), not the typical run; where that run isn't a
+  win the guide shows a winning replay. `core.PICKED_SIXES` adds sixes the player chose from the
+  League tab: solved and guarded like the rest, but helpers may carry the HMs they can't learn.
   `LGMAX_APPROACHES="max"` skips pass 3. The core guards live in verify.py
   ("the core approach" block); core runs also pass every party guard as `core/<mode>/<starter>`.
 - **The matchup space is standalone (not in build.sh yet).** `matchups.py` tabulates every

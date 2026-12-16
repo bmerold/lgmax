@@ -23,6 +23,8 @@ Fly answers no obstacle (hms.ALWAYS), so it is required only once a core
 member can carry it; until then the run walks.
 """
 import itertools
+import math
+import random
 import engine as E
 import progression as P
 import optimize as O
@@ -58,6 +60,26 @@ CORE_SIM_BUDGET = 150   # League simulations spent finding them
 CORE_GATHER = 3         # League-clearing sixes gathered per one offered, before
                         # the HM-coverage ranking picks the offered ones
 RAISE_MAX = 12          # levels the core may grind above its ledger for one section
+# The League level is a chance, not one run: the typical-outcome solve called a
+# six clear at levels it won 4% of real-roll replays, and not clear at levels it
+# won 95%. So a core enters at the lowest level that wins LEAGUE_RATE of its
+# replays and still wins LEAGUE_HOLD at the next LEAGUE_ABOVE levels (a level can
+# pick a worse line than the one below it) -- the League tab's own test
+# (league_sets.clear_rate, _holds), on the run's real moves and levels.
+LEAGUE_RATE = 0.9
+LEAGUE_HOLD = 0.8
+LEAGUE_ABOVE = (1, 2)
+LEAGUE_TRIALS = 200
+# Sixes the player chose from the League tab, offered beside the solver's own:
+# (version, trades on, starter) -> final forms, starter first. They need not learn
+# every HM among themselves -- a helper carries what they can't, and a six with no
+# flyer walks -- so they skip choose_cores' HM rule, but are solved and guarded
+# like any other core.
+PICKED_SIXES = {
+    ("lg", True, "Squirtle"): [
+        ["SPECIES_BLASTOISE", "SPECIES_ALAKAZAM", "SPECIES_ELECTRODE",
+         "SPECIES_FLAREON", "SPECIES_LAPRAS", "SPECIES_RHYDON"]],
+}
 TRAINER_BONUS = 1.5     # src/battle_script_commands.c: BATTLE_TYPE_TRAINER exp x150/100
 
 def _exp():
@@ -396,6 +418,31 @@ def raise_floors(own, base):
     floors = list(range(lo + 1, base, RAISE_STEP)) + list(range(base, base + RAISE_MAX + 1))
     return [f for f in floors if f > lo]
 
+def picked_sixes(starter, trading):
+    """The hand-picked sixes for this run (PICKED_SIXES)."""
+    return PICKED_SIXES.get((E.VERSION, trading, starter), [])
+
+def league_replays(team, need):
+    """Replay the League solve just made (sections.LAST_SOLVE) with real rolls.
+    -> (share won, seed of a typical win or None). Stops early, with no seed, once
+    `need` is out of reach. The typical win is the one whose faints are nearest
+    the mean among those where every line lands a KO: the guide shows it where
+    the median-outcome run isn't itself a win."""
+    z = S.LAST_SOLVE
+    allowed = LEAGUE_TRIALS - math.ceil(need * LEAGUE_TRIALS - 1e-9)
+    won, lost = [], 0
+    for seed in range(LEAGUE_TRIALS):
+        r = S.run_section(z["team"], z["battles"], z["badges"], z["heal_idx"],
+                          carry=z["carry"], stage=z["stage"], rng=random.Random(seed))
+        if r["failed"]:
+            lost += 1
+            if lost > allowed: return len(won) / (seed + 1), None
+        else:
+            won.append((r["faints"], seed, not league_idle(team, r["log"])))
+    mean = sum(f for f, _s, _b in won) / len(won)
+    busy = [(abs(f - mean), seed) for f, seed, all_fight in won if all_fight]
+    return len(won) / LEAGUE_TRIALS, (min(busy)[1] if busy else None)
+
 def solve_core_run(starter, targets, avail, tm_value=None):
     """Every stage with the core seated. Returns {stage: section result} like
     sections._solve_run, each result tagged with the option that cleared it.
@@ -435,7 +482,7 @@ def solve_core_run(starter, targets, avail, tm_value=None):
             to it (a raise lifts the laggards first -- the cheapest levels)."""
             return {t: max(lv, floor) for t, lv in own.items()}
 
-        def attempt(floor, specialists):
+        def attempt(floor, specialists, replay_seed=None):
             S.HM_HELD.clear(); S.HM_HELD.update({k: set(v) for k, v in snap_hm.items()})
             lv_of = levels_at(floor)
             forms = {t: core_form(t, stage, lv, avail) for t, lv in lv_of.items()}
@@ -459,13 +506,39 @@ def solve_core_run(starter, targets, avail, tm_value=None):
                 core=list(forms.values()), specialists=specialists,
                 hm_helpers=tuple(helpers),
                 skip_hms=frozenset() if fly_ok else frozenset({"MOVE_FLY"}),
-                member_levels={f: lv_of[t] for t, f in forms.items()})
+                member_levels={f: lv_of[t] for t, f in forms.items()},
+                replay_seed=replay_seed)
             cost = res["turns"] + sum(b["turns"] for b in res.get("training", []))
             held = {k: set(v) for k, v in S.HM_HELD.items()}
             return (res["unanswered"], round(cost, 1)), res, held, lv_of, specialists
 
-        tries = [attempt(0, False)]
-        if tries[0][0][0]:
+        def league_tries():
+            """The League's attempts, ending at the level the replays accept
+            (LEAGUE_RATE); each counts as cleared only by its replays."""
+            memo, out = {}, []
+            def rated(floor, need):
+                if (floor, need) not in memo:
+                    S.LAST_SOLVE.clear()
+                    t = attempt(floor, False)
+                    memo[floor, need] = t, league_replays(targets, need) if S.LAST_SOLVE else (0.0, None)
+                return memo[floor, need]
+            for floor in [0] + raise_floors(own, base):
+                t, (rate, seed) = rated(floor, LEAGUE_RATE)
+                top = max(floor, base)
+                good = (rate >= LEAGUE_RATE and seed is not None
+                        and all(rated(top + d, LEAGUE_HOLD)[1][0] >= LEAGUE_HOLD
+                                for d in LEAGUE_ABOVE))
+                if good and (t[0][0] or league_idle(targets, t[1]["log"])):
+                    t = attempt(floor, False, replay_seed=seed)
+                t[1]["clearRate"] = round(rate, 3)
+                out.append(((0 if good else max(1, t[0][0]), t[0][1]),) + t[1:])
+                if good: break
+            return out
+
+        # the measuring run (tm_value) only prices TMs: the typical outcome will do
+        by_replay = stage == TAC.LEAGUE_STAGE and tm_value is None
+        tries = league_tries() if by_replay else [attempt(0, False)]
+        if tries[0][0][0] and not by_replay:
             tries.append(attempt(0, True))
             for floor in raise_floors(own, base):
                 t = attempt(floor, False)
