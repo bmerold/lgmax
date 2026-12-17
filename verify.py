@@ -1755,9 +1755,15 @@ check("a double battle pays double", EC.prize("TRAINER_TWINS_ELI_ANNE") == 4 * 2
       f"Eli & Anne={EC.prize('TRAINER_TWINS_ELI_ANNE')}")
 _econ = _pl.get("economy", {})
 _tmbuys = [b for per in _econ.get("tmBuys", {}).values() for buys in per.values() for b in buys]
-_income = _econ.get("income", {})
-check("the money model ships an income curve per starter and a shopping list",
-      set(_income) == set(_econ.get("tmBuys", {}).get("no", {})) == set(EC.STARTERS)
+def _per_run(runs, core):
+    """{key as in `secs`: that run's row} of one of the money model's per-run tables."""
+    out = {f"{m}/{s}": x for m, per in _econ.get(runs, {}).items() for s, x in per.items()}
+    out.update({f"core{i}/{m}/{s}": x for m, per in _econ.get(core, {}).items()
+                for s, opts in per.items() for i, x in enumerate(opts)})
+    return out
+_income = _per_run("income", "coreIncome")
+check("the money model ships an income curve per run and a shopping list",
+      set(_income) == set(secs)
       and all(i["total"] > 0 for i in _income.values())
       and len(_econ.get("fixed", [])) > 0 and len(_tmbuys) > 0)
 check("cumulative income never decreases across stages",
@@ -1769,7 +1775,7 @@ _inc_bad = [s for s, i in _income.items()
             or i["total"] != i["byStage"][str(P.ROUTE_MAX_STAGE)]]
 check("income starts at 3000, adds up, and stops at the last routed section",
       bool(_income) and not _inc_bad, str(_inc_bad))
-_paid = {s: EC.route_income(graph, _routej, s) for s in EC.STARTERS}
+_paid = {s: EC.route_income(graph, _routej, s, secs[f"no/{s}"]) for s in EC.STARTERS}
 _prizes = {s: [(src, y) for _, kind, src, y in p if kind == "prize"] for s, p in _paid.items()}
 # At each rival stop you meet one of three trainers, named for HIS starter: the one
 # that beats yours (src/data/trainers.h).
@@ -1786,15 +1792,83 @@ _rival_bad = [s for s, p in _prizes.items()
 check("income counts one rival fight per stop, the chosen starter's",
       _rival_stops == _rival_due > 0 and not _rival_bad,
       f"{_rival_stops} stops of {_rival_due}, {_rival_bad}")
-# The Amulet Coin doubles every prize walked after its pickup and none before it. A
-# route capped before Route 16 has no pickup, and so no doubled prize.
+# The Amulet Coin (amulet.py) doubles the prize of every battle walked after its pickup
+# whose log sends its holder out, and no other (src/battle_util.c, ITEMEFFECT_ON_SWITCH_IN).
+# Replay each run's hand-overs against its own parties and logs: the coin is always on
+# someone in the section's party or in the bag, the battles it misses are exactly the ones
+# listed, and the income counts the rest. A route capped before Route 16 has no pickup.
+import amulet as AM
 _coin_due = P.ROUTE_MAX_STAGE >= WORLD._map_stage(EC.COIN_MAP)
 _coin_at = [i for i, x in enumerate(_walk) if "Amulet Coin" in x["what"]]
-_n_after = sum(x["kind"] == "trainer" for x in _walk[(_coin_at or [len(_walk)])[0]:])
-_coin_bad = [s for s, p in _paid.items()
-             if [(src, y) for _, kind, src, y in p if kind == "coin"] != _prizes[s][len(_prizes[s]) - _n_after:]]
-check("the Amulet Coin doubles the prizes after its pickup and none before",
-      len(_coin_at) == _coin_due and (_n_after > 0) == _coin_due and not _coin_bad, f"{_coin_at} {_coin_bad}")
+def _older_form(a, b):
+    """Is b an earlier form of a? Then it is a second catch, without a's item."""
+    while a := _SEC._pre_evo(a):
+        if a == b: return True
+    return False
+_coin_hold, _coin_missed, _coin_idle, _coin_pay = [], [], [], []
+for _k, _run in secs.items():
+    _starter = _k.split("/")[-1]
+    _yen = iter(_prizes[_starter])
+    _has = _last = None                       # the holder's species, and the last one's
+    _got, _extra = False, 0
+    for _rst in _routej["stages"]:
+        _s, _sec = _rst["stage"], _run.get(str(_rst["stage"])) or {"team": [], "log": []}
+        _rec, _due, _paid_here = _sec.get("amulet"), None, 0
+        # a member the stand-in flyer sends to the PC here can't hand the coin over
+        _fly = _sec.get("standIn") or {"away": [], "events": []}
+        _pc = {C.line_root(NAME_TO_SPECIES[n]) for n in [*_fly["away"], *(
+            n for e in _fly["events"] for n in e["out"] + [m["name"] for m in e["in"] if e["how"] != "joins"])]}
+        _form = {t["name"]: t["species"] for t in _sec["team"] if C.line_root(t["species"]) not in _pc}
+        _log = {_SEC.R.battle_key(e["id"].split(":")[-1]):
+                {C.line_root(x["bySpecies"]) for x in e["steps"] if x.get("bySpecies")}
+                for e in _sec["log"]}
+        for _x in _rst["steps"]:
+            _got = _got or _x["map"] == EC.COIN_MAP
+            if _x["kind"] != "trainer": continue
+            _prize = next(_yen)[1]
+            if not _got: continue
+            if _rec is None:
+                _coin_hold.append((_k, _s, "no plan")); break
+            if _due is None:                  # the first battle here: who walks in with it
+                _due, _moves = [], {m["enc"]: m for m in _rec["moves"]}
+                _now = _form.get(_rec["holds"])
+                if _rec["holds"] and not (_now and _has and C.line_root(_now) == C.line_root(_has)
+                                          and not _older_form(_has, _now)):
+                    _coin_hold.append((_k, _s, "holds", _rec["holds"], _has))
+                if (_has is not None) != bool(_rec["holds"] or _rec["off"]):
+                    _coin_hold.append((_k, _s, "lost track of", _has))
+                _has = _now
+            _m = _moves.pop(_x["enc"], None)
+            if _m:
+                if _form.get(_m["from"]) != _has or _m["to"] not in _form or _m["to"] == _m["from"]:
+                    _coin_hold.append((_k, _s, _m))
+                _has = _form.get(_m["to"])
+            if _has and C.line_root(_has) in _log.get(_SEC.R.battle_key(_x["enc"].split(":")[-1]), ()):
+                _extra += _prize; _paid_here += 1
+            else: _due.append(_x["enc"])
+        if _due is not None:
+            if _moves or _due != _rec["plain"]: _coin_missed.append((_k, _s, _due, _rec["plain"]))
+            if not _paid_here: _coin_idle.append((_k, _s))
+    if _extra != _income[_k]["coin"] or (_extra > 0) != _coin_due:
+        _coin_pay.append((_k, _extra, _income[_k]["coin"]))
+check("the Amulet Coin has a holder plan in every section with a prize after its pickup",
+      len(_coin_at) == _coin_due and not _coin_hold and not _coin_idle,
+      f"{_coin_at} {len(_coin_hold)}: {_coin_hold[:3]} {_coin_idle[:3]}")
+check("its holder is sent out in every later prize battle, or the plan lists that battle as normal",
+      not _coin_missed, f"{len(_coin_missed)}: {_coin_missed[:2]}")
+check("the Amulet Coin doubles the prizes of the battles its holder enters, and no others",
+      not _coin_pay, str(_coin_pay[:3]))
+# Oak's aide hands it over at a number of caught species (his scripts.inc), so the route
+# has to have caught that many by then: its catch stops and trades alone, gifts aside.
+_walked = _walk[:(_coin_at or [0])[0]]
+_species = {str(x).split(" (")[0] for s in _walked for x in s.get("species") or []}
+_aide = next((s for per in _pl["sections"]["no"].values() for sec in per.values() for L in sec["legs"]
+              for s in L["rt"] if s[2] == EC.COIN_MAP), None)
+_need = AM.species_needed()
+check("the route has caught the species Oak's aide wants before he gives the Amulet Coin",
+      not _coin_due or (len(_species) >= _need and f"({_need} owned)" in _walk[_coin_at[0]]["what"]
+                        and f"caught {_need} species" in _pool[_aide[12]]),
+      f"{len(_species)} caught of {_need}")
 # Sold finds are the Nuggets, pearls and the like, never the mushrooms (a fee on
 # Two Island). The Nugget Bridge Rocket's Nugget has no stop of its own; the
 # prospector's is an event stop, on a route that reaches the post-game.
@@ -1834,9 +1908,7 @@ def _bill_of(per):
                 elif _sup[nm]["repeatable"] and st >= 15: bill[(st, nm)] += 1
             last[root] = [mv["name"] for mv in t["moves"]]
     return bill
-_bills = {f"{m}/{s}": b for m, per in _econ["tmBuys"].items() for s, b in per.items()}
-_bills.update({f"core{i}/{m}/{s}": b for m, per in _econ["coreBuys"].items()
-               for s, opts in per.items() for i, b in enumerate(opts)})
+_bills = _per_run("tmBuys", "coreBuys")
 _bill_bad = [k for k in secs if {(b["stage"], b["what"]): b["count"] for b in _bills.get(k, [])}
              != dict(_bill_of(secs[k]))]
 check("the TM bill matches the movesets in every run, core options included",

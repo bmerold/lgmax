@@ -4,8 +4,8 @@ fetch. Same information, far fewer bytes: repeated object
 keys become positional arrays, and shared strings become indices into pools.
 """
 import base64, json, os, re, sys
-import engine, progression, capture
-from economy import ENDGAME_ONLY, suggestible
+import amulet, engine, progression, capture
+from economy import COIN_MAP, ENDGAME_ONLY, suggestible
 import script_json
 progression.use_evo_timing()     # the evolution-timing plan sections.py solved under
 
@@ -320,6 +320,15 @@ def main():
         return (f"Leave {late} until after the League."
                 if s["map"] == "CeladonCity_GameCorner_PrizeRoom" and late else None)
 
+    _species = {v["name"]: k for k, v in engine.SPECIES.items()}
+    def coin_note(s):
+        """What Oak's aide asks for, and what his coin does. Who holds it differs by
+        run, so the app says that from the section's "ac" row."""
+        return (f"Oak's aide gives it once you have caught {amulet.species_needed()} species. "
+                f"This route's catches, gifts and trades come to {amulet.species_caught(route, _species)} "
+                "by here. It doubles prize money, but only in a battle where its holder is sent out."
+                if s["map"] == COIN_MAP else None)
+
     def pack_stop(s):
         # [kind, what, map, x, y, walk, flyLanding, pathRuns, species, buried,
         #  renewable, hunt, note, huntHi, teleportLanding, digLanding, boulderPaths,
@@ -338,7 +347,7 @@ def main():
                 path_runs(s["path"]),
                 [S(x) for x in s.get("species", [])],
                 1 if s.get("underfoot") else 0,
-                S(s.get("renewable")), s.get("hunt", 0), S(s.get("note") or late_note(s)),
+                S(s.get("renewable")), s.get("hunt", 0), S(s.get("note") or late_note(s) or coin_note(s)),
                 s.get("huntHi", 0),
                 s["teleport"] if isinstance(s.get("teleport"), str) else 0,
                 s["dig"] if isinstance(s.get("dig"), str) else 0,
@@ -491,6 +500,21 @@ def main():
                 #                      [specialist names]] (core.solve_core_run)
                 rows[str(stage)]["ap"] = [ap["ledgerLevel"], ap["levelAfter"],
                                           [S(engine.SPECIES[sp]["name"]) for sp in ap["specialists"]]]
+            coin = sec.get("amulet")
+            if coin:
+                # who holds the Amulet Coin (amulet.py), from its pickup on, in both
+                # approaches: [holder at the section's start, last section's holder to
+                # take it off first, moves, fights that pay the normal prize, first
+                # fight after the pickup]. A move is [fight, to, from or -1: out of the
+                # bag]; a fight is its place among the section's trainer stops, from 0.
+                stops = route_steps_by_stage[int(stage)]
+                at = {x["enc"]: n for n, x in enumerate(y for y in stops if y["kind"] == "trainer")}
+                got = next((i for i, x in enumerate(stops) if x["map"] == COIN_MAP), 0)
+                rows[str(stage)]["ac"] = [
+                    S(coin["holds"]), S(coin["off"]),
+                    [[at[x["enc"]], S(x["to"]), S(x["from"])] for x in coin["moves"]],
+                    [at[x] for x in coin["plain"]],
+                    sum(x["kind"] == "trainer" for x in stops[:got])]
             fly = sec.get("standIn")
             if fly:
                 # core approach only: who flies while none of the six can (standin.py).

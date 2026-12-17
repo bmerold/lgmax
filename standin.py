@@ -25,7 +25,7 @@ FOSSIL_LAB = "CinnabarIsland_PokemonLab_ExperimentRoom"
 BIRD = "bird"       # the stand-in, where a party holds line roots
 NEVER = float("inf")
 
-def _species_of(step):
+def species_of(step):
     """[(display name, share of encounters or None)] a catch stop lists, e.g. "Doduo (35%)"."""
     out = []
     for s in step.get("species") or []:
@@ -33,16 +33,19 @@ def _species_of(step):
         out.append((m.group(1), int(m.group(2)) if m.group(2) else None))
     return out
 
-def _given(step, names):
-    """Line roots a route step puts in the player's hands."""
-    if step["kind"] == "catch": got = [n for n, _ in _species_of(step)]
+def received(step, names):
+    """Display names of the species a route step puts in the player's hands."""
+    if step["kind"] == "catch": got = [n for n, _ in species_of(step)]
     elif step["kind"] == "event":
         # gifts and one-off catches name the species in the stop's title; a trade's
         # "(give X)" is the one handed over, not received
         title = step["what"].split(" (give ")[0]
         got = re.findall("|".join(sorted(map(re.escape, names), key=len, reverse=True)), title)
     else: got = []                # a rival stop names a starter
-    return {C.line_root(names[n]) for n in got if n in names}
+    return {n for n in got if n in names}
+
+def _given(step, names):
+    return {C.line_root(names[n]) for n in received(step, names)}
 
 def fighters(sec, steps, battle_key):
     """step index -> line roots the section's log sends into that trainer's fight.
@@ -140,7 +143,7 @@ def pick_bird(run, hop, last):
         for i, step in enumerate(st["steps"]):
             if (st["stage"], i) >= stop: break
             if step["kind"] != "catch": continue
-            for name, share in _species_of(step):
+            for name, share in species_of(step):
                 sp = run.names.get(name)
                 if not sp or share is None or not HM.can_learn(sp, FLY): continue
                 if C.line_root(sp) in busy: continue
