@@ -22,15 +22,21 @@ so one Swords Dance (x2) pays from T > 2 turns, one Sharpen (x1.5) from T > 3,
 two Swords Dances (x4) from T > 2.67. The catch is everything the formula
 leaves out: you eat k extra hits while setting up, a single KO ends the sweep,
 and anything that forces you out throws the boosts away.
+
+Run from the repo root: python3 tools/setup_study.py
 """
-import json, os, copy, collections
+import json, os, sys, copy, collections
+
+# Python puts this file's folder on the path, not the repo root the pipeline modules live in.
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
 import engine as E
 import progression as P
 import optimize as O
 import constraints as C
 import sections as S
 
-OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
+OUT = os.path.join(ROOT, "data")
 
 # effect -> (which stat it scales, stages per use)
 BOOST = {

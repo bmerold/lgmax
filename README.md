@@ -150,7 +150,8 @@ amended commit so the page never piles up in history).
 | `core.py` | the core approach: one fixed six chosen backwards from the League, levelled by an XP ledger, specialists only where it can't clear |
 | `compact.py` | array-encoded payload (~25 MB → ~5 MB) |
 | `verify.py` | **87 guard rails; all must pass after every rebuild** |
-| `setup_study.py` | standalone: does setting up beat hit-and-switch? (it does not) |
+| `tools/setup_study.py` | standalone: does setting up beat hit-and-switch? (it does not) |
+| `tools/measure_overlap.py` | standalone: how much solving a `LGMAX_MEASURE=1` build repeats (recorded by `measure.py`) |
 
 `sections.py` runs before `optimize.py` because it writes `data/commitments.json`, which the
 encounter rankings read so the two agree about the run's one-time choices.

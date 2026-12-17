@@ -3,10 +3,13 @@
 For each kind of computation: how many were performed across every worker, how
 many distinct inputs that was, and so how much a build-wide input-keyed cache
 would have saved. Also broken down by what the duplicates are shared across.
+
+Run from the repo root: python3 tools/measure_overlap.py
 """
 import collections, glob, json, os, sys
 
-OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "measure")
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+OUT = os.path.join(ROOT, "data", "measure")
 files = sorted(glob.glob(os.path.join(OUT, "*.json")))
 if not files:
     sys.exit("no data/measure/*.json -- run a build with LGMAX_MEASURE=1 first")
