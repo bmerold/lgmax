@@ -1,7 +1,7 @@
 {
   "name": "LeafGreen Maximizer",
   "short_name": "LG Maximizer",
-  "description": "The fastest completionist route and damage-optimized team plan for Pokemon LeafGreen, built from the decompilation.",
+  "description": "The fastest completionist route and damage-optimized team plan for Pokemon FireRed and LeafGreen, built from the decompilation.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

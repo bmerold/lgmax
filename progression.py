@@ -183,7 +183,8 @@ STATIC_SOURCES = [
     # Pinsir in LeafGreen and Scyther in FireRed, are wild too — Safari Zone
     # super-rod / grass (sSafariZoneCenter_*, src/data/wild_encounters.json) — just
     # later than the prize, so they are deliberately NOT listed here: a completionist
-    # catches them free rather than paying ~9,100 coins. Porygon is the only
+    # catches them free rather than paying 8,300 coins for the pair in FireRed or 7,100
+    # in LeafGreen (CeladonCity_GameCorner_PrizeRoom/scripts.inc). Porygon is the only
     # genuinely Game-Corner-exclusive one.
     ("SPECIES_ABRA",      15, "prize",    "Celadon Game Corner prize"),
     ("SPECIES_CLEFAIRY",  15, "prize",    "Celadon Game Corner prize"),
