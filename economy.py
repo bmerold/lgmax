@@ -20,17 +20,21 @@ Spend is the run's real purchases:
 Together these give a money-by-stage curve and, for each purchase, the earliest
 stage the run can afford it — the Game Corner is the one real money sink, so
 "can you afford Dratini/Porygon by Celadon?" is the question this answers.
+
+TMs are billed copy by copy from the movesets, for both approaches (tm_ledger).
 """
 import glob, json, os, re
+import constraints as C
 import engine as E
 import progression as P
+import tms as TM
 P.use_evo_timing()     # the evolution-timing plan sections.py solved under
 
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
 COIN_YEN = 20                       # Game Corner counter: 50 coins per ¥1000
 GC_STAGE = 15                       # Celadon City opens the Game Corner + Dept. Store
 
-# Game-Corner-exclusive Pokémon a run has to BUY (not obtainable any other way).
+# Game-Corner-exclusive Pokémon, the ones only money gets (not obtainable any other way).
 # Abra/Clefairy are wild earlier (Route 24 / Mt. Moon) and Dratini is wild (Safari
 # super rod), so those are caught free. Porygon is prize-only in both games. The
 # version split: LeafGreen's other exclusive (Pinsir) is wild in the Safari Zone,
@@ -38,7 +42,17 @@ GC_STAGE = 15                       # Celadon City opens the Game Corner + Dept.
 # Coin costs from data/maps/CeladonCity_GameCorner_PrizeRoom/scripts.inc per #ifdef.
 GC_MON_COINS = ({"SPECIES_PORYGON": 9999, "SPECIES_SCYTHER": 5500} if E.VERSION == "fr"
                 else {"SPECIES_PORYGON": 6500})
+# Left until after the League by the player's choice: no party needs Porygon, and its
+# coins would come out of the TM money. {species: first section the guide may suggest
+# it in}. It is still obtainable from Celadon, so progression.py's table keeps that;
+# compact.py drops it from the suggestions instead.
+ENDGAME_ONLY = {"SPECIES_PORYGON": 33}
 STORE_STONES = {"ITEM_FIRE_STONE", "ITEM_WATER_STONE", "ITEM_THUNDER_STONE", "ITEM_LEAF_STONE"}
+
+
+def suggestible(species, stage):
+    """Whether the guide may suggest getting this Pokémon by this section."""
+    return int(stage) >= ENDGAME_ONLY.get(species, 0)
 
 
 def _money_table():
@@ -153,18 +167,19 @@ def _afford_stage(cum, cost, not_before=0):
     return None
 
 
-def _tm_costs(tm_supply):
-    """Purchase-only TMs (no free item-ball/gift source) -> cost record. Game
+def _tm_supply(tm_supply):
+    """Every TM by move name: the sections its free copies turn up in (item balls,
+    gifts, gym leaders), and what a bought copy costs if a shop stocks it. Game
     Corner TMs cost coins; Celadon Dept. Store TMs cost money (the item price)."""
     out = {}
     for rec in tm_supply.values():
         srcs = rec.get("sources", [])
-        if not srcs or any(s.get("kind") not in ("shop", "Game Corner") for s in srcs):
-            continue
-        gc = next((s for s in srcs if s.get("kind") == "Game Corner"), None)
+        gc = next((s for s in srcs if s["kind"] == "Game Corner"), None)
         coins = gc["cost"] if gc else 0
         out[rec["name"]] = {
-            "item": rec["item"], "coins": coins,
+            "item": rec["item"],
+            "free": sorted(s["stage"] for s in srcs if s["kind"] not in TM.GAME_CORNER_STORE),
+            "sold": bool(rec.get("repeatable")), "coins": coins,
             "yen": coins * COIN_YEN if coins else E.ITEMS.get(rec["item"], {}).get("price", 0),
             "where": "Celadon Game Corner" if gc else "Celadon Dept. Store",
             "kind": "Game Corner TM" if gc else "Dept. Store TM",
@@ -172,52 +187,61 @@ def _tm_costs(tm_supply):
     return out
 
 
-def tm_purchases(sections, tm_supply):
-    """Per (trade mode, starter), the purchasable TMs that run actually teaches —
-    one TM bought per (Pokémon, move), priced. These were previously free in the
-    model because Game Corner / Dept. TMs are repeatable, so their coin/money cost
-    went uncounted."""
-    costs = _tm_costs(tm_supply)
-    out = {}
-    for mode, per in sections.items():
-        out[mode] = {}
-        for starter, secs in per.items():
-            teaches = {}   # move name -> set of species taught it via a TM
-            for sec in (secs or {}).values():
-                if not sec:
+def tm_ledger(run, supply):
+    """Walk one run's sections and bill each TM copy its movesets need, as written:
+    ([purchase per (section, move)], [copies nothing can supply]).
+
+    A copy is spent whenever a line shows a TM move it did not know when it was last
+    fielded (ItemUseCB_TMHM removes the item, src/party_menu.c). Moves belong to the
+    individual and survive evolution, so the line is what knows them; a move missing
+    from the last moveset was forgotten and has to be taught again. Free copies go
+    first. A one-copy TM taught twice can't be bought at any price, so it is returned
+    apart from the bill."""
+    known, taken, buys, short = {}, {}, {}, []
+    for stage in sorted(run, key=int):
+        for t in (run[stage] or {}).get("team", []):
+            line, st = C.line_root(t["species"]), int(stage)
+            for m in t["moves"]:
+                nm = m["name"]
+                if not str(m["src"]).startswith("TM") or nm in known.get(line, ()):
                     continue
-                for t in sec.get("team", []):
-                    for m in t.get("moves", []):
-                        nm = m.get("name")
-                        # only a real TM teach — a level-up copy is free
-                        if nm in costs and str(m.get("src", "")).startswith("TM"):
-                            teaches.setdefault(nm, set()).add(t["species"])
-            buys = []
-            for nm, species in teaches.items():
-                c = costs[nm]
-                n = len(species)
-                buys.append({
-                    "what": nm, "kind": c["kind"], "where": c["where"], "stage": GC_STAGE,
-                    "item": c["item"], "count": n,
-                    "coins": c["coins"] * n, "yen": c["yen"] * n,
-                    "unitCoins": c["coins"], "unitYen": c["yen"],
-                    "teaches": sorted(E.SPECIES[s]["name"] for s in species),
-                })
-            out[mode][starter] = sorted(buys, key=lambda b: -b["yen"])
-    return out
+                c, used = supply[nm], taken.get(nm, 0)
+                if used < sum(s <= st for s in c["free"]):
+                    taken[nm] = used + 1
+                elif c["sold"] and st >= GC_STAGE:
+                    buys.setdefault((st, nm), []).append(t["species"])
+                else:
+                    short.append((st, nm, t["species"]))
+            known[line] = {m["name"] for m in t["moves"]}
+    rows = []
+    for (st, nm), species in buys.items():
+        c, n = supply[nm], len(species)
+        rows.append({
+            "what": nm, "kind": c["kind"], "where": c["where"], "stage": st,
+            "item": c["item"], "count": n,
+            "coins": c["coins"] * n, "yen": c["yen"] * n,
+            "unitCoins": c["coins"], "unitYen": c["yen"],
+            "teaches": sorted(E.SPECIES[s]["name"] for s in species),
+        })
+    return sorted(rows, key=lambda b: (b["stage"], -b["yen"], b["what"])), short
 
 
-def build(graph, route, avail, sections, tm_supply):
+def build(graph, route, avail, sections, core, tm_supply):
     """Income per starter + the run's shopping list. Run-agnostic purchases (the
-    Game-Corner-exclusive Porygon and the Celadon stones) are `fixed`; the
-    purchasable TMs a run buys are per (mode, starter) in `tmBuys`. Affordability
-    and per-run totals are computed in the app off each starter's `byStage`."""
-    fixed = []
-    for sp, coins in GC_MON_COINS.items():        # Porygon — Game-Corner-only
+    Celadon stones, Game-Corner-exclusive Pokémon) are `fixed`, and the ones left
+    until after the League are `endgame`, outside every bill. The TM copies a run
+    buys are per (mode, starter) in `tmBuys`, and per core option (same order as
+    `core`) in `coreBuys`. Affordability and per-run totals are computed in the app
+    off each starter's `byStage`."""
+    supply = _tm_supply(tm_supply)
+    fixed, endgame = [], []
+    for sp, coins in GC_MON_COINS.items():
         if sp in avail:
-            fixed.append({"what": E.SPECIES[sp]["name"], "kind": "Game Corner Pokémon",
-                          "where": "Celadon Game Corner", "stage": GC_STAGE,
-                          "coins": coins, "yen": coins * COIN_YEN})
+            late = ENDGAME_ONLY.get(sp)
+            (endgame if late else fixed).append(
+                {"what": E.SPECIES[sp]["name"], "kind": "Game Corner Pokémon",
+                 "where": "Celadon Game Corner", "stage": late or GC_STAGE,
+                 "coins": coins, "yen": coins * COIN_YEN})
     stone_price = E.ITEMS.get("ITEM_FIRE_STONE", {}).get("price", 2100)
     for item in sorted(STORE_STONES):             # buy one per stone evolution you do
         fixed.append({"what": E.ITEMS.get(item, {}).get("name", item), "kind": "Evolution stone",
@@ -229,7 +253,11 @@ def build(graph, route, avail, sections, tm_supply):
         "income": {s: income(graph, route, s) for s in STARTERS},
         "gcStage": GC_STAGE,
         "fixed": sorted(fixed, key=lambda p: -p["yen"]),
-        "tmBuys": tm_purchases(sections, tm_supply),
+        "tmBuys": {m: {s: tm_ledger(run, supply)[0] for s, run in per.items()}
+                   for m, per in sections.items()},
+        "endgame": endgame,
+        "coreBuys": {m: {s: [tm_ledger(o["result"], supply)[0] for o in opts]
+                         for s, opts in per.items()} for m, per in core.items()},
     }
 
 
@@ -240,20 +268,24 @@ if __name__ == "__main__":
     secs = json.load(open(f"{OUT}/sections.json"))
     tm_supply = json.load(open(f"{OUT}/tmSupply.json")) if os.path.exists(f"{OUT}/tmSupply.json") \
         else secs.get("tmSupply", {})
-    econ = build(graph, route, avail, secs["sections"], tm_supply)
+    core = (secs.get("core") or {}).get("options") or {}
+    econ = build(graph, route, avail, secs["sections"], core, tm_supply)
     with open(f"{OUT}/economy.json", "w") as f:
         json.dump(econ, f, separators=(",", ":"))
     for starter, inc in econ["income"].items():
         print(f"income, {starter}: ¥{inc['total']:,} = ¥{inc['start']:,} start + ¥{inc['prize']:,} prizes"
               f" + ¥{inc['coin']:,} Amulet Coin + ¥{inc['sale']:,} sales;"
               f" ¥{inc['byStage'].get(GC_STAGE, 0):,} by Celadon (stage {GC_STAGE})")
-    # summarize a representative run (best no-trade starter)
-    tot = {k: sum((v[s] or {}).get("turns", 0) or 0 for s in v)
-           for k, v in secs["sections"]["no"].items()}
-    ref = min(tot, key=tot.get)
-    tms = econ["tmBuys"]["no"][ref]
-    tm_yen = sum(b["yen"] for b in tms)
-    tm_coins = sum(b["coins"] for b in tms)
-    print(f"fixed purchases: {[(p['what'], p['yen']) for p in econ['fixed']][:3]} …")
-    print(f"TMs bought ({ref}, solo): ¥{tm_yen:,} ({tm_coins:,} coins) — "
-          + ", ".join(f"{b['what']}×{b['count']}" for b in tms))
+    supply = _tm_supply(tm_supply)
+    print(f"stones and prizes: ¥{sum(p['yen'] for p in econ['fixed']):,};"
+          f" after the League: {[(p['what'], p['yen']) for p in econ['endgame']]}")
+    for m in secs["sections"]:
+        for s, run in secs["sections"][m].items():
+            opts = core.get(m, {}).get(s, [])
+            for label, r, buys in [("maximalist", run, econ["tmBuys"][m][s])] + [
+                    (f"core {i}", o["result"], econ["coreBuys"][m][s][i])
+                    for i, o in enumerate(opts)]:
+                short = len(tm_ledger(r, supply)[1])
+                print(f"TM bill, {s}, trades={m}, {label}: ¥{sum(b['yen'] for b in buys):,}"
+                      f" for {sum(b['count'] for b in buys)} copies"
+                      + (f"; {short} re-teaches of a spent one-copy TM" if short else ""))
