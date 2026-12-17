@@ -4,8 +4,8 @@ analysis (like mq.py), not a pipeline stage.
   1. Every line the player can hold before the League (trades on, the legendary
      birds included, no starter required) fights every Elite Four and Champion
      Pokemon one on one at each level 45..60, each fight with the single best
-     move the line could possibly know: its own and its pre-evolutions'
-     level-up moves, every TM/HM, the Two Island tutors.
+     move the line could know by then: its own and its pre-evolutions'
+     level-up moves (none relearned), every TM/HM, the Two Island tutors.
   2. The lines that win at least one of those fights are the pool.
   3. Every legal six (one starter line, one Eevee, one fossil, one Dojo prize,
      the Moon-Stone budget) that covers every foe at some level <= 60 is found,
@@ -36,6 +36,7 @@ import sections as S
 import tactics as TAC
 import tms as TM
 import core as K
+import training_cost as TC
 
 LEVELS = range(45, 61)
 STAGE = TAC.LEAGUE_STAGE
@@ -47,13 +48,23 @@ SIM_MAX_LEVEL = 75          # stop raising a six here
 _PRE = {ev["to"]: f for f, evs in E.EVOS.items() for ev in evs}
 
 def _levelup_any(species, level):
-    """Level-up moves of this form and every earlier form, up to `level`: a
-    pre-evolution can be held back to learn one (delayed evolution), and the
-    Move Maniac teaches the form's own."""
-    out, sp = set(), species
+    """Level-up moves this species can still have at `level`: the last four at the level
+    it, or an earlier form, is obtained at, then what each form learns from there. An
+    earlier form can be held back to learn one (delayed evolution), so it learns right up
+    to `level`; a later form learns nothing below the level it evolves at. No relearning:
+    the route finds one mushroom for the Move Maniac (optimize._levelup_pool)."""
+    av, out, forms, sp = O._avail(), set(), [], species
     while sp:
-        out.update(E.learnable_by(sp, level))
-        sp = _PRE.get(sp)
+        forms.insert(0, sp); sp = _PRE.get(sp)
+    for i, base in enumerate(forms):
+        if (av.get(base) or {}).get("kind") in (None, "evolution"): continue
+        since = min(TC.obtained_level(base, av), level)
+        out.update(E.default_moveset(base, since))
+        for frm, form in zip([None] + forms[i:], forms[i:]):
+            for ev in E.EVOS.get(frm, []):
+                if ev["to"] == form and ev["method"] == "LEVEL":
+                    since = max(since, ev["param"] - 1)
+            out.update(mv for lv, mv in E.LEVELUP.get(form, []) if since < lv <= level)
     return out
 
 # The League simulation (step 4) must field the same moves the screen assumed.
@@ -365,7 +376,8 @@ def _clears(six, starter, lv, plan):
     try:
         forms = [K.core_form(t, STAGE, lv, avail) or t for t in six]
         res = S.solve_section(STAGE, S._SECTIONS_GRAPH.get(STAGE, []), starter, avail,
-                              core=forms, specialists=False, level_override=lv)
+                              core=forms, specialists=False, level_override=lv,
+                              drop_idle=False)      # 200 replays a solve, and the tab has no bill
     finally:
         C.set_commitments({})
         O.set_tm_plan(S.SCARCE, _owners({}))
