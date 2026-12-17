@@ -18,7 +18,7 @@ The only mid-dungeon healing spots in FRLG, per the game's scripts
     Seven Island house — post-game
 Notably Rocket Hideout has none, so its whole basement is one continuous run.
 """
-import json, os, random, sys, math, re, collections
+import json, os, random, sys, math, re, collections, copy
 from collections import defaultdict
 import engine as E
 import progression as P
@@ -1346,11 +1346,18 @@ def price_dex_evos(result, avail):
             r["sec"] = round(TC.grind_seconds(frm, start, lv, avail))
         done[root] = max(lv, done.get(root, 0))
 
+def walking(m):
+    """This member as it walks the grass: no stat stages, which end with the battle that
+    raised them, and no move that faints it, since one wild battle would cost the lead."""
+    w = copy.copy(m)
+    w.unboost(); w.moves = [mv for mv in m.moves if not self_ko(mv)]
+    return w
+
 def wild_plan(team, stage, badges, avail):
     """For each map the section walks, the point Pokémon and how it answers
     each wild species in the grass: the move, expected turns, and damage.
     This is what the POINT lead actually does while you walk."""
-    plans = []
+    plans, team = [], [walking(m) for m in team]
     for m in WILD_LOAD.get(str(stage), []):
         specs = [sp for sp in m.get("species", []) if sp["species"] in E.SPECIES]
         if not specs or not m.get("battles"): continue
