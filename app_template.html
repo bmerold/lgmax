@@ -754,6 +754,13 @@ tr.loses{opacity:.62}
   background:var(--surface-2);color:var(--ink-2);font:600 11px/1 inherit;font-family:inherit;
   padding:6px 8px;cursor:pointer}
 .drawer-links button:hover,#drawerClose:hover{color:var(--accent);border-color:var(--accent)}
+@media (max-width:760px){
+  /* the one-line row is wider than the drawer, and a narrow screen has no room
+     beside it for the rest: the title and ✕ stay on top, the links wrap below */
+  .drawer-h{flex-wrap:wrap}
+  .drawer-links{order:1;flex:0 0 100%;flex-wrap:wrap}
+  #drawerClose{margin-left:auto}
+}
 #drawerBody{overflow-y:auto;flex:1}
 .dr-sec{width:100%;text-align:left;border:0;background:none;font:inherit;cursor:pointer;
   padding:8px 14px;border-bottom:1px solid var(--line);display:flex;gap:8px;align-items:baseline}
