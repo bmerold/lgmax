@@ -162,6 +162,11 @@ JSON in `data/`. `tour.py` runs before `sections.py`, so `sections.py` may read 
   actually levelled, plus tutors) bypasses the one-copy TM owner rule; an Alakazam's level-up
   Psychic must not depend on who holds TM29. A pre-evolution learns its evolution-level moves
   before evolving (`_levelup_pool`'s `in_battle`).
+- **A dropped one-copy TM move is gone.** `optimize.TAUGHT` carries each line's single-use TM
+  moves from section to section (`sections.remember_movesets` after every solved section), and
+  `tm_allowed` never offers one the line has dropped again. It is per-run state:
+  `reset_hm_held` clears it and `_solve_run`'s snapshots restore it. Pass 1 and the core's measuring
+  run have no owner plan, so they record nothing.
 - **Game Corner TMs are a store** (`tms.GAME_CORNER_STORE`): the prize room sets no flag, so
   Thunderbolt, Ice Beam, Flamethrower, Shadow Ball and Iron Tail are unlimited from Celadon;
   `economy.py` prices each copy.
