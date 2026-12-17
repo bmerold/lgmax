@@ -172,7 +172,8 @@ JSON in `data/`. `tour.py` runs before `sections.py`, so `sections.py` may read 
   measuring run have no owner plan, so they record nothing.
 - **Game Corner TMs are a store** (`tms.GAME_CORNER_STORE`): the prize room sets no flag, so
   Thunderbolt, Ice Beam, Flamethrower, Shadow Ball and Iron Tail are unlimited from Celadon;
-  `economy.py` prices each copy.
+  `economy.py` prices each copy. A section buys one only if it uses it (`drop_idle_buys`): the freed
+  slot keeps the move the Pokémon arrived with.
 - **The League tab** (`league_sets.py`, ~3 h/version, cached on an inputs hash;
   `LGMAX_FORCE_LEAGUE=1` reruns, `LGMAX_LEAGUE=0` skips) lists legal sixes that clear the Elite
   Four: a generous 1v1 screen (best learnable move, pre-evolution moves, birds allowed, one-copy TMs
