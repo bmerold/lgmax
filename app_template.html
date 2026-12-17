@@ -2799,6 +2799,7 @@ function renderSecPanel(id, leg){
             : ""}</td>
           <td class="dim">${esc(str(why))}</td></tr>`;
       }).join("")}</tbody></table></div>
+      ${d.hm.map(h => earlyNote(d, h)).join("")}
       ${d.kit && d.kit.length > d.hm.length ? `<p class="note kitnote">Field kit you should own by
         now: ${d.kit.map(k => esc(str(k[0]))).join(", ")} — earlier sections still need crossing.</p>` : ""}
     </section>`;
@@ -3223,10 +3224,21 @@ function standInHop(d, st){
 const birdOf = d => d && d.si ? str(d.si[0]) : null;
 /* d.ef (maximalist) = [who makes the section's first flights, how many]: the section's own
    Fly carrier joins only after them. flyerOf names who makes a ✈ stop when that isn't the
-   carrier, and flyBy who carries Fly, in order. */
+   carrier, and flyBy who carries a field move, in order. */
 const flyerOf = (d, st) => standInHop(d, st) ? birdOf(d)
   : d && d.ef && secStops(d).filter(isFlyStop).indexOf(st) < d.ef[1] ? str(d.ef[0]) : null;
-const flyBy = (d, h) => (d.ef && str(h[1]) === "HM02" ? str(d.ef[0]) + ", then " : "") + str(h[2]);
+const flyBy = (d, h) => {
+  const first = str(h[1]) === "HM02" ? d.ef && d.ef[0] : (earlyMove(d, h) || [])[1];
+  return (first ? str(first) + ", then " : "") + str(h[2]);
+};
+/* d.em = [[move, who does it until the route hands the section's own carrier over, section
+   it was caught in or 0 if it has carried or fought already]] (field_moves.py) */
+const earlyMove = (d, h) => (d.em || []).find(e => e[0] === h[0]);
+function earlyNote(d, h){
+  const e = earlyMove(d, h), who = e && `<b>${esc(str(e[1]))}</b>`, own = `<b>${esc(str(h[2]))}</b>`;
+  return !e ? "" : `<p class="note kitnote">${own} joins partway through this section. For ${esc(str(h[0]))} before that, ${e[2]
+    ? `teach it to the ${who} you caught in section ${e[2]}` : `use ${who}`}.</p>`;
+}
 const listOf = xs => xs.length < 2 ? xs.join("") : xs.slice(0, -1).join(", ") + " and " + xs[xs.length - 1];
 const partyMoves = (d, st) => d && d.si ? d.si[11].filter(e => e[0] === secStops(d).indexOf(st)) : [];
 /* who is in the party at a stop: on the way there before its PC visit ("before"), after

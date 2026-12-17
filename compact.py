@@ -540,6 +540,11 @@ def main():
                 # maximalist approach only: [who makes the section's first flights, how many],
                 # before the route hands the section's own Fly carrier over
                 rows[str(stage)]["ef"] = [S(sec["earlyFly"]["by"]), sec["earlyFly"]["hops"]]
+            if sec.get("earlyMoves"):
+                # who does a field move until the route hands the section's carrier over
+                # (field_moves.py): [move, who, section it was caught in or 0 if already used]
+                rows[str(stage)]["em"] = [[S(engine.MOVES[mv]["name"]), S(x["by"]), x["caught"] or 0]
+                                          for mv, x in sec["earlyMoves"].items()]
             fly = sec.get("standIn")
             if fly:
                 # core approach only: who flies while none of the six can (standin.py).
