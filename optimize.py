@@ -15,6 +15,7 @@ import progression as P
 import build_graph as G
 import constraints as C
 import trainer_items as TI
+import training_cost as TC
 
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
 FINALISTS = 22          # how many candidates get the exact treatment
@@ -24,13 +25,13 @@ AVG_ROLL = 0.925        # mean of the 85-100% damage roll
 
 # ------------------------------------------------------------------ move pools
 SCARCE_TM = {}     # move const -> {item, copies, ...}; set by the TM planner
-TM_OWNER = {}      # move const -> set of species allowed to know it
+TM_OWNER = {}      # move const -> line roots allowed to know it (a move survives evolution)
 
 def set_tm_plan(scarce, owners):
     """Restrict single-use TM moves to their assigned holders."""
     SCARCE_TM.clear(); SCARCE_TM.update(scarce or {})
     TM_OWNER.clear()
-    TM_OWNER.update({m: set(v) for m, v in (owners or {}).items()})
+    TM_OWNER.update({m: {C.line_root(sp) for sp in v} for m, v in (owners or {}).items()})
     _pool_cache.clear()
 
 # line root -> {one-copy TM move taught this run: is it still in the moveset?}
@@ -83,7 +84,7 @@ def tm_allowed(move, species, stage=None):
     if owners is None: return True             # no plan in force yet
     if TAUGHT.get(C.line_root(species), {}).get(move) is False:
         return False                           # taught, then dropped: the copy is spent
-    return species in owners
+    return C.line_root(species) in owners
 
 MOVE_MANIAC_STAGE = 28   # Two Island; relearns any level-up move for a mushroom
 
@@ -140,8 +141,9 @@ def _levelup_pool(species, level, stage):
         cur = frm
     chain.reverse()          # caught base first
     base = chain[0][0]
-    catch_stage = (av.get(base) or {}).get("stage", stage)
-    catch_lvl = P.STAGE_BY_ID.get(catch_stage, {}).get("level", 1)
+    # at its own level, not the section's, and no higher than it is fielded at: a
+    # Voltorb caught at 16 has yet to learn Spark (21)
+    catch_lvl = min(TC.obtained_level(base, av), level)
     # the initial moveset on capture -- the game's last-four-at-catch walk
     out = list(E.default_moveset(base, catch_lvl))
     # then every move learned as it levels from capture to `level`, by the

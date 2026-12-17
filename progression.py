@@ -306,9 +306,18 @@ def base_availability():
     avail = wild_availability()
     for sp, stage, kind, note in STATIC_SOURCES:
         _record(avail, sp, stage, note, kind)
-    for sp, want, stage, where in INGAME_TRADES:
-        _record(avail, sp, stage, f"In-game trade for {E.SPECIES[want]['name']} ({where})", "ingame_trade")
     return avail
+
+def trade_availability(held):
+    """What the in-game trades add to `held` (an availability without them). A trade
+    waits for the Pokemon it asks for: Cerulean's house can be entered at 14, but the
+    first Poliwhirl is on the Super Rod, at 19."""
+    out = {sp: dict(rec) for sp, rec in held.items() if rec["kind"] != "evolution"}
+    for sp, want, stage, where in INGAME_TRADES:
+        if want in held:
+            _record(out, sp, max(stage, held[want]["stage"]),
+                    f"In-game trade for {E.SPECIES[want]['name']} ({where})", "ingame_trade")
+    return out
 
 # National Dex number per species, parsed from the decomp's pokedex order.
 # In FRLG a Kanto Pokémon whose evolution lands OUTSIDE the Kanto dex (#152+)
@@ -380,7 +389,13 @@ def full_availability():
     """Propagate evolutions forward. Returns species -> record with the earliest
     stage the player could actually have that species in hand (under the
     evolution-timing plan, when one is in use)."""
-    avail = base_availability()
+    avail = _evolve_forward(trade_availability(_evolve_forward(base_availability())))
+    for rec in avail.values():
+        rec.setdefault("requiresTrade", False)
+    return avail
+
+def _evolve_forward(avail):
+    """Add to `avail` every form its species evolve into, at the earliest stage."""
     changed = True
     while changed:
         changed = False
@@ -458,8 +473,6 @@ def full_availability():
                         avail[tgt]["holdTo"] = hold["level"]
                         avail[tgt]["holdMove"] = hold["move"]
                     changed = True
-    for rec in avail.values():
-        rec.setdefault("requiresTrade", False)
     return avail
 
 def _stage_reaching_level(_unused, need_level, from_stage):

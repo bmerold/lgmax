@@ -170,6 +170,9 @@ JSON in `data/`. `tour.py` runs before `sections.py`, so `sections.py` may read 
   with, until the Move Maniac (a free slot pushes nothing out: `keep_known` fills it; a TM can still bring one back, labelled and billed as the TM). All are
   per-run state: `reset_hm_held` clears them and `_solve_run`'s snapshots restore them. Pass 1 and the core's
   measuring run have no owner plan, so they record nothing.
+- **Nothing fights before the route hands it over.** An in-game trade waits for the Pokémon it asks
+  for (`progression.trade_availability`), and `sections.line_joins` gives the trainer ordinal of the
+  first stop (catch, gift, trade, fossil lab) that hands a line over, read from `data/route.json`.
 - **Game Corner TMs are a store** (`tms.GAME_CORNER_STORE`): the prize room sets no flag, so
   Thunderbolt, Ice Beam, Flamethrower, Shadow Ball and Iron Tail are unlimited from Celadon;
   `economy.py` prices each copy. A section buys one only if it uses it (`drop_idle_buys`): the freed

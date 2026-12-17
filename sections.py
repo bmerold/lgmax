@@ -405,29 +405,29 @@ def pc_on_walk(step):
 
 _ROUTE_POS = None
 
-_CATCH_JOINS = None
-def catch_joins():
-    """stage -> {species display name: trainer ordinal}: how many of the
-    stage's trainer fights the walk clears BEFORE that species' catch stop.
-    A Pokemon first caught mid-stage cannot answer the fights before its
-    grass -- Abra's patch is on the far side of Nugget Bridge, so nothing
-    of Abra's line exists for the six bridge trainers."""
-    global _CATCH_JOINS
-    if _CATCH_JOINS is not None: return _CATCH_JOINS
-    _CATCH_JOINS = {}
+_LINE_JOINS = None
+def line_joins(avail):
+    """stage -> {line root: trainer ordinal}: how many of the stage's trainer fights
+    the walk clears BEFORE the first stop that hands that line over -- a catch, a gift,
+    a trade or the fossil lab (standin.gives). Nothing of a line exists for the fights
+    before it: Abra's patch is on the far side of Nugget Bridge, and Silph Co.'s Lapras
+    is a gift past 34 of the building's trainers."""
+    global _LINE_JOINS
+    if _LINE_JOINS is not None: return _LINE_JOINS
+    import standin
+    _LINE_JOINS = defaultdict(dict)
     path = f"{OUT}/route.json"
-    if not os.path.exists(path): return _CATCH_JOINS
-    rt = json.load(open(path))
-    for st in rt["stages"]:
-        joins, seen = {}, 0
+    if not os.path.exists(path): return _LINE_JOINS
+    names = {v["name"]: k for k, v in E.SPECIES.items()}
+    waiting = {C.line_root(sp) for sp in avail}
+    for st in json.load(open(path))["stages"]:
+        seen = 0
         for s in st["steps"]:
-            if s["kind"] == "trainer":
-                seen += 1
-            elif s["kind"] == "catch":
-                for spec in s.get("species", []):
-                    joins.setdefault(spec.split(" (")[0], seen)
-        if joins: _CATCH_JOINS[st["stage"]] = joins
-    return _CATCH_JOINS
+            if s["kind"] == "trainer": seen += 1
+            for root in [r for r in waiting if standin.gives(s, r, names, avail)]:
+                waiting.discard(root)
+                if seen: _LINE_JOINS[st["stage"]][root] = seen
+    return _LINE_JOINS
 
 _TM_JOINS = None
 def tm_joins():
@@ -473,17 +473,8 @@ def set_join_at(stage, avail):
     JOIN_AT.clear()
     MOVE_JOIN.clear(); MOVE_LOCKED.clear()
     MOVE_JOIN.update(tm_joins().get(stage) or {})
-    joins = catch_joins().get(stage)
-    if not joins: return
-    for sp in O.candidates(stage):
-        if (avail.get(sp) or {}).get("stage") != stage: continue
-        form = sp
-        while form:
-            j = joins.get(E.SPECIES[form]["name"])
-            if j is not None:
-                if j > 0: JOIN_AT[sp] = j
-                break
-            form = _pre_evo(form)
+    for root, j in line_joins(avail).get(stage, {}).items():
+        JOIN_AT.update({sp: j for sp in C.line_members(root)})
 
 def route_positions():
     """battle key -> (global index, heal-after reason or None, route stage).
@@ -837,7 +828,7 @@ def move_value(pm, move, opponents, badges):
 MOVE_DELETER_STAGE = 21     # Fuchsia City House 3
 RELEARNER_STAGE = 28        # the Move Maniac, Two Island House
 
-HM_HELD = defaultdict(set)  # species -> HM moves it is stuck with, this run
+HM_HELD = defaultdict(set)  # line root -> HM moves it is stuck with, this run
 def reset_hm_held():
     """Start a run: no HM stuck on anyone, no move let go, nothing evolved."""
     HM_HELD.clear()
@@ -882,6 +873,15 @@ def move_recovery(species, move, level, stage):
     if move in SCARCE:
         return (3, f"{SCARCE[move]['item'].replace('ITEM_', '')} is single-use — gone for good")
     return (2, "not re-obtainable in this run")
+
+def stuck_hms(species, stage):
+    """The HM moves this line was taught and can't be rid of yet."""
+    return sorted(HM_HELD.get(C.line_root(species), ())) if stage < MOVE_DELETER_STAGE else []
+
+def overwritable(member, stage):
+    """The moves a new one may replace: not an HM, until the Move Deleter."""
+    return [mv for mv in member.moves
+            if stage >= MOVE_DELETER_STAGE or mv not in HM.HM_MOVE.values()]
 
 def drop_key(member, move, level, stage, opponents, badges):
     """Which move to give up for an HM: what you can get back first, what you
@@ -932,21 +932,20 @@ def assign_hms(team, stage, level, badges, avail, opponents, starter,
     # Before Fuchsia there is no Move Deleter, so an HM taught in an earlier
     # section is STILL sitting in that Pokemon's move slots. Put it back before
     # anything else, so the section is costed with the moves it really has.
-    if stage < MOVE_DELETER_STAGE:
-        for m in team:
-            for mv in sorted(HM_HELD.get(m.species, ())):
-                if mv in m.moves: continue
-                if len(m.moves) < 4:
-                    m.teach(mv)
-                else:
-                    worst = min(m.moves, key=lambda x: drop_key(m, x, level, stage,
-                                                                opponents, badges))
-                    m.teach(mv, replacing=worst)
+    for m in team:
+        for mv in stuck_hms(m.species, stage):
+            if mv in m.moves: continue
+            if len(m.moves) < 4:
+                m.teach(mv)
+            else:
+                worst = min(overwritable(m, stage),
+                            key=lambda x: drop_key(m, x, level, stage, opponents, badges))
+                m.teach(mv, replacing=worst)
 
     if not req:
         for m in team:
             for mv in m.moves:
-                if mv in HM.HM_MOVE.values(): HM_HELD[m.species].add(mv)
+                if mv in HM.HM_MOVE.values(): HM_HELD[C.line_root(m.species)].add(mv)
         return plan, extra
 
     def holder(mv):
@@ -1016,9 +1015,9 @@ def assign_hms(team, stage, level, badges, avail, opponents, starter,
         sp, covers = best
         pm = O.player_mon(sp, level)
         mpool = O.move_pool(sp, level, stage)
-        # HMs first, then whatever battle moves still fit
-        mvs = list(covers) + [m for m in choose_moveset(pm, mpool, opponents, badges)
-                              if m not in covers]
+        # HMs first, the ones it is stuck with too, then whatever battle moves still fit
+        mvs = list(dict.fromkeys([*covers, *stuck_hms(sp, stage),
+                                  *choose_moveset(pm, mpool, opponents, badges)]))
         m = Member(pm, mvs[:4], mpool, obey_factor(sp, level, badges, avail))
         extra.append(m)
         for mv in covers:
@@ -1036,7 +1035,8 @@ def assign_hms(team, stage, level, badges, avail, opponents, starter,
     # ---- 4: last resort, someone gives up a move
     for mv in list(uncovered):
         if mv not in uncovered: continue   # a prior swap already covered it
-        cands = [m for m in team + extra if HM.can_learn(m.species, mv)]
+        cands = [m for m in team + extra
+                 if HM.can_learn(m.species, mv) and overwritable(m, stage)]
         if not cands and len(team) + len(extra) >= MAX_TEAM:
             # A full party where nobody can even learn the move -- Silph Co.
             # fills all six before the field moves are handed out, and not one
@@ -1078,8 +1078,8 @@ def assign_hms(team, stage, level, badges, avail, opponents, starter,
                 team.remove(worst)
                 if worst.species in chosen: chosen.remove(worst.species)
                 mine = [x for x in uncovered if HM.can_learn(sp, x)]
-                mvs = list(mine) + [x for x in choose_moveset(pm, mpool, opponents, badges)
-                                    if x not in mine]
+                mvs = list(dict.fromkeys([*mine, *stuck_hms(sp, stage),
+                                          *choose_moveset(pm, mpool, opponents, badges)]))
                 m = Member(pm, mvs[:4], mpool, obey_factor(sp, level, badges, avail))
                 extra.append(m); chosen.append(sp)
                 for x in mine:
@@ -1097,7 +1097,8 @@ def assign_hms(team, stage, level, badges, avail, opponents, starter,
         best, bestkey = None, None
         for m in cands:
             # never trade away a field move this section needs for another one
-            keep = [x for x in m.moves if not (protected and x in req)] or m.moves
+            spare = overwritable(m, stage)
+            keep = [x for x in spare if not (protected and x in req)] or spare
             worst = min(keep, key=lambda x: drop_key(m, x, level, stage,
                                                      opponents, badges))
             cost = drop_key(m, worst, level, stage, opponents, badges)
@@ -1119,7 +1120,7 @@ def assign_hms(team, stage, level, badges, avail, opponents, starter,
     # whatever HMs the party now holds, it is stuck with until Fuchsia
     for m in team + extra:
         for mv in m.moves:
-            if mv in HM.HM_MOVE.values(): HM_HELD[m.species].add(mv)
+            if mv in HM.HM_MOVE.values(): HM_HELD[C.line_root(m.species)].add(mv)
     return plan, extra
 
 # ------------------------------------------------------------------ obedience
@@ -2059,7 +2060,8 @@ def run_section(team, battles, badges, heal_after_idx, tm_value=None,
             if active is not None: wild_led[active.species] += 1
         else:
             active = None          # party order is free to set before a trainer
-            trainers_seen += 1
+            # the ghost Marowak is no trainer, and JOIN_AT doesn't count it either
+            trainers_seen += enc["kind"] != "scripted"
         entries = []
         league = kit is not None and enc["kind"] in LEAGUE_KINDS
         for m in team: m.unboost()          # stat stages never outlive a battle
@@ -2584,12 +2586,8 @@ def keep_known(m, stage, opponents, badges):
     already knew, then what it learns itself. These are shown and remembered, not fought
     with: the simulator picks moves greedily, and a weak extra one can cost it the run."""
     own = O.own_moves(m.species, m.level, stage)
-    # own_moves goes by the section's level, so a gift below it (the L25 Lapras) also
-    # lists moves it is too young for: those come from a TM, like any it has to buy
-    mine = [mv for mv in m.pool
-            if mv in own and not specimen_origin(m, mv, stage).startswith("TM")]
-    known = [mv for mv in O.KNOWN.get(C.line_root(m.species), ()) if mv in m.pool]
-    for mv in [*known, *choose_moveset(m.mon, mine, opponents, badges), *mine]:
+    mine = [mv for mv in m.pool if mv in own]
+    for mv in [*O.KNOWN.get(C.line_root(m.species), ()), *choose_moveset(m.mon, mine, opponents, badges), *mine]:
         if len(m.moves) < 4 and mv not in m.moves: m.teach(mv)
 
 def specimen_origin(m, mv, stage):
@@ -3081,7 +3079,7 @@ def solve_section(stage, encs, starter, avail, tm_value=None, carry=None, moon_u
                  "hm": HM.HM_ITEM[HM._hm_of(p["move"])].replace("ITEM_", ""),
                  "badge": HM.HM_BADGE[HM._hm_of(p["move"])],
                  "where": HM.here(stage).get(HM._hm_of(p["move"]), []),
-                 "stuck": p["move"] in HM_HELD.get(p.get("species") or "", ()) and
+                 "stuck": p["move"] in HM_HELD.get(C.line_root(p.get("species") or ""), ()) and
                           stage < MOVE_DELETER_STAGE,
                  # Fly answers no obstacle, so it has no spot count to report
                  "why": ("town to town" if HM._hm_of(p["move"]) in HM.ALWAYS else
@@ -3172,24 +3170,26 @@ MAX_SCARCE_TMS_PER_MON = 3     # four move slots; leave room for level-up moves
 def assign_tms(tm_value, scarce):
     """Spend each single-use TM on the Pokemon that gains most from it over the
     WHOLE run, not the first one it happens to help. A TM handed to an early
-    Pokemon that is benched by Saffron is a TM wasted."""
-    by_move = defaultdict(list)
+    Pokemon that is benched by Saffron is a TM wasted. A Pokemon keeps its moves when
+    it evolves, so its forms share one claim, listed under the form that gains most."""
+    by_line, by_move = defaultdict(list), defaultdict(list)
     for (mv, sp), v in tm_value.items():
-        by_move[mv].append((v, sp))
+        if C.allowed(sp): by_line[mv, C.line_root(sp)].append((v, sp))
+    for (mv, _line), forms in by_line.items():
+        by_move[mv].append((sum(v for v, _ in forms), max(forms)[1]))
 
     owners, load, plan = {}, collections.Counter(), []
     # spend the most contested TMs first: the ones with the biggest single claim
     order = sorted(by_move, key=lambda mv: -max(v for v, _ in by_move[mv]))
     for mv in order:
         copies = scarce[mv]["copies"]
-        cands = [(v, sp) for v, sp in sorted(by_move[mv], reverse=True)
-                 if C.allowed(sp)]
+        cands = sorted(by_move[mv], reverse=True)
         picked = []
         for v, sp in cands:
             if v < 0.25: break                      # not worth a permanent item
-            if load[sp] >= MAX_SCARCE_TMS_PER_MON: continue
+            if load[C.line_root(sp)] >= MAX_SCARCE_TMS_PER_MON: continue
             picked.append((sp, round(v, 1)))
-            load[sp] += 1
+            load[C.line_root(sp)] += 1
             if len(picked) >= copies: break
         owners[mv] = [sp for sp, _ in picked]
         if picked:
