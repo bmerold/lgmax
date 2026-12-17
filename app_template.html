@@ -1657,6 +1657,16 @@ let syncStatusText = "", syncStatusCls = "";
 /* A rival or Champion battle exists in three versions, one per starter.
    Showing only your starter's version is both correct and less cluttered. */
 const forStarter = e => !e.sv || e.sv === starter;
+/* After a starter change, an open rival or Champion fight moves to the new
+   starter's version of the same fight. The three ids differ only in the suffix
+   naming the rival's own starter (TRAINER_RIVAL_CERULEAN_SQUIRTLE). */
+function reselectForStarter(){
+  const cur = ENC.find(e => e.id === selected);
+  if (cur && forStarter(cur)) return;
+  const fight = id => id.replace(/_[A-Z]+$/, "");
+  const same = cur && ENC.find(e => e.sv === starter && fight(e.id) === fight(cur.id));
+  selected = (same || ENC.find(forStarter) || {}).id;
+}
 
 /* ---------------- masthead ---------------- */
 /* whole-run completion: sum every section leg's done/total (stops + per-species
@@ -1776,8 +1786,7 @@ document.getElementById("starterBtns").addEventListener("click", ev => {
   starter = b.dataset.starter;
   document.querySelectorAll("[data-starter]").forEach(x =>
     x.setAttribute("aria-pressed", x.dataset.starter === starter));
-  const cur = ENC.find(x => x.id === selected);
-  if (!cur || !forStarter(cur)) selected = (ENC.filter(forStarter)[0] || {}).id;
+  reselectForStarter();
   renderMast(); renderList(); renderSecList(); renderTM();
   renderPanel(ENC.find(x => x.id === selected));
   renderSecPanel(selectedSec, selectedLeg);
@@ -1836,7 +1845,7 @@ document.getElementById("tradeBtns").addEventListener("click", ev => {
   renderMast(); renderList(); renderSecList(); renderTM();
   renderPanel(ENC.find(x => x.id === selected));
   renderSecPanel(selectedSec, selectedLeg);
-  renderPlay();
+  renderPlay(); renderChoices();
   if (view === "dex") renderDex();
   if (view === "money") renderMoney();
   if (view === "league") renderLeague();
@@ -4157,6 +4166,8 @@ const syncBundle = () => ({
   starter, trading, approach, version: savedVer, dex: DEXMANUAL, ts: PROGRESS_TS,
 });
 
+/* set when a merge changes a pick, until syncRerender has redrawn what depends on it */
+let syncPicksMoved = false;
 /* Fold a bundle (from the server or a pasted code) into this device: never drop
    a checked stop, and take the play position + choices only if they are newer.
    Writes straight to localStorage so it doesn't re-trigger a sync of its own.
@@ -4184,9 +4195,11 @@ function applyBundle(b){
       PLAY.sec = play.sec; PLAY.leg = play.leg; PLAY.node = play.node;
       selectedSec = PLAY.sec; selectedLeg = PLAY.leg;
     }
+    const picks = [starter, trading, approach].join();
     if (STARTERS.includes(b.starter)) starter = b.starter;
     if (typeof b.trading === "boolean") trading = b.trading;
     if (typeof b.approach === "string" && (b.approach === "max" || /^core:.+$/.test(b.approach))) approach = b.approach;
+    if ([starter, trading, approach].join() !== picks){ syncPicksMoved = true; reselectForStarter(); }
     // version switching needs a reload, so don't flip it under the user mid-session:
     // just remember a newer device's choice so the next load honours it.
     if (VERSIONS.includes(b.version)) savedVer = b.version;
@@ -4219,6 +4232,14 @@ function syncRerender(){
   renderPanel(ENC.find(x => x.id === selected));
   renderSecPanel(selectedSec, selectedLeg);
   renderPlay(); renderDex();
+  /* Only when a pick moved: these don't show progress, and a redraw would drop a
+     half-typed League search. Off screen, Money and League redraw when opened. */
+  if (syncPicksMoved){
+    syncPicksMoved = false;
+    renderChoices();
+    if (view === "money") renderMoney();
+    if (view === "league") renderLeague();
+  }
   if (!document.getElementById("playDrawer").hidden){   // otherwise drawn when opened
     const body = document.getElementById("drawerBody"), at = body.scrollTop;
     renderDrawer();
