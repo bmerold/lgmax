@@ -33,6 +33,28 @@ def set_tm_plan(scarce, owners):
     TM_OWNER.update({m: set(v) for m, v in (owners or {}).items()})
     _pool_cache.clear()
 
+# line root -> {one-copy TM move taught this run: is it still in the moveset?}
+TAUGHT = {}
+
+def remember_tms(team, stage):
+    """Record a solved section's movesets, [(species, level, moves)], so later
+    sections know which spent TMs are still with their Pokemon. Teaching one uses up
+    the item (ItemUseCB_TMHM, src/party_menu.c), so a move that leaves the moveset is
+    gone, for the line's evolved forms too. The measuring
+    passes have no owner plan and leave every TM open, so they record nothing."""
+    if not TM_OWNER: return
+    for species, level, moves in team:
+        line, own = C.line_root(species), own_moves(species, level, stage)
+        rec = {mv: mv in moves for mv in TAUGHT.get(line, {})}
+        rec.update({mv: True for mv in moves if mv in SCARCE_TM and mv not in own})
+        TAUGHT[line] = rec
+    _pool_cache.clear()
+
+def set_taught(rec):
+    """Put the record back to an earlier point of the run ({} starts a new one)."""
+    TAUGHT.clear(); TAUGHT.update(rec)
+    _pool_cache.clear()
+
 def tm_allowed(move, species, stage=None):
     rec = SCARCE_TM.get(move)
     if rec is None: return True                # HM, shop-only TM, or a level-up move
@@ -41,6 +63,8 @@ def tm_allowed(move, species, stage=None):
         return True                            # buyable again -- no owner needed
     owners = TM_OWNER.get(move)
     if owners is None: return True             # no plan in force yet
+    if TAUGHT.get(C.line_root(species), {}).get(move) is False:
+        return False                           # taught, then dropped: the copy is spent
     return species in owners
 
 MOVE_MANIAC_STAGE = 28   # Two Island; relearns any level-up move for a mushroom

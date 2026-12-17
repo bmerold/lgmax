@@ -1653,6 +1653,27 @@ for run, per_stage in raw["sections"].items():
 check("no run spends more copies of a single-use TM than it holds",
       not _over, str(_over[:4]))
 
+# A forgotten move needs its TM again, and a single-use one is spent: once a section
+# shows a Pokemon without it, no later section may show it back on that line, until a
+# shop stocks the TM. Every run counts, core options and their helpers included.
+_regained = []
+for run, per in secs.items():
+    _knows, _dropped = {}, collections.defaultdict(set)
+    for st in sorted(int(k) for k, sec in per.items() if sec):
+        for t in per[str(st)]["team"]:
+            root = C.line_root(t["species"])
+            now = {mv["name"] for mv in t["moves"]}
+            _dropped[root] |= _knows.get(root, set()) - now
+            for mv in t["moves"]:
+                rec = _scarce_tm.get(MOVE_BY_NAME.get(mv["name"]))
+                if (rec and mv["name"] in _dropped[root] and mv["src"].startswith("TM")
+                        and st < rec.get("shopStage", 99)):
+                    _regained.append((run, st, t["name"], mv["name"]))
+            _knows[root] = now
+            _dropped[root] -= now
+check("no single-use TM move comes back after its Pokemon dropped it",
+      not _regained, f"{len(_regained)}: {_regained[:4]}")
+
 # ------------------------------------------------------------------ abilities
 # Every ability the ROM defines must have a function, or the engine is silently
 # treating an unknown ability as no-op. Parsed straight from the decomp header.
