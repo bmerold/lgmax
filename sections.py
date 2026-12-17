@@ -828,7 +828,7 @@ def move_value(pm, move, opponents, badges):
 MOVE_DELETER_STAGE = 21     # Fuchsia City House 3
 RELEARNER_STAGE = 28        # the Move Maniac, Two Island House
 
-HM_HELD = defaultdict(set)  # species -> HM moves it is stuck with, this run
+HM_HELD = defaultdict(set)  # line root -> HM moves it is stuck with, this run
 def reset_hm_held():
     """Start a run: no HM stuck on anyone, no move let go, nothing evolved."""
     HM_HELD.clear()
@@ -873,6 +873,15 @@ def move_recovery(species, move, level, stage):
     if move in SCARCE:
         return (3, f"{SCARCE[move]['item'].replace('ITEM_', '')} is single-use — gone for good")
     return (2, "not re-obtainable in this run")
+
+def stuck_hms(species, stage):
+    """The HM moves this line was taught and can't be rid of yet."""
+    return sorted(HM_HELD.get(C.line_root(species), ())) if stage < MOVE_DELETER_STAGE else []
+
+def overwritable(member, stage):
+    """The moves a new one may replace: not an HM, until the Move Deleter."""
+    return [mv for mv in member.moves
+            if stage >= MOVE_DELETER_STAGE or mv not in HM.HM_MOVE.values()]
 
 def drop_key(member, move, level, stage, opponents, badges):
     """Which move to give up for an HM: what you can get back first, what you
@@ -923,21 +932,20 @@ def assign_hms(team, stage, level, badges, avail, opponents, starter,
     # Before Fuchsia there is no Move Deleter, so an HM taught in an earlier
     # section is STILL sitting in that Pokemon's move slots. Put it back before
     # anything else, so the section is costed with the moves it really has.
-    if stage < MOVE_DELETER_STAGE:
-        for m in team:
-            for mv in sorted(HM_HELD.get(m.species, ())):
-                if mv in m.moves: continue
-                if len(m.moves) < 4:
-                    m.teach(mv)
-                else:
-                    worst = min(m.moves, key=lambda x: drop_key(m, x, level, stage,
-                                                                opponents, badges))
-                    m.teach(mv, replacing=worst)
+    for m in team:
+        for mv in stuck_hms(m.species, stage):
+            if mv in m.moves: continue
+            if len(m.moves) < 4:
+                m.teach(mv)
+            else:
+                worst = min(overwritable(m, stage),
+                            key=lambda x: drop_key(m, x, level, stage, opponents, badges))
+                m.teach(mv, replacing=worst)
 
     if not req:
         for m in team:
             for mv in m.moves:
-                if mv in HM.HM_MOVE.values(): HM_HELD[m.species].add(mv)
+                if mv in HM.HM_MOVE.values(): HM_HELD[C.line_root(m.species)].add(mv)
         return plan, extra
 
     def holder(mv):
@@ -1007,9 +1015,9 @@ def assign_hms(team, stage, level, badges, avail, opponents, starter,
         sp, covers = best
         pm = O.player_mon(sp, level)
         mpool = O.move_pool(sp, level, stage)
-        # HMs first, then whatever battle moves still fit
-        mvs = list(covers) + [m for m in choose_moveset(pm, mpool, opponents, badges)
-                              if m not in covers]
+        # HMs first, the ones it is stuck with too, then whatever battle moves still fit
+        mvs = list(dict.fromkeys([*covers, *stuck_hms(sp, stage),
+                                  *choose_moveset(pm, mpool, opponents, badges)]))
         m = Member(pm, mvs[:4], mpool, obey_factor(sp, level, badges, avail))
         extra.append(m)
         for mv in covers:
@@ -1027,7 +1035,8 @@ def assign_hms(team, stage, level, badges, avail, opponents, starter,
     # ---- 4: last resort, someone gives up a move
     for mv in list(uncovered):
         if mv not in uncovered: continue   # a prior swap already covered it
-        cands = [m for m in team + extra if HM.can_learn(m.species, mv)]
+        cands = [m for m in team + extra
+                 if HM.can_learn(m.species, mv) and overwritable(m, stage)]
         if not cands and len(team) + len(extra) >= MAX_TEAM:
             # A full party where nobody can even learn the move -- Silph Co.
             # fills all six before the field moves are handed out, and not one
@@ -1069,8 +1078,8 @@ def assign_hms(team, stage, level, badges, avail, opponents, starter,
                 team.remove(worst)
                 if worst.species in chosen: chosen.remove(worst.species)
                 mine = [x for x in uncovered if HM.can_learn(sp, x)]
-                mvs = list(mine) + [x for x in choose_moveset(pm, mpool, opponents, badges)
-                                    if x not in mine]
+                mvs = list(dict.fromkeys([*mine, *stuck_hms(sp, stage),
+                                          *choose_moveset(pm, mpool, opponents, badges)]))
                 m = Member(pm, mvs[:4], mpool, obey_factor(sp, level, badges, avail))
                 extra.append(m); chosen.append(sp)
                 for x in mine:
@@ -1088,7 +1097,8 @@ def assign_hms(team, stage, level, badges, avail, opponents, starter,
         best, bestkey = None, None
         for m in cands:
             # never trade away a field move this section needs for another one
-            keep = [x for x in m.moves if not (protected and x in req)] or m.moves
+            spare = overwritable(m, stage)
+            keep = [x for x in spare if not (protected and x in req)] or spare
             worst = min(keep, key=lambda x: drop_key(m, x, level, stage,
                                                      opponents, badges))
             cost = drop_key(m, worst, level, stage, opponents, badges)
@@ -1110,7 +1120,7 @@ def assign_hms(team, stage, level, badges, avail, opponents, starter,
     # whatever HMs the party now holds, it is stuck with until Fuchsia
     for m in team + extra:
         for mv in m.moves:
-            if mv in HM.HM_MOVE.values(): HM_HELD[m.species].add(mv)
+            if mv in HM.HM_MOVE.values(): HM_HELD[C.line_root(m.species)].add(mv)
     return plan, extra
 
 # ------------------------------------------------------------------ obedience
@@ -3072,7 +3082,7 @@ def solve_section(stage, encs, starter, avail, tm_value=None, carry=None, moon_u
                  "hm": HM.HM_ITEM[HM._hm_of(p["move"])].replace("ITEM_", ""),
                  "badge": HM.HM_BADGE[HM._hm_of(p["move"])],
                  "where": HM.here(stage).get(HM._hm_of(p["move"]), []),
-                 "stuck": p["move"] in HM_HELD.get(p.get("species") or "", ()) and
+                 "stuck": p["move"] in HM_HELD.get(C.line_root(p.get("species") or ""), ()) and
                           stage < MOVE_DELETER_STAGE,
                  # Fly answers no obstacle, so it has no spot count to report
                  "why": ("town to town" if HM._hm_of(p["move"]) in HM.ALWAYS else

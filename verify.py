@@ -1706,6 +1706,19 @@ for run, per in secs.items():
 check("no Pokemon loses a move while it has a slot free, by evolving or otherwise",
       not _lost, f"{len(_lost)}: {_lost[:4]}")
 
+# An HM move can't be overwritten (IsHMMove2, src/pokemon_summary_screen.c): until the
+# Move Deleter in Fuchsia, a line that has been shown with one always has it.
+_unstuck = []
+for run, per in secs.items():
+    _stuck = collections.defaultdict(set)
+    for st in sorted(int(k) for k, sec in per.items() if sec and int(k) < _SEC.MOVE_DELETER_STAGE):
+        for t in per[str(st)]["team"]:
+            root, now = C.line_root(t["species"]), {mv["name"] for mv in t["moves"]}
+            if _stuck[root] - now: _unstuck.append((run, st, t["name"], sorted(_stuck[root] - now)))
+            _stuck[root] |= {n for n in now if MOVE_BY_NAME[n] in HM.HM_MOVE.values()}
+check("no HM move leaves a Pokemon before the Move Deleter",
+      not _unstuck, f"{len(_unstuck)}: {_unstuck[:4]}")
+
 # A forgotten move needs its TM again, and a single-use one is spent: once a section
 # shows a Pokemon without it, no later section may show it back on that line, until a
 # shop stocks the TM. Every run counts, core options and their helpers included.
