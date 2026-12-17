@@ -127,6 +127,12 @@ JSON in `data/`. `tour.py` runs before `sections.py`, so `sections.py` may read 
   deploy`), or the server drops it. `syncTouch` is gated by `syncReady`/`syncApplying` so boot and
   merge-driven re-renders don't bump the clock — don't remove those guards.
 
+- **Playthroughs are storage namespaces.** Each owns its own `RUN_FIELDS` in localStorage (picks,
+  done, play, dex, ts and its sync key); the first keeps the old unsuffixed names, so don't rename
+  them. Go through `runGet`/`runSet`, and add any new per-run field to `RUN_FIELDS`. Switching
+  reloads the page: `RUN` never changes under live state. One playthrough = one sync key, so the
+  Worker knows nothing about them.
+
 - **Evolution timing is opt-in per stage.** `evo_timing.py` decides which evolutions to hold
   back for a pre-evolution move (weighing the weaker form's boss fights against the move) and
   writes `data/evo_timing_<v>.json`; `progression.use_evo_timing()` adopts it. `sections.py`,

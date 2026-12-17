@@ -2037,6 +2037,13 @@ check("every double battle is answered by a two-Pokémon pair", not _no_pair,
 check("a double battle's recommended pair is two distinct obtainable lines",
       not _bad_pair, str(_bad_pair[:5]))
 
+# Each playthrough owns its saved fields; one literal "lgmax-done" in the app would
+# quietly share that field between all of them (runGet/runSet in app_template.html).
+_tpl = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "app_template.html")).read()
+_shared = re.findall(r"""["'`]lgmax-(?:ui|done|play|dex|ts|sync-key)["'`]""", _tpl)
+check("the app reads and writes per-playthrough fields only through runGet/runSet",
+      not _shared, str(_shared))
+
 print()
 if fails:
     print(f"{len(fails)} check(s) FAILED")

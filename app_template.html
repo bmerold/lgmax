@@ -795,16 +795,16 @@ tr.loses{opacity:.62}
 .sync-navb{margin-left:auto;color:var(--ink-2)}
 .sync-navb[data-state="ok"]{color:var(--accent)}
 .sync-navb[data-state="err"]{color:var(--bad)}
-#syncModal{position:fixed;inset:0;z-index:90;background:rgba(0,0,0,.45);
+.modal-bg{position:fixed;inset:0;z-index:90;background:rgba(0,0,0,.45);
   display:flex;align-items:center;justify-content:center}
-#syncBox{width:min(460px,94vw);max-height:88vh;overflow-y:auto;background:var(--surface);
+.modal-box{width:min(460px,94vw);max-height:88vh;overflow-y:auto;background:var(--surface);
   box-shadow:0 0 0 1px var(--line-strong)}
 .sync-h{display:flex;align-items:center;padding:12px 16px;border-bottom:1px solid var(--line)}
 .sync-h b{font-family:var(--display);font-size:15px}
-#syncClose{margin-left:auto;border:1px solid var(--line);background:var(--surface-2);
+.modal-x{margin-left:auto;border:1px solid var(--line);background:var(--surface-2);
   color:var(--ink-2);font:600 12px/1 inherit;padding:6px 9px;cursor:pointer}
-#syncClose:hover{color:var(--accent);border-color:var(--accent)}
-#syncBody{padding:16px;display:flex;flex-direction:column;gap:18px}
+.modal-x:hover{color:var(--accent);border-color:var(--accent)}
+.modal-body{padding:16px;display:flex;flex-direction:column;gap:18px}
 .sync-sec{display:flex;flex-direction:column;gap:9px}
 .sync-sec h4{font-size:10.5px;letter-spacing:.09em;text-transform:uppercase;color:var(--ink-3);margin:0}
 .sync-p{font-size:12.5px;color:var(--ink-2);line-height:1.5}
@@ -824,6 +824,11 @@ textarea.sync-code{width:100%;height:60px;resize:vertical;font-family:var(--mono
   padding:8px;word-break:break-all}
 #syncStatus{font-size:12px;min-height:15px}
 #syncStatus.ok{color:var(--accent-ink)} #syncStatus.err{color:var(--bad)} #syncStatus.pend{color:var(--ink-3)}
+.run-btn{max-width:min(260px,60vw);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.run-row{display:flex;flex-direction:column;gap:8px;padding:11px 12px;border:1px solid var(--line)}
+.run-row.cur{border-color:var(--accent)}
+.run-row b{font-size:14px;overflow-wrap:anywhere}
+.run-err{color:var(--bad)}
 .sync-adv{border-top:1px solid var(--line);padding-top:14px}
 
 /* ---------- dex ---------- */
@@ -958,6 +963,11 @@ details.notes[open] summary::after{content:"−"}
           target="_blank" rel="noopener">Found a wrong number or a bug? Report it ↗</a></p>
       </div>
       <div class="mast-right">
+        <div class="starter">
+          <span class="starter-l">Playthrough</span>
+          <div class="starter-btns"><button class="sbtn run-btn" id="runBtn" aria-haspopup="dialog"
+            title="switch, add or rename playthroughs"></button></div>
+        </div>
         <div class="starter" id="versionPick" hidden>
           <span class="starter-l">Version</span>
           <div class="starter-btns" id="versionBtns">
@@ -1144,9 +1154,13 @@ details.notes[open] summary::after{content:"−"}
     Pokémon names, data and map art belong to their owners; the site's own code is
     <a href="https://github.com/bmerold/lgmax" target="_blank" rel="noopener">MIT-licensed on GitHub</a>.</p>
 
-  <div id="syncModal" hidden><div id="syncBox">
-    <div class="sync-h"><b>Cross-device sync</b><button id="syncClose">✕</button></div>
-    <div id="syncBody"></div>
+  <div id="runModal" class="modal-bg" hidden><div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="runTitle">
+    <div class="sync-h"><b id="runTitle">Playthroughs</b><button class="modal-x" id="runClose" aria-label="Close">✕</button></div>
+    <div class="modal-body" id="runBody"></div>
+  </div></div>
+  <div id="syncModal" class="modal-bg" hidden><div id="syncBox" class="modal-box">
+    <div class="sync-h"><b>Cross-device sync</b><button class="modal-x" id="syncClose">✕</button></div>
+    <div class="modal-body" id="syncBody"></div>
   </div></div>
 </div>
 
@@ -1159,17 +1173,67 @@ const DATA = JSON.parse(document.getElementById("payload").textContent);
 // pool-indexed table under byVersion[ver]; shared map art/sprites stay at the top.
 const VERSIONS = DATA.versions || ["lg"];
 let VER = (DATA.defaultVersion && VERSIONS.includes(DATA.defaultVersion)) ? DATA.defaultVersion : VERSIONS[0];
+/* ---- playthroughs ----
+   Each one owns a full set of RUN_FIELDS in localStorage, its sync key included,
+   so nothing about one run can reach another. The first keeps the plain
+   "lgmax-<field>" names every earlier build wrote (existing progress simply is
+   playthrough 1); the rest use "lgmax-<field>@<id>". RUN is fixed for the life of
+   the page: switching reloads, like a version switch, so no in-memory state
+   crosses over. Display settings (zoom, hide-done, ...) stay shared. Read and
+   write these fields only through runGet/runSet (verify.py checks). */
+const RUNS_KEY = "lgmax-runs", RUN_TAB_KEY = "lgmax-run", RUN_NAME_MAX = 40;
+const RUN_FIELDS = ["ui", "done", "play", "dex", "ts", "sync-key"];
+const runKey = (field, id) => "lgmax-" + field + (id ? "@" + id : "");
+function loadRuns(){
+  let list = [], cur = "";
+  try {
+    const r = JSON.parse(localStorage.getItem(RUNS_KEY) || "null"), seen = new Set();
+    if (r && Array.isArray(r.list)){
+      for (const x of r.list){
+        if (!x || typeof x.id !== "string" || !/^[a-z0-9]{0,32}$/.test(x.id) || seen.has(x.id)) continue;
+        seen.add(x.id);
+        list.push({id: x.id, name: String(x.name || "Playthrough").slice(0, RUN_NAME_MAX)});
+      }
+      cur = r.cur;
+    }
+  } catch (e) {}
+  if (!list.length) list = [{id: "", name: "Playthrough 1"}];
+  if (!list.some(x => x.id === cur)) cur = list[0].id;
+  return {cur, list};
+}
+/* the tab's own choice outlives a reload, so two tabs can hold two playthroughs */
+const RUN = (() => {
+  const r = loadRuns();
+  let tab = null;
+  try { tab = sessionStorage.getItem(RUN_TAB_KEY); } catch (e) {}
+  return r.list.some(x => x.id === tab) ? tab : r.cur;
+})();
+try { sessionStorage.setItem(RUN_TAB_KEY, RUN); } catch (e) {}
+let runGone = false;   /* deleted: a late save must not bring it back */
+const runGet = field => localStorage.getItem(runKey(field, RUN));
+const runSet = (field, v) => { if (!runGone) localStorage.setItem(runKey(field, RUN), v); };
 // read the saved version BEFORE the data bindings below bind through _vd(). A
 // version switch reloads the page (setVersion) rather than re-pointing every
 // derived table, so everything re-derives from the chosen version at load.
-try { const _u = JSON.parse(localStorage.getItem("lgmax-ui") || "{}");
+try { const _u = JSON.parse(runGet("ui") || "{}");
       if (VERSIONS.includes(_u.version)) VER = _u.version; } catch (_e) {}
+/* the version this playthrough is saved as: VER, until a sync adopts another
+   device's newer choice, which the next load then honours */
+let savedVer = VER;
 const VER_NAME = {lg: "LeafGreen", fr: "FireRed"};
 const _vd = () => (DATA.byVersion && DATA.byVersion[VER]) || DATA;
 function setVersion(v){
-  if (!VERSIONS.includes(v) || v === VER) return;
-  try { const u = JSON.parse(localStorage.getItem("lgmax-ui") || "{}");
-        u.version = v; localStorage.setItem("lgmax-ui", JSON.stringify(u)); } catch (e) {}
+  if (!VERSIONS.includes(v)) return;
+  if (v === VER){
+    /* a sync had lined up the other version for the next load: keep this one */
+    if (savedVer !== VER){ savedVer = VER; saveUi(); syncTouch(); }
+    return;
+  }
+  try { const u = JSON.parse(runGet("ui") || "{}");
+        u.version = v; runSet("ui", JSON.stringify(u));
+        /* a choice like any other: without a newer ts, the next bundle from
+           another device would put the old version back */
+        runSet("ts", String(Date.now())); } catch (e) {}
   try { localStorage.setItem("lgmax-ver-ts", String(Date.now())); } catch (e) {}
   location.reload();
 }
@@ -1430,22 +1494,22 @@ const evoItemDone = it => it.options.some(r => DONE.has(evolveKey(str(r[1]))));
 let DONE = new Set();
 /* only string ids: an earlier build merged sync bundles unchecked, and the sync
    Worker now refuses a push carrying anything else (issue #24) */
-try { DONE = new Set(JSON.parse(localStorage.getItem("lgmax-done") || "[]").filter(k => typeof k === "string" && k)); } catch (e) {}
+try { DONE = new Set(JSON.parse(runGet("done") || "[]").filter(k => typeof k === "string" && k)); } catch (e) {}
 /* Manual Dex overrides: species -> true/false, layered over the route-derived
    registration so you can tick something the route doesn't collect (a Game
    Corner prize you bought) or untick one you haven't actually got yet. */
 let DEXMANUAL = {};
 try {
-  const d = JSON.parse(localStorage.getItem("lgmax-dex") || "{}");
+  const d = JSON.parse(runGet("dex") || "{}");
   /* booleans only, for the same reason as DONE above */
   if (d && typeof d === "object" && !Array.isArray(d))
     DEXMANUAL = Object.fromEntries(Object.entries(d).filter(([, v]) => typeof v === "boolean"));
 } catch (e) {}
-const saveDex = () => { try { localStorage.setItem("lgmax-dex", JSON.stringify(DEXMANUAL)); } catch (e) {} syncTouch(); };
+const saveDex = () => { try { runSet("dex", JSON.stringify(DEXMANUAL)); } catch (e) {} syncTouch(); };
 let MAPZOOM = "1", HIDEDONE = false;
 try { MAPZOOM = localStorage.getItem("lgmax-zoom") || "1"; } catch (e) {}
 try { HIDEDONE = localStorage.getItem("lgmax-hidedone") === "1"; } catch (e) {}
-const saveDone = () => { try { localStorage.setItem("lgmax-done", JSON.stringify([...DONE])); } catch (e) {} syncTouch(); };
+const saveDone = () => { try { runSet("done", JSON.stringify([...DONE])); } catch (e) {} syncTouch(); };
 /* a stop's identity survives re-solves: what it is + where it stands */
 const stopKey = s => [str(s[0]), str(s[1]), s[2], s[3], s[4]].join("|");
 /* A catch stop bundles several wild species; each gets its OWN checkbox, keyed
@@ -1489,10 +1553,10 @@ function toggleChk(c){
 }
 /* the "||"-joined species keys for a catch stop, for a toggle-all checkbox */
 const allSpeciesKeys = s => catchNames(s).map(n => speciesKey(s, n)).join("||");
-const saveUi = () => { try { localStorage.setItem("lgmax-ui",
-  JSON.stringify({view, starter, trading, approach, version: VER, sec: selectedSec, leg: selectedLeg, enc: selected, grindTM, grindMode, pickSpecies})); } catch (e) {} };
+const saveUi = () => { try { runSet("ui",
+  JSON.stringify({view, starter, trading, approach, version: savedVer, sec: selectedSec, leg: selectedLeg, enc: selected, grindTM, grindMode, pickSpecies})); } catch (e) {} };
 try {
-  const u = JSON.parse(localStorage.getItem("lgmax-ui") || "null");
+  const u = JSON.parse(runGet("ui") || "null");
   if (u){
     if (STARTERS.includes(u.starter)) starter = u.starter;
     trading = !!u.trading;
@@ -1518,8 +1582,8 @@ const SYNC_ENDPOINT_DEFAULT = "https://lgmax-sync.bmerold.workers.dev";  /* depl
 let SYNC_ENDPOINT = SYNC_ENDPOINT_DEFAULT, SYNC_KEY = "", PROGRESS_TS = 0;
 try {
   SYNC_ENDPOINT = localStorage.getItem("lgmax-sync-url") || SYNC_ENDPOINT_DEFAULT;
-  SYNC_KEY = localStorage.getItem("lgmax-sync-key") || "";
-  PROGRESS_TS = +localStorage.getItem("lgmax-ts") || 0;
+  SYNC_KEY = runGet("sync-key") || "";
+  PROGRESS_TS = +runGet("ts") || 0;
 } catch (e) {}
 /* Sync bundles arrive from the server or a pasted code, so every field is
    untrusted (issue #24); sync/worker.js applies the same rules. Newest-wins
@@ -1761,7 +1825,7 @@ document.getElementById("tradeBtns").addEventListener("click", ev => {
   ob.addEventListener("click", ev => { if (ev.target === ob) dismiss(); });
   document.addEventListener("keydown", ev => { if (ev.key === "Escape" && !ob.hidden) dismiss(); });
   let seen = false, hadUi = false;
-  try { seen = !!localStorage.getItem("lgmax-onboarded"); hadUi = !!localStorage.getItem("lgmax-ui"); } catch (e) {}
+  try { seen = !!localStorage.getItem("lgmax-onboarded"); hadUi = !!runGet("ui"); } catch (e) {}
   if (!seen && !hadUi){ syncPicks(); ob.hidden = false; }
 })();
 
@@ -3313,10 +3377,10 @@ function notesHTML(e, heals){
 /* ================= play mode ================= */
 let PLAY = {sec: 0, leg: 0, node: 0};
 try {
-  const pp = validPlay(JSON.parse(localStorage.getItem("lgmax-play") || "null"));
+  const pp = validPlay(JSON.parse(runGet("play") || "null"));
   if (pp) PLAY = pp;
 } catch (e) {}
-const savePlay = () => { try { localStorage.setItem("lgmax-play", JSON.stringify(PLAY)); } catch (e) {} syncTouch(); };
+const savePlay = () => { try { runSet("play", JSON.stringify(PLAY)); } catch (e) {} syncTouch(); };
 
 const FLOOR_RE = /_(B?\d+F)$/;
 function floorVal(m){
@@ -3897,7 +3961,8 @@ for (const holder of ["playTop", "playRail"])
   });
 document.addEventListener("keydown", ev => {
   if (view !== "play" || !document.getElementById("playDrawer").hidden
-      || !document.getElementById("playModal").hidden) return;
+      || !document.getElementById("playModal").hidden
+      || document.querySelector(".modal-bg:not([hidden])")) return;
   if (ev.key === "ArrowRight"){ ev.preventDefault(); playAdvance(1); }
   if (ev.key === "ArrowLeft"){ ev.preventDefault(); playAdvance(-1); }
 });
@@ -4010,7 +4075,7 @@ const validKey = k => /^[A-Za-z0-9_-]{8,64}$/.test(k);
 /* The whole of a device's progress, as one portable bundle. */
 const syncBundle = () => ({
   v: 1, done: [...DONE], play: {sec: PLAY.sec, leg: PLAY.leg, node: PLAY.node},
-  starter, trading, approach, version: VER, dex: DEXMANUAL, ts: PROGRESS_TS,
+  starter, trading, approach, version: savedVer, dex: DEXMANUAL, ts: PROGRESS_TS,
 });
 
 /* Fold a bundle (from the server or a pasted code) into this device: never drop
@@ -4044,21 +4109,18 @@ function applyBundle(b){
     if (typeof b.approach === "string" && (b.approach === "max" || /^core:.+$/.test(b.approach))) approach = b.approach;
     // version switching needs a reload, so don't flip it under the user mid-session:
     // just remember a newer device's choice so the next load honours it.
-    if (VERSIONS.includes(b.version) && b.version !== VER){
-      try { const u = JSON.parse(localStorage.getItem("lgmax-ui") || "{}");
-            u.version = b.version; localStorage.setItem("lgmax-ui", JSON.stringify(u)); } catch (e) {}
-    }
+    if (VERSIONS.includes(b.version)) savedVer = b.version;
     PROGRESS_TS = remoteTs; changed = true;
   } else if (changed){
     PROGRESS_TS = Date.now();  /* we hold stops the bundle lacked -> we're newest */
   }
   if (changed) try {
-    localStorage.setItem("lgmax-done", JSON.stringify([...DONE]));
-    localStorage.setItem("lgmax-play", JSON.stringify(PLAY));
-    localStorage.setItem("lgmax-dex", JSON.stringify(DEXMANUAL));
-    localStorage.setItem("lgmax-ui", JSON.stringify(
-      {view, starter, trading, approach, version: VER, sec: selectedSec, leg: selectedLeg, enc: selected, grindTM, grindMode, pickSpecies}));
-    localStorage.setItem("lgmax-ts", String(PROGRESS_TS));
+    runSet("done", JSON.stringify([...DONE]));
+    runSet("play", JSON.stringify(PLAY));
+    runSet("dex", JSON.stringify(DEXMANUAL));
+    runSet("ui", JSON.stringify(
+      {view, starter, trading, approach, version: savedVer, sec: selectedSec, leg: selectedLeg, enc: selected, grindTM, grindMode, pickSpecies}));
+    runSet("ts", String(PROGRESS_TS));
   } catch (e) {}
   return changed;
 }
@@ -4094,7 +4156,7 @@ const syncClock = () => new Date().toLocaleTimeString([], {hour: "2-digit", minu
 function syncTouch(){
   if (!syncReady || syncApplying) return;
   PROGRESS_TS = Date.now();
-  try { localStorage.setItem("lgmax-ts", String(PROGRESS_TS)); } catch (e) {}
+  try { runSet("ts", String(PROGRESS_TS)); } catch (e) {}
   if (syncEnabled()){
     clearTimeout(syncPushTimer);
     syncPushTimer = setTimeout(syncPush, 4000);  /* debounce a flurry of checks */
@@ -4102,9 +4164,10 @@ function syncTouch(){
   }
 }
 
+/* true once the server holds everything we do */
 async function syncPush(){
-  if (!syncEnabled()) return;
-  clearTimeout(syncPushTimer);
+  if (!syncEnabled()) return false;
+  clearTimeout(syncPushTimer); syncPushTimer = null;
   try {
     syncSetStatus("saving…", "pend");
     const res = await fetch(syncUrl(), {method: "PUT",
@@ -4112,7 +4175,8 @@ async function syncPush(){
     if (!res.ok) throw new Error("HTTP " + res.status);
     syncAdopt(await res.json());  /* server merged; converge on its result */
     syncSetStatus("synced · " + syncClock(), "ok");
-  } catch (e){ syncSetStatus("offline — will retry on next change", "err"); }
+    return true;
+  } catch (e){ syncSetStatus("offline — will retry on next change", "err"); return false; }
 }
 
 async function syncPull(){
@@ -4148,15 +4212,15 @@ function renderSyncPanel(){
   const server = SYNC_ENDPOINT
     ? `<div class="sync-sec">
          <h4>Live sync</h4>
-         ${SYNC_KEY ? `<div class="sync-p">This device's sync key. Enter the same key on another
-             device to keep both in step — progress saves a few seconds after each change.</div>
+         ${SYNC_KEY ? `<div class="sync-p">The sync key for <b>${esc(runName())}</b>. Enter the same key on another
+             device to keep both in step; each playthrough has its own. Progress saves a few seconds after each change.</div>
            <div class="sync-key" id="syncKeyView">${esc(SYNC_KEY)}</div>
            <div class="sync-row">
              <button class="sync-btn" data-act="copykey">Copy key</button>
              <button class="sync-btn" data-act="newkey">New key…</button>
            </div>
            <div id="syncStatus" class="${syncStatusCls}">${esc(syncStatusText)}</div>`
-         : `<div class="sync-p">Turn on sync to carry your progress between devices. It's anonymous —
+         : `<div class="sync-p">Turn on sync to carry <b>${esc(runName())}</b> between devices. It's anonymous —
              the key is the only identity, no account or email.</div>
            <div class="sync-row"><button class="sync-btn pri" data-act="newkey">Create a sync key</button></div>`}
          <div class="sync-row">
@@ -4164,7 +4228,8 @@ function renderSyncPanel(){
              autocomplete="off" spellcheck="false">
            <button class="sync-btn" data-act="connect">Connect</button>
          </div>
-         <span class="sync-p" id="syncConnMsg"></span>
+         <span class="sync-p" id="syncConnMsg">Connecting merges that key's progress into this
+           playthrough. To keep the two apart, open the key from Playthroughs instead.</span>
        </div>`
     : `<div class="sync-sec">
          <h4>Live sync</h4>
@@ -4176,8 +4241,8 @@ function renderSyncPanel(){
   box.innerHTML = server + `
     <div class="sync-sec">
       <h4>Sync code — works offline</h4>
-      <div class="sync-p">Copy this on one device, paste it on another. Captures every checked
-        stop, your play position, starter and trading choice.</div>
+      <div class="sync-p">Copy this on one device, paste it on another. Captures this playthrough's
+        checked stops, play position, starter and trading choice; importing merges into this playthrough.</div>
       <textarea class="sync-code" id="syncCodeOut" readonly>${esc(syncCodeOut())}</textarea>
       <div class="sync-row"><button class="sync-btn" data-act="copycode">Copy code</button></div>
       <input class="sync-in" id="syncCodeIn" placeholder="paste a sync code to import" autocomplete="off" spellcheck="false">
@@ -4214,8 +4279,11 @@ document.getElementById("syncBody").addEventListener("click", ev => {
       return;
     }
     SYNC_KEY = newSyncKey();
-    try { localStorage.setItem("lgmax-sync-key", SYNC_KEY); } catch (e) {}
+    try { runSet("sync-key", SYNC_KEY); } catch (e) {}
     renderSyncPanel();
+    /* picks made before anything was saved have no clock yet; a row at 0 would
+       never win on the other device */
+    if (!PROGRESS_TS){ PROGRESS_TS = Date.now(); try { runSet("ts", String(PROGRESS_TS)); } catch (e) {} }
     syncPush();  /* seed the new key with this device's progress */
   } else if (act === "connect"){
     const k = (document.getElementById("syncKeyIn").value || "").trim();
@@ -4224,8 +4292,13 @@ document.getElementById("syncBody").addEventListener("click", ev => {
       if (msg){ msg.textContent = "A key is 8–64 letters, digits, dashes or underscores."; msg.style.color = "var(--bad)"; }
       return;
     }
+    const owner = runWithKey(k);
+    if (owner && owner.id !== RUN){   /* two runs on one key would merge into each other */
+      if (msg){ msg.textContent = `That key belongs to “${owner.name}”. Switch to it under Playthroughs.`; msg.style.color = "var(--bad)"; }
+      return;
+    }
     SYNC_KEY = k;
-    try { localStorage.setItem("lgmax-sync-key", SYNC_KEY); } catch (e) {}
+    try { runSet("sync-key", SYNC_KEY); } catch (e) {}
     renderSyncPanel();
     syncPull();  /* adopt whatever that key already holds, then push our extras */
   } else if (act === "copykey"){
@@ -4244,6 +4317,207 @@ document.getElementById("syncBody").addEventListener("click", ev => {
     renderSyncPanel();
     if (syncEnabled()) syncPull();
   }
+});
+
+/* ---------------- playthroughs ---------------- */
+const runName = () => (loadRuns().list.find(r => r.id === RUN) || {name: "Playthrough"}).name;
+const runRead = (field, id) => { try { return localStorage.getItem(runKey(field, id)); } catch (e) { return null; } };
+const runWithKey = k => loadRuns().list.find(r => runRead("sync-key", r.id) === k);
+const saveRuns = (list, cur) => localStorage.setItem(RUNS_KEY, JSON.stringify({cur, list}));
+const runClean = (name, fallback) => (name || "").trim().slice(0, RUN_NAME_MAX) || fallback;
+
+/* Reload into a playthrough, first sending any save still waiting on its
+   debounce; a slow or offline server only delays the switch briefly (what it
+   missed goes up the next time this playthrough opens). */
+const SWITCH_WAIT_MS = 2500;
+const pushBriefly = () => Promise.race([syncPush(), new Promise(r => setTimeout(() => r(false), SWITCH_WAIT_MS))]);
+async function openRun(id){
+  if (syncPushTimer) await pushBriefly();
+  try { saveRuns(loadRuns().list, id); } catch (e) {}
+  try { sessionStorage.setItem(RUN_TAB_KEY, id); } catch (e) {}
+  location.reload();
+}
+/* Store a new playthrough from {field: text}; null when the browser won't
+   (storage full or off). */
+function addRun(name, fields){
+  const id = newSyncKey().slice(0, 12), runs = loadRuns();
+  try {
+    for (const f of RUN_FIELDS) if (fields[f]) localStorage.setItem(runKey(f, id), fields[f]);
+    saveRuns([...runs.list, {id, name}], runs.cur);
+    return id;
+  } catch (e){ dropRunFields(id); return null; }
+}
+/* the first "Playthrough N" not already in the list */
+function nextRunName(){
+  const taken = new Set(loadRuns().list.map(r => r.name));
+  let n = 1;
+  while (taken.has("Playthrough " + n)) n++;
+  return "Playthrough " + n;
+}
+const dropRunFields = id => RUN_FIELDS.forEach(f => { try { localStorage.removeItem(runKey(f, id)); } catch (e) {} });
+
+function runSummary(id){
+  let u = {}, n = 0;
+  try { u = JSON.parse(runRead("ui", id)) || {}; } catch (e) {}
+  try { n = JSON.parse(runRead("done", id)).length || 0; } catch (e) {}
+  const ap = id === RUN ? approach : u.approach;
+  return [VER_NAME[id === RUN ? VER : u.version] || VER_NAME[VERSIONS[0]],
+          id === RUN ? starter : STARTERS.includes(u.starter) ? u.starter : STARTERS[0],
+          (id === RUN ? trading : u.trading) ? "Trades OK" : "Solo",
+          /^core:/.test(ap || "") ? "Core six" : "Maximalist",
+          n.toLocaleString() + " checked off"].join(" · ")
+    + (runRead("sync-key", id) ? " · synced" : "");
+}
+/* The list redraws on its own, so a change here or in another tab never clears
+   what is being typed in the form below it. */
+function renderRunList(){
+  const {list} = loadRuns();
+  document.getElementById("runList").innerHTML = list.map(r => `
+      <div class="run-row${r.id === RUN ? " cur" : ""}" data-run="${r.id}">
+        <b>${esc(r.name)}</b>
+        <div class="sync-p">${esc(runSummary(r.id))}</div>
+        <div class="sync-row">
+          ${r.id === RUN ? `<span class="sync-p">Open now</span>` : `<button class="sync-btn pri" data-ract="open">Switch to this</button>`}
+          <button class="sync-btn" data-ract="rename">Rename</button>
+          ${list.length > 1 ? `<button class="sync-btn" data-ract="delete">Delete</button>` : ""}
+        </div>
+      </div>`).join("");
+  document.getElementById("runNew").placeholder = nextRunName();
+  if (document.activeElement === document.body) document.getElementById("runClose").focus();
+}
+function renderRuns(){
+  const opts = (xs, sel) => xs.map(([v, t]) => `<option value="${v}"${v === sel ? " selected" : ""}>${t}</option>`).join("");
+  document.getElementById("runBody").innerHTML = `
+    <div class="sync-sec" id="runList"></div>
+    <div class="sync-sec sync-adv">
+      <h4>New playthrough</h4>
+      <input class="sync-in" id="runNew" maxlength="${RUN_NAME_MAX}" aria-label="Name" autocomplete="off">
+      <div class="sync-row">
+        <select class="sync-in" id="runVer" aria-label="Version">${opts(VERSIONS.map(v => [v, VER_NAME[v]]), VER)}</select>
+        <select class="sync-in" id="runStarter" aria-label="Starter">${opts(STARTERS.map(x => [x, x]), starter)}</select>
+        <select class="sync-in" id="runTrade" aria-label="Trading">${opts([["no", "Solo"], ["yes", "Trades OK"]], tradeKey())}</select>
+      </div>
+      <div class="sync-row"><button class="sync-btn pri" data-ract="create">Start it</button></div>
+    </div>
+    <div class="sync-sec sync-adv">
+      <h4>Open one from another device</h4>
+      <div class="sync-row">
+        <input class="sync-in" id="runKeyIn" placeholder="its sync key" aria-label="Sync key"
+          autocomplete="off" spellcheck="false">
+        <button class="sync-btn" data-ract="openkey">Open</button>
+      </div>
+    </div>
+    <span class="sync-p run-err" id="runMsg" role="status"></span>
+    <div class="sync-p">Playthroughs are saved in this browser. Deleting one leaves its last synced
+      copy on the server, so its sync key can open it again.</div>`;
+  renderRunList();
+}
+const runMsg = t => { const el = document.getElementById("runMsg"); if (el) el.textContent = t; };
+
+/* Fetch the row and store all of it before opening: a playthrough that opened
+   on defaults and then lost the connection would push those defaults back as the
+   newest choices. Boot re-checks each field as it reads it. */
+async function openRunFromKey(k, name){
+  if (!validKey(k)) return runMsg("A key is 8–64 letters, digits, dashes or underscores.");
+  const openOwner = () => {
+    const owner = runWithKey(k);
+    if (!owner) return false;
+    if (owner.id === RUN) runMsg("That key is already this playthrough."); else openRun(owner.id);
+    return true;
+  };
+  if (openOwner()) return;
+  if (!SYNC_ENDPOINT) return runMsg("No sync server is set.");
+  runMsg("Opening…");
+  let b;
+  try {
+    const res = await fetch(SYNC_ENDPOINT.replace(/\/+$/, "") + "?key=" + encodeURIComponent(k));
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    b = await res.json();
+  } catch (e){ return runMsg("Couldn't reach the sync server. Try again."); }
+  if (!isPlainObject(b) || !Object.keys(b).length) return runMsg("Nothing is saved under that key.");
+  if (openOwner()) return;   /* another tab opened it meanwhile */
+  const play = validPlay(b.play) || {sec: 0, leg: 0, node: 0};
+  const id = addRun(name, {
+    ui: JSON.stringify({view: "play", version: VERSIONS.includes(b.version) ? b.version : VERSIONS[0],
+                        starter: b.starter, trading: b.trading === true, approach: b.approach,
+                        sec: play.sec, leg: play.leg}),
+    done: JSON.stringify(Array.isArray(b.done) ? b.done : []), play: JSON.stringify(play),
+    dex: JSON.stringify(isPlainObject(b.dex) ? b.dex : {}), ts: String(validTs(b.ts)), "sync-key": k});
+  if (id) await openRun(id); else runMsg("This browser couldn't save a new playthrough.");
+}
+
+document.getElementById("runBtn").textContent = runName() + " ▾";
+const closeRuns = () => { document.getElementById("runModal").hidden = true; document.getElementById("runBtn").focus(); };
+document.getElementById("runBtn").addEventListener("click", () => {
+  renderRuns();
+  document.getElementById("runModal").hidden = false;
+  document.getElementById("runClose").focus();
+});
+document.getElementById("runClose").addEventListener("click", closeRuns);
+document.getElementById("runModal").addEventListener("click", ev => { if (ev.target.id === "runModal") closeRuns(); });
+document.addEventListener("keydown", ev => {
+  if (ev.key === "Escape" && !document.getElementById("runModal").hidden) closeRuns();
+});
+/* Opening or deleting can wait on the server, so one action runs at a time: a
+   second tap would otherwise store a second playthrough. */
+let runBusy = false;
+document.getElementById("runBody").addEventListener("click", async ev => {
+  const b = ev.target.closest("[data-ract]"); if (!b || runBusy) return;
+  runBusy = true;
+  try { await runAction(b); } finally { runBusy = false; }
+});
+async function runAction(b){
+  const act = b.dataset.ract, row = b.closest("[data-run]"), id = row && row.dataset.run;
+  const {list, cur} = loadRuns(), val = x => document.getElementById(x).value;
+  runMsg("");
+  if (act === "open"){
+    await openRun(id);
+  } else if (act === "rename"){
+    const r = list.find(x => x.id === id);
+    if (!r) return renderRunList();
+    row.querySelector("b").outerHTML = `<input class="sync-in" maxlength="${RUN_NAME_MAX}" aria-label="New name" value="${esc(r.name)}">`;
+    b.textContent = "Save name"; b.dataset.ract = "savename";
+    row.querySelector("input").select();
+  } else if (act === "savename"){
+    const r = list.find(x => x.id === id);
+    if (r) r.name = runClean(row.querySelector("input").value, r.name);
+    try { saveRuns(list, cur); } catch (e){ return runMsg("This browser couldn't save the name."); }
+    document.getElementById("runBtn").textContent = runName() + " ▾";
+    renderRunList();
+  } else if (act === "delete"){
+    if (!b.dataset.arm){
+      b.dataset.arm = "1"; b.textContent = "Tap again to delete its progress"; b.classList.add("pri");
+      return;
+    }
+    /* the synced copy is what its key reopens, so bring it up to date first */
+    if (id === RUN && syncEnabled() && b.dataset.arm === "1" && !(await pushBriefly())){
+      b.dataset.arm = "2"; b.textContent = "Delete anyway";
+      return runMsg("Couldn't reach the sync server, so its latest changes may exist only here.");
+    }
+    const left = loadRuns().list.filter(x => x.id !== id);
+    if (!left.length) return renderRunList();   /* another tab removed the others */
+    const next = id === RUN ? left[0].id : RUN;
+    try { saveRuns(left, next); } catch (e){ return runMsg("This browser couldn't delete it."); }
+    if (id === RUN){ runGone = true; clearTimeout(syncPushTimer); syncPushTimer = null; }
+    dropRunFields(id);
+    if (id === RUN) await openRun(next); else renderRunList();
+  } else if (act === "create"){
+    const nid = addRun(runClean(val("runNew"), nextRunName()), {
+      ui: JSON.stringify({view: "play", version: val("runVer"), starter: val("runStarter"),
+                          trading: val("runTrade") === "yes", approach: "max"}),
+      ts: String(Date.now())});
+    if (nid) await openRun(nid); else runMsg("This browser couldn't save a new playthrough.");
+  } else if (act === "openkey"){
+    await openRunFromKey(val("runKeyIn").trim(), runClean(val("runNew"), nextRunName()));
+  }
+}
+/* another tab renamed or deleted playthroughs */
+window.addEventListener("storage", ev => {
+  if (ev.key !== RUNS_KEY) return;
+  if (!loadRuns().list.some(r => r.id === RUN)){ runGone = true; location.reload(); return; }
+  document.getElementById("runBtn").textContent = runName() + " ▾";
+  /* leave a rename in progress alone */
+  if (!document.getElementById("runModal").hidden && !document.querySelector("#runList input")) renderRunList();
 });
 
 /* ---------------- dex ---------------- */
