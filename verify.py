@@ -1956,6 +1956,8 @@ check("the Amulet Coin doubles the prizes of the battles its holder enters, and 
 # scripts.inc, compared with GetPokedexCount). Count what each run has by his stop: the
 # route's catch stops, gifts and trades, plus the evolutions of the parties fielded before.
 # A run that is short must read how many it is missing at the stop.
+# No note excuses the Exp. Share: the route holds that stop back until it has his 50
+# (tour.HELD_BACK).
 import glob as _glob
 def _aide_caught(run, map_name):
     seen = {run_starter}
@@ -1974,9 +1976,11 @@ def _aide_caught(run, map_name):
             if x["kind"] == "event":
                 seen |= {sp for n, sp in NAME_TO_SPECIES.items() if n in x["what"].split(" (give ")[0]}
     return None
-_aide_maps = {os.path.basename(os.path.dirname(f)): int(m.group(1))
+# An aide is known by the refusal all five share (data/scripts/aide.inc), not by the name of
+# his number, which is CAUGHT, SEEN or OWNED: one whose number can't be read fails below.
+_aide_maps = {os.path.basename(os.path.dirname(f)): int((re.findall(r"REQUIRED_\w+_MONS, (\d+)", t) or [0])[0])
               for f in _glob.glob(f"{E.REPO}/data/maps/*/scripts.inc")
-              for m in [re.search(r"REQUIRED_(?:CAUGHT|SEEN)_MONS, (\d+)", open(f).read())] if m}
+              for t in [open(f).read()] if "Aide_EventScript_HaventCaughtEnough" in t}
 _aide_stops = [x for x in _walk if "Oak's aide" in x["what"]]
 _aide_notes = {s[2]: _pool[s[12]] for per in _pl["sections"]["no"].values() for sec in per.values()
                for L in sec["legs"] for s in L["rt"] if "Oak's aide" in _pool[s[1]] and s[12] != -1}
@@ -1988,14 +1992,15 @@ for _k, _run in secs.items():
         _note = _aide_notes.get(_x["map"], "")
         _aide_least[_x["map"]] = min(_n, _aide_least.get(_x["map"], _n))
         if not _need or f"caught {_need} species" not in _note \
-                or _need - _n > int((re.findall(r"catch up to (\d+) more", _note) or [0])[0]):
+                or _need - _n > (0 if "Exp. Share" in _x["what"] else
+                                 int((re.findall(r"catch up to (\d+) more", _note) or [0])[0])):
             _aide_short.append((_k, _x["what"], _n, _need))
 for _m, _n in _aide_least.items():               # what the note says the evolutions bring
     _said = re.findall(r"bring it to (\d+) or more", _aide_notes.get(_m, ""))
     if _said and int(_said[0]) != _n: _aide_short.append((_m, "note says", _said[0], _n))
 _aide_due = {m for m in _aide_maps if WORLD._map_stage(m) <= P.ROUTE_MAX_STAGE}
 check("every run has the species each of Oak's aides asks for, or the stop says how many are missing",
-      {x["map"] for x in _aide_stops} == _aide_due and not _aide_short,
+      len(_aide_maps) == 5 and {x["map"] for x in _aide_stops} == _aide_due and not _aide_short,
       f"{len(_aide_short)}: {_aide_short[:3]} {sorted(_aide_due)}")
 # Sold finds are the Nuggets, pearls and the like, never the mushrooms (a fee on
 # Two Island). The Nugget Bridge Rocket's Nugget has no stop of its own; the

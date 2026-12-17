@@ -1725,10 +1725,17 @@ function sectionEvos(d){
 const evoItemDone = it => it.options.some(r => DONE.has(evolveKey(str(r[1]))));
 
 /* ---- play-through progress + where-you-were, kept in this browser ---- */
+/* A tick is stored under its stop's id, so a stop that is renamed or moved carries
+   its old id here: old id -> id now. Another device may still send the old one. */
+const MOVED_STOPS = new Map([
+  ["event|Everstone from the collector|Route10_PokemonCenter_1F|9|4",
+   "event|Everstone from Oak's aide (20 owned)|Route10_PokemonCenter_1F|12|5"],
+]);
+const idNow = k => MOVED_STOPS.get(k) || k;
 let DONE = new Set();
 /* only string ids: an earlier build merged sync bundles unchecked, and the sync
    Worker now refuses a push carrying anything else (issue #24) */
-try { DONE = new Set(JSON.parse(runGet("done") || "[]").filter(k => typeof k === "string" && k)); } catch (e) {}
+try { DONE = new Set(JSON.parse(runGet("done") || "[]").filter(k => typeof k === "string" && k).map(idNow)); } catch (e) {}
 /* Manual Dex overrides: species -> true/false, layered over the route-derived
    registration so you can tick something the route doesn't collect (a Game
    Corner prize you bought) or untick one you haven't actually got yet. */
@@ -4659,7 +4666,7 @@ function applyBundle(b){
   // A malformed field is skipped, never applied: the rest of the bundle still merges.
   const remoteTs = validTs(b.ts);
   if (Array.isArray(b.done))
-    for (const k of b.done)
+    for (const k of b.done.map(idNow))
       if (typeof k === "string" && k && k.length <= SYNC_MAX_ID_LEN && !DONE.has(k)){ DONE.add(k); changed = true; }
   // Dex overrides merge per species (union of keys); on a conflict the bundle
   // from the newer device wins, mirroring how play/starter are resolved.

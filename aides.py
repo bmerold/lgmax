@@ -8,9 +8,9 @@ import functools, os, re
 import engine as E
 import standin
 
-# the number is an .equ in the aide's own script: SEEN in Route 2's name for it, but
-# all four compare the caught count (VAR_0x8006)
-_NEEDED = re.compile(r"\.equ REQUIRED_(?:CAUGHT|SEEN)_MONS, (\d+)")
+# the number is an .equ in the aide's own script: SEEN in Route 2's name for it and OWNED
+# in Route 10's, but all five compare the caught count (VAR_0x8006)
+_NEEDED = re.compile(r"\.equ REQUIRED_(?:CAUGHT|SEEN|OWNED)_MONS, (\d+)")
 
 
 @functools.lru_cache(maxsize=None)
