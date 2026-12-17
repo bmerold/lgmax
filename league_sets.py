@@ -22,7 +22,8 @@ analysis (like mq.py), not a pipeline stage.
      lowest clears.
 
 Usage:  LGMAX_VERSION=lg python3 league_sets.py
-        (LGMAX_LEAGUE_DRY=1 only reports how many sixes it would simulate)
+        (LGMAX_LEAGUE_DRY=1 only reports how many sixes it would simulate,
+         even when the cached result is current, and writes nothing)
 Writes data/league_sets_<v>.json.
 """
 import json, os, sys, time, itertools, collections, math, random
@@ -283,12 +284,43 @@ def in_combo(idx, fl):
             and not (idx & 1 and fl["bird"]))
 
 def combo_lines(idx, starter, table, avail):
-    """(exclude, must) line sets that list only combination `idx`'s sixes."""
+    """(exclude, must) line sets that list only combination `idx`'s sixes, or None
+    when it must hold the starter and no starter line is in `table`: no six
+    qualifies, and covers_at reads an empty `must` as no constraint at all."""
     exclude = set()
     if idx & 4: exclude |= {t for t in table if (avail.get(t) or {}).get("requiresTrade")}
     if idx & 1: exclude |= {t for t in table if t in S.NO_TEAM_SPECIES}
     must = {t for t in table if C.starter_of(t) == starter} if idx & 2 else set()
+    if idx & 2 and not must: return None
     return frozenset(exclude), frozenset(must)
+
+def list_sixes(table, foes, starter, avail):
+    """(found, flags per six, counts by level, deepest level listed): the capped
+    listing of all_covers, plus a listing of its own for every filter combination
+    the cap left short. The counts cover both, so they add up to len(found)."""
+    found, counts, last = all_covers(table, foes, starter)
+    fl = {six: flags(six, starter, avail) for six in found}
+    for idx in COMBOS:
+        if sum(1 for six in found if in_combo(idx, fl[six])) >= CANDIDATES_PER_COMBO:
+            continue
+        # the cap stopped the listing before enough of this combination's
+        # sixes appeared (Moltres crowds Squirtle's out): list them on their
+        # own (levels already listed find nothing new; earlier wins)
+        only = combo_lines(idx, starter, table, avail)
+        if only is None:
+            print(f"[{starter}] combination {idx}: no starter line to hold, skipped", flush=True)
+            continue
+        exclude, must = only
+        extra, _c, extra_last = all_covers(table, foes, starter, exclude=exclude, must=must)
+        for six, v in extra.items():
+            if six not in found:
+                found[six] = v; fl[six] = flags(six, starter, avail)
+                counts[v[0]] = counts.get(v[0], 0) + 1
+        last = max(last, extra_last)
+        print(f"[{starter}] combination {idx}: "
+              f"{sum(1 for six in found if in_combo(idx, fl[six]))} sixes "
+              f"(listed through L{extra_last})", flush=True)
+    return found, fl, counts, last
 
 def pick_for_sim(ranked, fl):
     """The union, in rank order, of every combination's best CANDIDATES_PER_COMBO."""
@@ -502,7 +534,7 @@ def _above_one(args):
 
 def above_clear(cleared, starter):
     """[[six names, clear level, [[level, still clears?, % won]...]]] for the
-    first, middle and last cleared sixes (`cleared`: (six, plan, level) best first)."""
+    first, middle and last sixes of `cleared` ((six, plan, level), best first)."""
     pick = sorted({0, len(cleared) // 2, len(cleared) - 1}) if cleared else []
     out = []
     for i in pick:
@@ -557,7 +589,8 @@ if __name__ == "__main__":
     t0 = time.time()
     out_path = f"{S.OUT}/league_sets_{E.VERSION}.json"
     want = inputs_hash()
-    if os.environ.get("LGMAX_FORCE_LEAGUE") != "1" and os.path.exists(out_path):
+    dry = os.environ.get("LGMAX_LEAGUE_DRY") == "1"
+    if not dry and os.environ.get("LGMAX_FORCE_LEAGUE") != "1" and os.path.exists(out_path):
         try:
             if json.load(open(out_path)).get("inputsHash") == want:
                 print(f"league sets: inputs unchanged, reusing {out_path} "
@@ -573,33 +606,18 @@ if __name__ == "__main__":
           f"({sum(1 for f in foes if f[1] is None)} Elite Four)", flush=True)
     table = fight_table(targets)
     print(f"fight table: {time.time() - t0:.0f}s", flush=True)
-    json.dump({"foes": [[l, v] for l, v, _m in foes],
-               "table": {t: {str(lv): r for lv, r in rows.items()} for t, rows in table.items()}},
-              open(f"{S.OUT}/league_table_{E.VERSION}.json", "w"))
+    if not dry:
+        json.dump({"foes": [[l, v] for l, v, _m in foes],
+                   "table": {t: {str(lv): r for lv, r in rows.items()} for t, rows in table.items()}},
+                  open(f"{S.OUT}/league_table_{E.VERSION}.json", "w"))
     need = required(foes)
     tbl = {t: {lv: rows[lv] for lv in LEVELS} for t, rows in table.items()}
     name = lambda t: E.SPECIES[t]["name"]
     report = {"version": E.VERSION, "inputsHash": want, "levels": [LEVELS[0], LEVELS[-1]],
-              "starters": {}}
+              "starters": {}, "showPerCombo": SHOW_PER_COMBO}
     order = os.environ.get("LGMAX_LEAGUE_STARTERS", " ".join(STARTERS)).split()
     for st in order:
-        found, counts, last = all_covers(table, foes, st)
-        listed = len(found)
-        fl = {six: flags(six, st, avail) for six in found}
-        for idx in COMBOS:
-            if sum(1 for six in found if in_combo(idx, fl[six])) >= CANDIDATES_PER_COMBO:
-                continue
-            # the cap stopped the listing before enough of this combination's
-            # sixes appeared (Moltres crowds Squirtle's out): list them on their
-            # own (levels already listed find nothing new; earlier wins)
-            exclude, must = combo_lines(idx, st, table, avail)
-            extra, _c, extra_last = all_covers(table, foes, st, exclude=exclude, must=must)
-            for six, v in extra.items():
-                if six not in found:
-                    found[six] = v; fl[six] = flags(six, st, avail)
-            print(f"[{st}] combination {idx}: "
-                  f"{sum(1 for six in found if in_combo(idx, fl[six]))} sixes "
-                  f"(listed through L{extra_last})", flush=True)
+        found, fl, counts, last = list_sixes(table, foes, st, avail)
         n_free = sum(1 for six in found if not fl[six]["bird"])
         # rank by the screen's own hand-out (cheap), then complete the hand-out
         # only for the sixes that go on to the full simulation
@@ -609,7 +627,7 @@ if __name__ == "__main__":
                for six, (lv, plan) in pick_for_sim(ranked, fl)]
         print(f"[{st}] {len(found)} sixes through L{last}; simulating {len(top)} "
               f"(the best {CANDIDATES_PER_COMBO} of each filter combination)", flush=True)
-        if os.environ.get("LGMAX_LEAGUE_DRY") == "1": continue
+        if dry: continue
         sims = simulate(top)
         rows = [{"six": [name(t) for t in six], "species": list(six), "screenLevel": lv1,
                  "margin": margin(six, tbl, need[st], foes, plan),
@@ -619,9 +637,12 @@ if __name__ == "__main__":
         shown_combos(rows)
         rows = [r for r in rows if r["combos"]]
         rows.sort(key=lambda r: (r["clearLevel"], r.get("faints", 0), r.get("turns", 0)))
+        # sample only what the tab shows: a six that missed every combination's
+        # list says nothing about the clear levels the player reads
+        shown = {tuple(r["species"]) for r in rows}
         cleared = sorted(((six, plan, lv) for (six, _st, _l1, plan), (_s, lv, _i)
-                          in zip(top, sims) if lv), key=lambda c: (c[2], c[0]))
-        report["starters"][st] = {"listed": listed, "listedThrough": last,
+                          in zip(top, sims) if six in shown), key=lambda c: (c[2], c[0]))
+        report["starters"][st] = {"listed": len(found), "listedThrough": last,
                                   "birdless": n_free,
                                   "countsByLevel": counts, "simulated": len(top), "sixes": rows,
                                   "aboveClear": above_clear(cleared, st)}
@@ -630,7 +651,7 @@ if __name__ == "__main__":
             tms = "; ".join(f"{m}: {', '.join(h)}" for m, h in r["tms"].items())
             print(f"  L{r['clearLevel']}  {', '.join(r['six'])}  (faints {r.get('faints')}, "
                   f"screen L{r['screenLevel']}; TMs {tms or 'none'})", flush=True)
-    if os.environ.get("LGMAX_LEAGUE_DRY") == "1":
+    if dry:
         sys.exit(0)        # a dry run only reports how many sixes it would simulate
     json.dump(report, open(out_path, "w"), indent=1)
     print(f"done ({time.time() - t0:.0f}s)", flush=True)

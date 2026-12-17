@@ -778,6 +778,20 @@ if os.path.exists(_lsp):
         _ls_combo += [(_st, "unshown", _r["six"]) for _r in _blk["sixes"] if not _r.get("combos")]
     check(f"each League-tab filter combination lists at most {_LS.SHOW_PER_COMBO} clearing sixes it allows, and some",
           not _ls_combo, str(_ls_combo[:4]))
+    # The above-clear replays vouch for levels the player reads, so they sample shown
+    # rows; and the tab's "N sixes" counts every listing, not just the capped first one.
+    # Files without showPerCombo were written before either rule.
+    _lsj = json.load(open(_lsp))
+    if "showPerCombo" in _lsj:
+        _ls_report = []
+        for _st, _blk in _lsj["starters"].items():
+            _shown = [_r["six"] for _r in _blk["sixes"]]
+            _ls_report += [(_st, "sampled but not shown", _a[0]) for _a in _blk["aboveClear"]
+                           if _a[0] not in _shown]
+            if _blk["listed"] != sum(_blk["countsByLevel"].values()) or _blk["listed"] < _blk["birdless"]:
+                _ls_report.append((_st, "listed", _blk["listed"]))
+        check("the League tab's replay sample is of shown sixes and its count covers every listing",
+              not _ls_report, str(_ls_report[:3]))
 
 # ------------------------------------------------------------------ walk order
 # The completionist route decides the order battles happen in, and the
