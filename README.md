@@ -150,6 +150,7 @@ amended commit so the page never piles up in history).
 | `render_maps.py` | renders each section's maps to PNG from the decomp's tilesets/layouts, and pins every trainer and interacted NPC to the tile its object event stands on |
 | `sections.py` | two-pass per-section party optimizer + choice evaluation; pass 3 solves the core approach |
 | `core.py` | the core approach: one fixed six chosen backwards from the League, levelled by an XP ledger, specialists only where it can't clear |
+| `standin.py` | who flies in a core run until one of the six can: a caught bird, and whose party slot it takes |
 | `compact.py` | array-encoded payload, one per version |
 | `merge_versions.py` | folds the two versions' payloads into one, sharing the map art |
 | `split_payload.py` | splits it into the files the page fetches: shared art, each version, its core sixes, its League sixes |

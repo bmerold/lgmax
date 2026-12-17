@@ -494,9 +494,10 @@ for starter, per_stage in raw["sections"].items():
     for st, sec in per_stage.items():
         if not sec: continue
         want = set(HM.moves_here(int(st)))
-        # the core approach walks until one of its six can carry Fly (the
-        # approved rule; core.solve_core_run's skip_hms), so Fly is demanded of
-        # a core section only once a core member on it can learn it
+        # a core run borrows a bird until one of its six can carry Fly (it fights
+        # nothing, so it is not on the party: core.solve_core_run's skip_hms,
+        # standin.py), so Fly is demanded of the party only once a core member on
+        # it can learn it; the stand-in guard below covers the flights before that
         if starter in CORE_RUNS:
             _croots = {C.line_root(t) for t in CORE_TEAMS[starter]}
             if not any(HM.can_learn(t["species"], "MOVE_FLY") for t in sec["team"]
@@ -655,6 +656,128 @@ for _sk, _team in CORE_TEAMS.items():
         _core_rot.append((_sk, len(helper_lines), sorted(helped)))
 check("a core run keeps one HM helper per field move it can't carry, not a new one each section",
       not _core_rot, str(_core_rot[:3]))
+
+# Play each core run from HM02's section on, seat by seat, following only the party
+# changes the guide shows (standin.py's `start` and `events`). Every flight needs a
+# member that knows Fly, every fight its fighters, every wild patch its lead and every
+# section its field-move carriers; the party never passes six and only changes at a PC.
+_fly_avail = P.full_availability()
+_fly_route = json.load(open(f"{OUT}/route.json"))["stages"]
+_fly_hm02 = next((st["stage"], i) for st in _fly_route for i, s in enumerate(st["steps"])
+                 if s["what"].startswith("HM02"))
+_fly_pc = {(st["stage"], i): _SEC.pc_on_walk(s) for st in _fly_route for i, s in enumerate(st["steps"])}
+def _fly_gives(step):
+    """Lines a catch or gift stop hands over."""
+    if step["kind"] == "catch": got = [str(x).split(" (")[0] for x in step.get("species") or []]
+    elif step["kind"] == "event": got = [n for n in NAME_TO_SPECIES if n in step["what"].split(" (give ")[0]]
+    else: got = []
+    if step["map"] == "CinnabarIsland_PokemonLab_ExperimentRoom":
+        got += [E.SPECIES[r]["name"] for r, a in _fly_avail.items() if a["kind"] == "fossil"]
+    return {C.line_root(NAME_TO_SPECIES[n]) for n in got}
+_fly_given = {}                                   # line -> first stop that hands it over
+for _rst in _fly_route:
+    for _i, _x in enumerate(_rst["steps"]):
+        for _r in _fly_gives(_x): _fly_given.setdefault(_r, []).append((_rst["stage"], _i))
+def _play_party(run):
+    """Every way one core run's shown party instructions fail it, and its hops to walk."""
+    run = {int(s): x for s, x in run.items() if x}
+    bad, party, walked = [], None, []
+    fielded = {}                                  # line -> first section it is on the team
+    for s in sorted(run):
+        for t in run[s]["team"]: fielded.setdefault(C.line_root(t["species"]), s)
+    def held(r, at):
+        """Is this line in the player's hands by now? A plan can field one before its gift."""
+        new = [g for g in _fly_given.get(r, []) if g[0] == fielded.get(r, g[0])]
+        return not new or new[0] <= at
+    line = lambda n: C.line_root(NAME_TO_SPECIES[n])
+    for rst in _fly_route:
+        s, sec = rst["stage"], run.get(rst["stage"])
+        if not sec or s < _fly_hm02[0]: continue
+        plan = sec.get("standIn")
+        team = {C.line_root(t["species"]) for t in sec["team"]}
+        carry = {C.line_root(h["species"]) for h in sec.get("hms", []) if h.get("species")}
+        own = next((C.line_root(h["species"]) for h in sec.get("hms", [])
+                    if h["move"] == "MOVE_FLY" and h.get("species")), None)
+        shown = plan and plan["start"] is not None
+        if not shown:
+            # the section shows its own party: nobody may still be in the PC for the bird
+            if party is not None and {r for r in team if held(r, (s, -1))} - party:
+                bad.append((s, "left in the PC", sorted(team - party)))
+            party = None
+        else:
+            start = {line(n) for n in plan["start"]}
+            if party not in (None, start): bad.append((s, "starts with", sorted(start ^ party)))
+            if {line(n) for n in plan["away"]} != {r for r in team - start if held(r, (s, -1))}:
+                bad.append((s, "away", plan["away"]))
+            party = start
+        bird = plan and plan["bird"] and line(plan["bird"]["name"])
+        if bird and not HMG.can_learn(plan["bird"]["species"], "MOVE_FLY"): bad.append((s, "can't fly", bird))
+        log = {_SEC.R.battle_key(e["id"].split(":")[-1]):
+               {C.line_root(x["bySpecies"]) for x in e["steps"] if x.get("bySpecies")} for e in sec["log"]}
+        leads = {w["map"]: line(w["lead"]) for w in sec.get("wildPlan", [])}
+        todo, hops = list((plan or {}).get("events", [])), list((plan or {}).get("hops", []))
+        for i, x in enumerate(rst["steps"]):
+            at = (s, i)
+            def needs(who, why):
+                # a catch isn't in hand yet on the walk to it
+                miss = {r for r in who if held(r, (s, i - 1) if why == "wild" else at)} - party if party is not None else ()
+                if miss: bad.append((s, i, why, sorted(miss)))
+            mine = [e for e in todo if e["i"] == i]
+            todo = [e for e in todo if e["i"] != i]
+            pc = _fly_pc[at]
+            if x.get("fly"):
+                if not (own and held(own, (s, i - 1))):
+                    hop = hops.pop(0) if hops else None
+                    if not hop or hop["to"] != x["fly"]: bad.append((s, i, "nobody flies", x["fly"]))
+                    elif hop["ok"]:
+                        if at <= _fly_hm02 or not any(g < at for g in _fly_given.get(bird, [])):
+                            bad.append((s, i, "flies before it can", bird))
+                        needs({bird}, "flight")
+                    else: walked.append((s, i))
+                else: needs({own}, "flight")
+            elif pc: needs({leads[p[0]] for p in x["path"][:pc[1]] if p[0] in leads}, "wild")
+            for e in (e for e in mine if e["how"] == "pc"):
+                ins, outs = {line(n["name"]) for n in e["in"]}, {line(n) for n in e["out"]}
+                if not pc or ins & party or outs - party or not all(held(r, (s, i - 1)) for r in ins):
+                    bad.append((s, i, "can't swap", e))
+                party = party - outs | ins
+            needs({leads[p[0]] for p in x["path"][pc[1] if pc else 0:] if p[0] in leads}, "wild")
+            for e in (e for e in mine if e["how"] != "pc"):
+                got = {line(n["name"]) for n in e["in"]}
+                if got - _fly_gives(x): bad.append((s, i, "not handed over here", e))
+                if e["how"] == "joins": party = party | got
+                elif len(party) < 6: bad.append((s, i, "boxed with a seat free", e))
+            needs(log.get(_SEC.R.battle_key(x["enc"].split(":")[-1]), set()) if x.get("enc") else (), "fight")
+            needs(carry, "field move")
+            if party is not None and len(party) > 6: bad.append((s, i, "over six", sorted(party)))
+        if todo or hops: bad.append((s, "never used", todo, hops))
+    if party is not None and {r for r in team if held(r, (99, 0))} - party: bad.append((s, "left in the PC"))
+    return bad, walked
+_fly_bad, _fly_walked = [], []
+for _sk, _run in CORE_RUNS.items():
+    _b, _w = _play_party(_run)
+    _fly_bad += [(_sk, *x) for x in _b]
+    _fly_walked += [(_sk, *x) for x in _w]
+check("following a core run's party changes, everyone needed is there and the party is never over six",
+      not _fly_bad, f"{len(_fly_bad)}: {_fly_bad[:4]}")
+# A hop is walked only where the bird can't have a slot: all six have work between the
+# last PC and the flight.
+def _seat_free(run, s, i):
+    busy, at = set(), [(st["stage"], n, x) for st in _fly_route for n, x in enumerate(st["steps"])]
+    at = at[:next(k for k, y in enumerate(at) if y[:2] == (s, i))]
+    for stage, n, x in reversed(at):
+        sec = run.get(str(stage)) or {}
+        leads, pc = {w["map"]: w["lead"] for w in sec.get("wildPlan", [])}, _fly_pc[stage, n]
+        busy |= {C.line_root(h["species"]) for h in sec.get("hms", []) if h.get("species")}
+        busy |= {C.line_root(NAME_TO_SPECIES[leads[p[0]]]) for p in x["path"][pc[1] if pc else 0:] if p[0] in leads}
+        busy |= {C.line_root(y["bySpecies"]) for e in sec.get("log", []) for y in e["steps"]
+                 if x.get("enc") and y.get("bySpecies")
+                 and _SEC.R.battle_key(e["id"].split(":")[-1]) == _SEC.R.battle_key(x["enc"].split(":")[-1])}
+        if pc: break
+    return len(busy) < 6
+_fly_lazy = [(k, s, i) for k, s, i in _fly_walked if _seat_free(CORE_RUNS[k], s, i)]
+check("a core run walks instead of flying only where its whole party is needed on the way",
+      not _fly_lazy, str(_fly_lazy[:4]))
 
 # The League level is the one the real-roll replays accept (core.league_replays):
 # set from the typical run alone, most offered sixes won under 90% of replays.
