@@ -1967,6 +1967,15 @@ check("a TM move is billed once through evolution and again when re-taught",
       and _toy((16, "SNORLAX", "Ice Beam"), (17, "SNORLAX", "Shadow Ball"), (18, "SNORLAX", "Ice Beam"))
       == [(16, "Ice Beam", 1), (17, "Shadow Ball", 1), (18, "Ice Beam", 1)]
       and _toy((16, "DUGTRIO", "Dig"), (17, "NIDOKING", "Dig")) == [(17, "Dig", 1)])
+# A row the money covers in part is split in the order of `teaches`: one of the chosen
+# six before a helper, then whoever uses the move in more sections.
+_six_first = {str(st): {"team": [{"species": "SPECIES_" + sp, "moves": [{"name": "Iron Tail", "src": "TM", "used": u}]}
+                                 for sp, u in sent]}
+              for st, sent in ((16, (("RATICATE", 1), ("WARTORTLE", 0))), (17, (("RATICATE", 1), ("WARTORTLE", 0))))}
+check("a TM bought for several goes to the chosen six first, then to who uses it most",
+      [EC.tm_ledger(_six_first, EC._tm_supply(_TM.extract()), six)[0][0]["teaches"]
+       for six in (("SPECIES_BLASTOISE",), ("SPECIES_RATICATE",), ())]
+      == [["Wartortle", "Raticate"], ["Raticate", "Wartortle"], ["Raticate", "Wartortle"]])
 # Anything in this version's wild tables is caught, not bought: no prize Pokémon on
 # the shopping list, and none whose only source is the prize desk, may be wild.
 _wild_now = P.wild_availability()
