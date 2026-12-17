@@ -1932,6 +1932,7 @@ document.getElementById("nav").addEventListener("click", ev => {
     x.setAttribute("aria-current", x.dataset.view === view));
   VIEWS.forEach(v =>
     document.getElementById("view-" + v).hidden = v !== view);
+  if (view === "sec") applyMapZoom();
   if (view === "dex") renderDex();     // reflects whatever you've checked off so far
   if (view === "play") refitPlayMap(); // its map was fitted while hidden, if at all
   if (view === "money") renderMoney();
@@ -2886,12 +2887,14 @@ function renderSecPanel(id, leg){
   updateSticky();
 }
 
-/* ---- map zoom: 1x, 2x, or scaled to fit the panel ---- */
+/* ---- map zoom: 1x, 2x, or scaled to fit the panel ----
+   The guide is often redrawn while another tab is open. A hidden map has no width
+   to fit, so it waits: whatever shows the guide calls this again. */
 function applyMapZoom(){
   document.querySelectorAll("#secPanel .mapwrap[data-w]").forEach(wrap => {
     const W = +wrap.dataset.w, H = +wrap.dataset.h;
     const sc = wrap.querySelector(".mapscale"), box = wrap.querySelector(".mapbox");
-    if (!sc || !box) return;
+    if (!sc || !box || (MAPZOOM === "fit" && !wrap.clientWidth)) return;
     const scale = MAPZOOM === "2" ? 2
       : MAPZOOM === "fit" ? Math.min(1, Math.max(0.25, (wrap.clientWidth - 2) / W))
       : 1;
@@ -3258,6 +3261,7 @@ function backToGuide(){
     x.setAttribute("aria-current", x.dataset.view === dest));
   VIEWS.forEach(v =>
     document.getElementById("view-" + v).hidden = v !== dest);
+  if (dest === "sec") applyMapZoom();   // before the scroll below: it sets the page's height
   saveUi();
   if (dest === "play"){ guideReturn = null; renderPlay(); return; }
   if (guideReturn != null){
@@ -4154,6 +4158,7 @@ document.querySelector("#playDrawer .drawer-links").addEventListener("click", ev
     x.setAttribute("aria-current", x.dataset.view === view));
   VIEWS.forEach(v =>
     document.getElementById("view-" + v).hidden = v !== view);
+  if (view === "sec") applyMapZoom();
   if (view === "dex") renderDex();
   if (view === "money") renderMoney();
   if (view === "league") renderLeague();
@@ -5345,6 +5350,7 @@ document.querySelectorAll("#nav [data-view]").forEach(x =>
   x.setAttribute("aria-current", x.dataset.view === view));
 VIEWS.forEach(v =>
   document.getElementById("view-" + v).hidden = v !== view);
+if (view === "sec") applyMapZoom();
 const _selRow = document.querySelector(`.sec-row[data-sec="${selectedSec}"][data-leg="${selectedLeg}"]`);
 if (_selRow) _selRow.scrollIntoView({block: "center"});
 window.scrollTo(0, 0);
