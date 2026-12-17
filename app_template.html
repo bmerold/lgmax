@@ -1265,8 +1265,9 @@ const VER_NAME = {lg: "LeafGreen", fr: "FireRed"};
 /* ---- data files ---- */
 const partsUsed = new Set();   /* what this visit needs; the service worker stores it first */
 const STALL_MS = 20000;   /* this long with nothing arriving is a failure, not a slow phone */
-async function loadPart(name, onBytes){
+async function loadPart(name, onBytes, signal){
   const stop = new AbortController();
+  if (signal) signal.addEventListener("abort", () => stop.abort());
   let timer = 0;
   const alive = () => { clearTimeout(timer); timer = setTimeout(() => stop.abort(), STALL_MS); };
   alive();
@@ -1294,41 +1295,43 @@ const loadErrorText = e => isStale(e)
 const loadErrorBtn = e => isStale(e) ? "Reload" : "Try again";
 /* The core approach's sixes for one trading choice: their part, or "" when this
    build has none. */
-const corePart = mode => { const p = VER + "-core-" + mode; return MANIFEST.files[p] ? p : ""; };
+const corePart = (mode, ver = VER) => { const p = ver + "-core-" + mode; return MANIFEST.files[p] ? p : ""; };
 let coreError = null;                  /* why the core sixes aren't here */
 let verWanted = "", verError = null;   /* a version that is loading, or why it couldn't */
 /* Nothing below works without the guide, so the boot stops here until it has loaded.
    If the saved version can't be had but another is stored on this device, open that
    one and say so, or an offline pick would lock the player out. A run on the core
    approach waits for its sixes too, or it would open on the maximalist parties and
-   then swap; but they may fail alone. */
-async function loadBootData(){
-  VER = savedVer = savedVersion();
-  verWanted = ""; verError = coreError = null;
+   then swap; but they may fail alone. An attempt only returns what it found, so one
+   that is given up (`signal`) can't change the version under a later one. */
+async function loadBootData(signal){
+  const saved = savedVersion();
+  let ver = saved, verErr = null, coreErr = null;
   let core = false, mode = "no";
   try { const u = JSON.parse(runGet("ui") || "{}");
         mode = u.trading ? "yes" : "no"; core = /^core:.+$/.test(u.approach || ""); } catch (e) {}
-  const want = ["shared", VER, core && corePart(mode)].filter(Boolean);
+  const want = ["shared", ver, core && corePart(mode, ver)].filter(Boolean);
   const total = want.reduce((a, n) => a + MANIFEST.sizes[n], 0), bar = document.getElementById("bootBar");
   let got = 0;
   const step = n => { got += n; bar.value = 100 * got / total; };
   bar.value = 0;
-  const loadSixes = () => core && corePart(mode)
-    ? loadPart(corePart(mode), step).catch(e => { coreError = e; return null; }) : null;
+  const loadSixes = () => core && corePart(mode, ver)
+    ? loadPart(corePart(mode, ver), step, signal).catch(e => { coreErr = e; return null; }) : null;
   const guideOr = async e => {
-    if (isStale(e)) throw e;
+    if (isStale(e) || signal.aborted) throw e;
     for (const v of VERSIONS)
-      if (v !== savedVer && window.caches && await caches.match(MANIFEST.files[v])){
-        const data = await loadPart(v, step);
-        VER = v; verWanted = savedVer; verError = e;
+      if (v !== saved && window.caches && await caches.match(MANIFEST.files[v])){
+        const data = await loadPart(v, step, signal);
+        ver = v; verErr = e;
         return data;
       }
     throw e;
   };
   let [shared, guide, sixes] = await Promise.all(
-    [loadPart("shared", step), loadPart(VER, step).catch(guideOr), loadSixes()]);
-  if (verError && core){ coreError = null; sixes = await loadSixes(); }   /* the other version has its own */
-  return {...shared, guide: {...guide, coreOptions: sixes ? {[mode]: sixes} : {}}};
+    [loadPart("shared", step, signal), loadPart(ver, step, signal).catch(guideOr), loadSixes()]);
+  if (verErr && core){ coreErr = null; sixes = await loadSixes(); }   /* the other version has its own */
+  return {saved, ver, verErr, coreErr,
+          data: {...shared, guide: {...guide, coreOptions: sixes ? {[mode]: sixes} : {}}}};
 }
 /* Say what went wrong and resolve when the player asks to try again. */
 function bootFailed(e){
@@ -1346,7 +1349,12 @@ function bootFailed(e){
 }
 let DATA = null;
 while (!DATA){
-  try { DATA = await loadBootData(); } catch (e){ await bootFailed(e); }
+  const stop = new AbortController();
+  try {
+    const got = await loadBootData(stop.signal);
+    DATA = got.data; VER = got.ver; savedVer = got.saved; coreError = got.coreErr;
+    if (got.verErr){ verWanted = got.saved; verError = got.verErr; }
+  } catch (e){ stop.abort(); await bootFailed(e); }
 }
 /* Another tab may have deleted this playthrough or switched its version while the data
    loaded: a save from here would bring the old one back. */
