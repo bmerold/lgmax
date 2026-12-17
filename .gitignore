@@ -17,3 +17,9 @@ package-lock.json
 vexcl*.py
 peek.py
 shot.js
+
+# Secrets: env files, wrangler's local secrets for sync/, and per-user Claude
+# settings must never be committed, even from a fresh clone without a global ignore
+.env*
+.dev.vars
+.claude/settings.local.json
