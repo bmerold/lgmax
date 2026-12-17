@@ -198,7 +198,8 @@ def validate(n=2000, seed=1, ws=None, areas=None, grind=None):
         lv = rng.randint(5, 99)
         node = areas[rng.randrange(len(areas))]
         stage = rng.randint(0, P.MAX_STAGE)
-        pool = T.build_pool(sp, lv, stage, rng.choice(T.TOGGLES))
+        # any pool will do: this checks the tables, not which moves a run has
+        pool = T.build_pool(sp, lv, stage, rng.choice(T.TOGGLES), E.learnable_by(sp, lv))
         if not pool: continue
         badges = O.badges_for(stage)
         player = E.make_mon(sp, lv)

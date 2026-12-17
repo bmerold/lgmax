@@ -114,7 +114,12 @@ def _levelup_pool(species, level, stage):
     one, but he takes a Big Mushroom or two Tiny ones per move
     (data/maps/TwoIsland_House/scripts.inc) and the route finds a single Big one
     (Pokemon Tower 5F), so no plan counts on him: that one is the player's to spend."""
-    av = _avail()
+    return levelup_known(species, level, _avail(), EVOLVED)
+
+def levelup_known(species, level, av, evolved=()):
+    """_levelup_pool against a given availability (`av`, full_availability's records),
+    with `evolved` the run's form -> level first fielded. The grind simulator calls it
+    once per version, before any run exists."""
     global _TO_HOP
     if _TO_HOP is None:
         _TO_HOP = {}
@@ -141,7 +146,7 @@ def _levelup_pool(species, level, stage):
                 join, in_battle = max(join, P.evo_delay(frm, cur)), True
             # the section's level is only a guess: a party that fielded it lower has
             # an evolved Pokemon from that level on
-            join = min(join, EVOLVED.get(cur, join) + 1)
+            join = min(join, dict(evolved).get(cur, join) + 1)
         chain.append((cur, join, in_battle))
         cur = frm
     chain.reverse()          # caught base first

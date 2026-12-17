@@ -103,6 +103,9 @@ def obtained_level(species, avail, _seen=None):
     global _LEVELS
     if _LEVELS is None: _LEVELS = _script_levels()
     rec = avail.get(species) or {}
+    # a version's availability built in its own process (training._VERSION_CODE)
+    # carries the level from that version's scripts
+    if "obtainedLevel" in rec: return rec["obtainedLevel"]
     kind = rec.get("kind")
     if kind == "wild":
         return rec.get("maxLevel") or rec.get("minLevel") or 5
