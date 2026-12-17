@@ -1855,6 +1855,13 @@ check("a TM move is billed once through evolution and again when re-taught",
       and _toy((16, "SNORLAX", "Ice Beam"), (17, "SNORLAX", "Shadow Ball"), (18, "SNORLAX", "Ice Beam"))
       == [(16, "Ice Beam", 1), (17, "Shadow Ball", 1), (18, "Ice Beam", 1)]
       and _toy((16, "DUGTRIO", "Dig"), (17, "NIDOKING", "Dig")) == [(17, "Dig", 1)])
+# Anything in this version's wild tables is caught, not bought: no prize Pokémon on
+# the shopping list, and none whose only source is the prize desk, may be wild.
+_wild_now = P.wild_availability()
+_bought_wild = sorted(sp for sp in {*EC.GC_MON_COINS, *(s for s, r in av.items() if r["kind"] == "prize")}
+                      if sp in _wild_now)
+check("no Pokemon the run could catch is treated as a must-buy prize",
+      not _bought_wild, str(_bought_wild))
 # Porygon waits until after the League: listed on its own, in no bill, and suggested
 # by no bench, encounter or one-pick list before then (and by no party).
 _late = {E.SPECIES[sp]["name"] for sp in EC.ENDGAME_ONLY}

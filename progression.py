@@ -179,17 +179,15 @@ STATIC_SOURCES = [
     ("SPECIES_SQUIRTLE",   0, "starter",  "Starter choice, Oak's Lab"),
     ("SPECIES_MAGIKARP",   5, "purchase", "Route 4 salesman, 500"),
     # Abra and Clefairy are also Game Corner prizes, but they're wild earlier
-    # (Route 24 / Mt. Moon) so the wild source wins. Dratini and Pinsir are wild
-    # too — Safari Zone super-rod / grass — just later than the prize, so they are
-    # deliberately NOT listed here: a completionist catches them free rather than
-    # paying ~9,100 coins. Porygon is the only genuinely Game-Corner-exclusive one.
+    # (Route 24 / Mt. Moon) so the wild source wins. Dratini and the version's bug,
+    # Pinsir in LeafGreen and Scyther in FireRed, are wild too — Safari Zone
+    # super-rod / grass (sSafariZoneCenter_*, src/data/wild_encounters.json) — just
+    # later than the prize, so they are deliberately NOT listed here: a completionist
+    # catches them free rather than paying ~9,100 coins. Porygon is the only
+    # genuinely Game-Corner-exclusive one.
     ("SPECIES_ABRA",      15, "prize",    "Celadon Game Corner prize"),
     ("SPECIES_CLEFAIRY",  15, "prize",    "Celadon Game Corner prize"),
     ("SPECIES_PORYGON",   15, "prize",    "Celadon Game Corner prize"),
-    # FireRed's version-exclusive Scyther is Game-Corner-only (LeafGreen's Pinsir is
-    # wild in the Safari Zone, so it rides the wild filter instead of a prize entry).
-    *(((("SPECIES_SCYTHER", 15, "prize", "Celadon Game Corner prize (FireRed)"),))
-      if E.VERSION == "fr" else ()),
     ("SPECIES_EEVEE",     15, "gift",     "Celadon Condominiums roof, L25"),
     ("SPECIES_HYPNO",     18, "static",   "Pokemon Tower, L30"),
     # The Ghost Marowak on Pokemon Tower 6F can't be caught (a scripted fight, kept as
