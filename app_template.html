@@ -1447,11 +1447,13 @@ let CORE_OPTS = _vd().coreOptions;   /* a trading choice appears once its part h
    (compact.py) -- the League-viable sixes offered for this run, best first. */
 const coreList = () => (CORE_OPTS[tradeKey()] || {})[starter] || [];
 const coreSig = o => o.team.map(str).join("+");
+/* a saved six is the same six whatever order a rebuild lists its members in */
+const sameSix = (o, names) => coreSig(o).split("+").sort().join("+") === names.split("+").sort().join("+");
 const coreIdx = () => {
   if (!approach.startsWith("core:")) return -1;
   const key = approach.slice(5);
   if (/^\d+$/.test(key)) return +key;
-  const i = coreList().findIndex(o => coreSig(o) === key);
+  const i = coreList().findIndex(o => sameSix(o, key));
   return i >= 0 ? i : 0;                 // that six isn't offered here: the best one
 };
 /* The saved six's members when a rebuild or the trading choice took it off the list. It
@@ -1460,7 +1462,7 @@ const coreIdx = () => {
 const coreGone = () => {
   const six = approach.startsWith("core:") ? approach.slice(5).split("+") : [], L = coreList();
   return six.length > 1 && VER === savedVer && L.length && str(L[0].team[0]) === six[0]
-    && !L.some(o => coreSig(o) === approach.slice(5)) ? six : [];
+    && !L.some(o => sameSix(o, approach.slice(5))) ? six : [];
 };
 const coreApproach = i => { const L = coreList(); return L.length ? "core:" + coreSig(L[Math.min(i, L.length - 1)]) : "core:0"; };
 const coreOpt = () => { const i = coreIdx(), L = coreList(); return i >= 0 && L.length ? L[Math.min(i, L.length - 1)] : null; };
