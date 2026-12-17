@@ -4,7 +4,7 @@ fetch. Same information, far fewer bytes: repeated object
 keys become positional arrays, and shared strings become indices into pools.
 """
 import base64, json, os, re, sys
-import amulet, engine, progression, capture
+import amulet, engine, progression, capture, stones
 from economy import COIN_MAP, ENDGAME_ONLY, suggestible
 import script_json
 progression.use_evo_timing()     # the evolution-timing plan sections.py solved under
@@ -453,6 +453,8 @@ def main():
 
     def pack_run(per_stage):
         rows = {}
+        # a Pokédex evolution waits for the stone the route finds for it (stones.py)
+        evos = stones.dex_rows(per_stage, stones.plan(per_stage, route)[1])
         for stage, sec in per_stage.items():
             if not sec: continue
             rows[str(stage)] = {
@@ -464,7 +466,7 @@ def main():
                 # (sections.price_dex_evos)
                 "de": [[S(r["from"]), S(r["to"]), S(r["how"]), S(r.get("note")),
                         r.get("sec", 0)]
-                       for r in sec.get("dexEvos", [])],
+                       for r in evos[int(stage)]],
                 "wp": [[S(w["map"]), S(w["lead"]), w["battles"],
                         [[S(r["name"]), r["level"], r["share"], S(r["by"]),
                           r["turns"], r["dmg"], r["hp"],
