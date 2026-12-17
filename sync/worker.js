@@ -152,6 +152,46 @@ function readStored(raw, now) {
   return cleanBundle(parsed, now).bundle;
 }
 
+// The same bundle, whatever order its dex keys and done-list are in (two devices
+// list them differently). `ts` counts: a newer one with nothing else changed (a
+// choice flipped and flipped back) still has to be stored, or another device's
+// older choice would win the next merge.
+function canonical(b) {
+  const done = Array.isArray(b.done) ? [...b.done].sort() : b.done;
+  return JSON.stringify({ ...b, done }, (_, v) =>
+    isPlainObject(v) ? Object.fromEntries(Object.entries(v).sort()) : v);
+}
+
+// Whether `merged` is what the row already holds. Compares the row as stored, not
+// as cleaned, so a malformed field or a clamped `ts` is repaired by the next PUT.
+function unchanged(raw, merged) {
+  if (!raw) return false;
+  try {
+    const row = JSON.parse(raw);
+    return isPlainObject(row) && canonical(row) === canonical(merged);
+  } catch (e) {
+    return false;
+  }
+}
+
+// PUTs are rate limited before any KV call: per address, so a script trying random
+// keys can't spend the shared write quota as fast as it likes, and per key, so one
+// runaway device can't either. The counters are Cloudflare's rate limiting
+// bindings (wrangler.toml): per location and approximate, and nothing is stored.
+// A missing or failing binding allows the request: a limiter must not break sync.
+async function rateLimited(request, env, key) {
+  const over = async (limiter, id) => {
+    if (!limiter || !id) return false;
+    try {
+      return !(await limiter.limit({ key: id })).success;
+    } catch (e) {
+      return false;
+    }
+  };
+  return (await over(env.IP_LIMIT, request.headers.get("CF-Connecting-IP"))) ||
+         (await over(env.KEY_LIMIT, key));
+}
+
 export default {
   async fetch(request, env) {
     const origin = request.headers.get("Origin");
@@ -178,6 +218,9 @@ export default {
     }
 
     if (request.method === "PUT") {
+      // the app keeps the change and tries again after a minute or more
+      if (await rateLimited(request, env, key))
+        return json({ error: "too many saves, try again in a minute" }, 429, origin);
       const body = await request.text();
       if (body.length > MAX_BODY_BYTES)
         return json({ error: "payload too large" }, 413, origin);
@@ -198,7 +241,7 @@ export default {
         return json({ error: "stored bundle too large" }, 413, origin);
       // KV writes are the scarce quota (bmerold/lgmax#5): a PUT that changes
       // nothing (a re-push, a pull-then-push) needn't write.
-      if (out !== raw) await env.LGMAX.put(key, out);
+      if (!unchanged(raw, merged)) await env.LGMAX.put(key, out);
       return json(merged, 200, origin);
     }
 
