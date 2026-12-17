@@ -27,6 +27,7 @@ import sections as S
 import build_graph as G
 import engine as E
 import walking as WK
+import aides
 
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
 REPO = R.REPO
@@ -281,6 +282,12 @@ EVENT_BEFORE = [
     # this one, so the plain label is safe here.
     ("HM04 Strength for the Gold Teeth", "Rare Candy"),
 ]
+
+# The Exp. Share's gate opens with Route 15 (stage 19), but the route has caught only
+# 40 species there and its aide wants 50. Section 21, back in Fuchsia City beside his gate,
+# brings it past that. The stop is still searched with the stage it opens in and dropped
+# afterwards: leaving it out of the search reorders that stage's fights, and walks further.
+HELD_BACK = {"Exp. Share from Oak's aide (50 owned)": 21}
 
 # Stages with no boss battle can still have a story finish line: stage 1 is
 # over when the Parcel is delivered and the Pokédex is in hand.
@@ -1290,6 +1297,21 @@ def _mansion_press_note(path):
     return (f"Press the secret-switch statue beside {where} — {s} flips the barriers "
             f"on every floor, and the path continues in the new switch position.")
 
+_SPECIES = {v["name"]: k for k, v in E.SPECIES.items()}
+def aide_order(order, picked, caught):
+    """Push each Oak's aide back to just after the stop that brings the caught species to
+    his number; `caught` is what the earlier stages registered, the starter aside. One
+    the stage never gets to stays put: the run's evolutions have to make up the rest."""
+    for oi in [o for o in order if aides.is_aide(picked[o - 1])]:
+        rest, seen = [o for o in order if o != oi], set(caught)
+        need = aides.species_needed(picked[oi - 1]["map"])
+        for k in range(len(rest) + 1):
+            if 1 + len(seen) >= need:
+                if order.index(oi) < k: order = rest[:k] + [oi] + rest[k:]
+                break
+            if k < len(rest): seen |= aides.caught_at(picked[rest[k] - 1], _SPECIES)
+    return order
+
 def solve(max_stage=None, verbose=True):
     if max_stage is None: max_stage = P.ROUTE_MAX_STAGE
     nodes = harvest()
@@ -1300,9 +1322,11 @@ def solve(max_stage=None, verbose=True):
     route, total = [], 0
     fought_since_heal = False
     ROUTED_FOUGHT = set()   # trainer consts already fought by the walk so far
+    caught = set()          # species the walk so far has registered, the starter aside
 
     for stage in range(0, max_stage + 1):
-        due = [n for n in pending if n["_st"] <= stage]
+        due = [n for n in pending if n["_st"] <= stage
+               and (n["_st"] == stage or stage >= HELD_BACK.get(n.get("what"), 0))]
         if not due: continue
         # what can this stage's world actually reach?
         dist0 = WD.bfs(pos, stage)
@@ -1731,6 +1755,10 @@ def solve(max_stage=None, verbose=True):
                 break
             order.insert(deep, order.pop(late))
 
+        order = [oi for oi in order if stage >= HELD_BACK.get(picked[oi - 1].get("what"), 0)]
+        order = aide_order(order, picked, caught)
+        for oi in order: caught |= aides.caught_at(picked[oi - 1], _SPECIES)
+
         def build_steps(ordr):
             stps, cur2, prev_idx, cst = [], pos, 0, 0
             # trainer-gated doors open only for fights already won, so each walked
@@ -1937,7 +1965,7 @@ def solve(max_stage=None, verbose=True):
         for n in picked:
             tok = gate_token(n)      # keep gates open in later stages (the lift too)
             if tok: ROUTED_FOUGHT.add(tok)
-        done = {id(n) for n in picked}
+        done = {id(n) for n in picked if stage >= HELD_BACK.get(n.get("what"), 0)}
         pending = [n for n in pending if id(n) not in done]
         WD.reset_draw_cache()   # this stage's drawn legs won't recur (stage in key)
         if verbose:
