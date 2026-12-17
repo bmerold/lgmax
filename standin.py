@@ -52,6 +52,34 @@ def gives(step, root, names, avail):
     fossil = (avail.get(root) or {}).get("kind") == "fossil"
     return root in _given(step, names) or (fossil and step["map"] == FOSSIL_LAB)
 
+def handed_over(route, avail, names):
+    """line root -> (stage, step index) of the first route stop that hands it over. A
+    line with no such stop (the starter, a prize) isn't listed."""
+    waiting, out = {C.line_root(sp) for sp in avail}, {}
+    for st in route["stages"]:
+        for i, step in enumerate(st["steps"]):
+            for r in [r for r in waiting if gives(step, r, names, avail)]:
+                waiting.discard(r); out[r] = (st["stage"], i)
+    return out
+
+def early_flyers(result, route, avail, names):
+    """stage -> (species name, hops): who makes the section's first flights, where they
+    leave before the route hands its own Fly carrier over, and how many they are. The
+    Aerodactyl of section 26 is revived where that section's first flight lands. Another
+    of the party that knows Fly makes them."""
+    got, out = handed_over(route, avail, names), {}
+    def held(sp, at): return got.get(C.line_root(sp), (-1, 0)) < at
+    for st in route["stages"]:
+        sec = result.get(st["stage"])
+        hm = next((h for h in (sec or {}).get("hms", []) if h["move"] == FLY and h.get("species")), None)
+        if not hm: continue
+        hops = [at for i, s in enumerate(st["steps"]) if s.get("fly")
+                and not held(hm["species"], at := (st["stage"], i))]
+        bird = next((t["name"] for t in sec["team"] if hops and held(t["species"], hops[0])
+                     and any(mv["name"] == "Fly" for mv in t["moves"])), None)
+        if bird: out[st["stage"]] = (bird, len(hops))
+    return out
+
 def fighters(sec, steps, battle_key):
     """step index -> line roots the section's log sends into that trainer's fight.
     Fights the route doesn't place are returned under None: they could be anywhere."""

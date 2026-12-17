@@ -429,6 +429,26 @@ def line_joins(avail):
                 if seen: _LINE_JOINS[st["stage"]][root] = seen
     return _LINE_JOINS
 
+_LATE_LINES = None
+def late_lines(avail):
+    """(stage, map) -> the line roots not yet in hand when the stage's walk first enters
+    that map. They can't lead there: Voltorb is caught on Route 10, after section 13's
+    walk along Route 11."""
+    global _LATE_LINES
+    if _LATE_LINES is not None: return _LATE_LINES
+    import standin
+    _LATE_LINES = {}
+    path = f"{OUT}/route.json"
+    if not os.path.exists(path): return _LATE_LINES
+    route = json.load(open(path))
+    got = standin.handed_over(route, avail, {v["name"]: k for k, v in E.SPECIES.items()})
+    for st in route["stages"]:
+        for i, s in enumerate(st["steps"]):
+            for mp in {p[0] for p in s.get("path") or []}:
+                _LATE_LINES.setdefault((st["stage"], mp),
+                                       {r for r, at in got.items() if at >= (st["stage"], i)})
+    return _LATE_LINES
+
 _TM_JOINS = None
 def tm_joins():
     """stage -> {move const: trainer ordinal}: how many of the stage's fights
@@ -1326,7 +1346,7 @@ def price_dex_evos(result, avail):
             r["sec"] = round(TC.grind_seconds(frm, start, lv, avail))
         done[root] = max(lv, done.get(root, 0))
 
-def wild_plan(team, stage, badges):
+def wild_plan(team, stage, badges, avail):
     """For each map the section walks, the point Pokémon and how it answers
     each wild species in the grass: the move, expected turns, and damage.
     This is what the POINT lead actually does while you walk."""
@@ -1337,7 +1357,11 @@ def wild_plan(team, stage, badges):
         dist = [(E.make_mon(sp["species"], sp["level"]), sp["share"]) for sp in specs]
         tot = sum(sh for _, sh in dist) or 1
         dist = [(mon, sh / tot) for mon, sh in dist]
-        lead = min((mm for mm in team if mm.alive()),
+        late = late_lines(avail).get((stage, m["map"]), ())
+        held = [mm for mm in team if C.line_root(mm.species) not in late]
+        # `team` is as the section leaves it. Where only a latecomer still stands, one that
+        # went down later on led this walk
+        lead = min([mm for mm in held if mm.alive()] or (held if any(mm.alive() for mm in team) else []),
                    key=lambda mm: lead_cost(mm, dist, badges), default=None)
         if lead is None: continue
         rows = []
@@ -3062,7 +3086,7 @@ def solve_section(stage, encs, starter, avail, tm_value=None, carry=None, moon_u
         "wildBattles": len(wild_only),
         "wildLead": (E.SPECIES[max(final["wildLed"], key=final["wildLed"].get)]["name"]
                      if final.get("wildLed") else None),
-        "wildPlan": wild_plan(final["team"], stage, badges),
+        "wildPlan": wild_plan(final["team"], stage, badges, avail),
         "dexEvos": dex_evolutions(avail).get(stage, []),
         "wildTurns": round(final.get("wildTurns", 0.0), 1),
         "opposingMons": sum(len(e["_mons"]) for e in trainer_battles),
@@ -3874,6 +3898,11 @@ if __name__ == "__main__":
                 part = standin.plan(opt["result"], route, avail, names, R.battle_key, pc_on_walk)
                 for stage, rec in part.items():
                     opt["result"][stage]["standIn"] = rec
+    # A maximalist section has its own carrier, but may fly before it is handed over.
+    import standin
+    for result in (r for by in all_sections.values() for r in by.values()):
+        for stage, (bird, hops) in standin.early_flyers(result, route, avail, names).items():
+            result[stage]["earlyFly"] = {"by": bird, "hops": hops}
     # Who holds the Amulet Coin (amulet.py), in both approaches. Annotation again, after
     # the stand-in: a member in the PC for it can't be the holder. Waiting seats get the
     # form really held first (stones.py), so the holder is named as the party shows it.

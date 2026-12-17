@@ -2764,7 +2764,7 @@ function renderSecPanel(id, leg){
         ends ? `<span class="hchip good" title="Ends with a full heal at ${esc(ends)}">ends healed</span>` : ""}${
         size ? L.team.map(t => `<span class="hchip" title="party — details below">${esc(str(t[0]))}</span>`).join("") : ""}${
         (d.hm || []).filter(h => h[2] !== -1).map(h =>
-          `<span class="hchip hm2" title="field move — carried by ${esc(str(h[2]))}">${esc(str(h[0]))} · ${esc(str(h[2]))}</span>`).join("")}${
+          `<span class="hchip hm2" title="field move — carried by ${esc(flyBy(d, h))}">${esc(str(h[0]))} · ${esc(flyBy(d, h))}</span>`).join("")}${
         birdOf(d) && d.si[8].some(h => h[1]) ? `<span class="hchip hm2" title="field move — carried by your stand-in ${esc(birdOf(d))}">Fly · ${esc(birdOf(d))}</span>` : ""}${
         d.tp ? `<span class="hchip hm2" title="Teleport shortcuts the walk back to a Pokémon Center on this stretch — carried by ${esc(str(d.tp[1]))}">${esc(str(d.tp[0]))} · ${esc(str(d.tp[1]))}</span>` : ""}
       </div>` : ""}
@@ -2792,7 +2792,7 @@ function renderSecPanel(id, leg){
           <td><b>${esc(str(name))}</b></td>
           <td class="dim">${esc(str(badge))} Badge</td>
           <td>${by === -1 ? '<span class="bad">nobody</span>'
-                          : `<span class="by">${esc(str(by))}</span>`}</td>
+                          : `<span class="by">${esc(flyBy(d, h))}</span>`}</td>
           <td class="dim">${k[0]}${gave !== -1
             ? ` — ${str(how) === "swap" ? "in place of" : "dropped"} <b>${esc(str(gave))}</b>${gaveBack !== -1
                 ? `<br><span class="${perm ? "bad" : "dim"}">${esc(str(gaveBack))}</span>` : ""}`
@@ -3221,6 +3221,12 @@ function standInHop(d, st){
   return d.si[8][secStops(d).filter(isFlyStop).indexOf(st)] || null;
 }
 const birdOf = d => d && d.si ? str(d.si[0]) : null;
+/* d.ef (maximalist) = [who makes the section's first flights, how many]: the section's own
+   Fly carrier joins only after them. flyerOf names who makes a ✈ stop when that isn't the
+   carrier, and flyBy who carries Fly, in order. */
+const flyerOf = (d, st) => standInHop(d, st) ? birdOf(d)
+  : d && d.ef && secStops(d).filter(isFlyStop).indexOf(st) < d.ef[1] ? str(d.ef[0]) : null;
+const flyBy = (d, h) => (d.ef && str(h[1]) === "HM02" ? str(d.ef[0]) + ", then " : "") + str(h[2]);
 const listOf = xs => xs.length < 2 ? xs.join("") : xs.slice(0, -1).join(", ") + " and " + xs[xs.length - 1];
 const partyMoves = (d, st) => d && d.si ? d.si[11].filter(e => e[0] === secStops(d).indexOf(st)) : [];
 /* who is in the party at a stop: on the way there before its PC visit ("before"), after
@@ -3386,7 +3392,7 @@ function rtRow(s, n, st, d, sid){
         : kind === "heal" ? `<span class="note">HP and PP fully restored — the next section budgets from full bars</span>`
         : kind === "hidden" ? `<span class="note" title="hidden items have no sprite — they're there from the start of the game">invisible — face the pinned tile, press A</span>` : ""}
       ${str(s[12] || "") ? `<div class="stop-note">⚠ ${esc(str(s[12]))}</div>` : ""}
-      ${flyFrom && !standInHop(d, s) ? `<div class="rt-fly">✈ Fly to ${esc(prettyMap(flyFrom))}, then walk</div>` : ""}
+      ${flyFrom && !standInHop(d, s) ? `<div class="rt-fly">✈ Fly ${flyerOf(d, s) ? `with ${esc(flyerOf(d, s))} ` : ""}to ${esc(prettyMap(flyFrom))}, then walk</div>` : ""}
       ${stopLines(d, s, sid)}
       ${teleFrom ? `<div class="rt-fly">⤢ Teleport back to ${esc(prettyMap(teleFrom))}, then walk</div>` : ""}
       ${digFrom ? `<div class="rt-fly">⛏ Dig (or Escape Rope) out to ${esc(prettyMap(digFrom))}, then walk</div>` : ""}
@@ -4030,7 +4036,7 @@ function playDesc(ctx, row){
       : node.hop && !node.hop[1]
       ? `Walk this one: nobody in your party can use Fly yet. Heal at the Pokémon Center
          when you arrive, then go on from there.${nextBit}`
-      : `Use Fly from the party menu${node.hop ? ` with <b>${esc(birdOf(ctx.d))}</b>` : ""} — you land at the Pokémon Center, which
+      : `Use Fly from the party menu${flyerOf(ctx.d, node.st) ? ` with <b>${esc(flyerOf(ctx.d, node.st))}</b>` : ""} — you land at the Pokémon Center, which
          counts as a full heal, then walk on from there.${nextBit}`;
   if (node.t === "move"){
     const l = node.label, to = node.to ? prettyMap(node.to) : "";
