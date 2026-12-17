@@ -4,8 +4,8 @@ fetch. Same information, far fewer bytes: repeated object
 keys become positional arrays, and shared strings become indices into pools.
 """
 import base64, json, os, re, sys
-import engine, progression, capture
-from economy import ENDGAME_ONLY, suggestible
+import amulet, engine, progression, capture
+from economy import COIN_MAP, ENDGAME_ONLY, suggestible
 import script_json
 progression.use_evo_timing()     # the evolution-timing plan sections.py solved under
 
@@ -320,6 +320,15 @@ def main():
         return (f"Leave {late} until after the League."
                 if s["map"] == "CeladonCity_GameCorner_PrizeRoom" and late else None)
 
+    _species = {v["name"]: k for k, v in engine.SPECIES.items()}
+    def coin_note(s):
+        """What Oak's aide asks for, and what his coin does. Who holds it differs by
+        run, so the app says that from the section's "ac" row."""
+        return (f"Oak's aide gives it once you have caught {amulet.species_needed()} species. "
+                f"This route's catches, gifts and trades come to {amulet.species_caught(route, _species)} "
+                "by here. It doubles prize money, but only in a battle where its holder is sent out."
+                if s["map"] == COIN_MAP else None)
+
     def pack_stop(s):
         # [kind, what, map, x, y, walk, flyLanding, pathRuns, species, buried,
         #  renewable, hunt, note, huntHi, teleportLanding, digLanding, boulderPaths,
@@ -338,7 +347,7 @@ def main():
                 path_runs(s["path"]),
                 [S(x) for x in s.get("species", [])],
                 1 if s.get("underfoot") else 0,
-                S(s.get("renewable")), s.get("hunt", 0), S(s.get("note") or late_note(s)),
+                S(s.get("renewable")), s.get("hunt", 0), S(s.get("note") or late_note(s) or coin_note(s)),
                 s.get("huntHi", 0),
                 s["teleport"] if isinstance(s.get("teleport"), str) else 0,
                 s["dig"] if isinstance(s.get("dig"), str) else 0,
@@ -433,6 +442,15 @@ def main():
             })
         return out
 
+    def stop_places(row, stage):
+        """Route step -> its stop, counted through the section's legs, which add heal stops."""
+        rt = [x for leg in row["legs"] for x in leg["rt"]]
+        at, j = [], 0
+        for x in route_steps_by_stage[stage]:
+            while rt[j][:5] != pack_stop(x)[:5]: j += 1
+            at.append(j); j += 1
+        return at
+
     def pack_run(per_stage):
         rows = {}
         for stage, sec in per_stage.items():
@@ -491,6 +509,21 @@ def main():
                 #                      [specialist names]] (core.solve_core_run)
                 rows[str(stage)]["ap"] = [ap["ledgerLevel"], ap["levelAfter"],
                                           [S(engine.SPECIES[sp]["name"]) for sp in ap["specialists"]]]
+            coin = sec.get("amulet")
+            if coin:
+                # who holds the Amulet Coin (amulet.py), from its pickup on, in both
+                # approaches: [holder at the section's start or -1, moves, fights that pay
+                # the normal prize, the pickup's stop or -1]. A move is [stop (-1: as the
+                # section starts), to, from, 1 the old holder goes in the PC there]; to or
+                # from is -1 for the bag. Stops and fights count through the section's legs.
+                stops = route_steps_by_stage[int(stage)]
+                at = stop_places(rows[str(stage)], int(stage))
+                rows[str(stage)]["ac"] = [
+                    S(coin["holds"]),
+                    [[-1 if x["i"] < 0 else at[x["i"]], S(x["to"]), S(x["from"]),
+                      1 if x["leaves"] else 0] for x in coin["moves"]],
+                    [at[i] for i, x in enumerate(stops) if x.get("enc") in coin["plain"]],
+                    next((at[i] for i, x in enumerate(stops) if x["map"] == COIN_MAP), -1)]
             fly = sec.get("standIn")
             if fly:
                 # core approach only: who flies while none of the six can (standin.py).
@@ -503,11 +536,7 @@ def main():
                 #  [[name, the section's name for it]] in, out, 1 the bird
                 #  learns Fly]: a party change on the way
                 # to a stop, counted through the section's legs.
-                rt = [x for leg in rows[str(stage)]["legs"] for x in leg["rt"]]
-                at, j = [], 0            # route step -> stop (the legs add heal stops)
-                for x in route_steps_by_stage[int(stage)]:
-                    while rt[j][:5] != pack_stop(x)[:5]: j += 1
-                    at.append(j); j += 1
+                at = stop_places(rows[str(stage)], int(stage))
                 bird = fly["bird"] or {}
                 rows[str(stage)]["si"] = [
                     S(bird.get("name")), S(_BG.pretty_location(bird["map"])) if bird else -1,

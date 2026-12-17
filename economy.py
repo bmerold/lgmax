@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """Money/economy model: what a run earns, and what it can buy.
 
-Income is what the route brings in, per starter, up to the last routed section:
+Income is what the route brings in, per run, up to the last routed section:
   - The starting ¥3000 (src/new_game.c).
   - Prize money from every trainer the route beats, each once: 4 * lastMonLevel *
     classValue (Cmd_getmoneyreward, src/battle_script_commands.c), with classValue
     from gTrainerMoneyTable (src/battle_main.c). A double battle pays twice, and
-    so does any battle the Amulet Coin's holder enters after the route's pickup.
+    so does any battle the Amulet Coin's holder enters after the route's pickup
+    (amulet.py plans the holder per run, so income differs by run).
     VS Seeker rematches and Pay Day aren't part of the route.
   - Finds whose only use is being sold (Nuggets, pearls), at half price.
 
@@ -111,10 +112,12 @@ def _sale_values():
             and i["battleUseFunc"] == "NULL" and i["itemId"] not in wanted}
 
 
-def route_income(graph, route, starter):
+def route_income(graph, route, starter, run):
     """Every payment on the route, in walking order: [(stage, kind, source, yen)].
-    `kind` is "prize", "coin" (the extra the Amulet Coin adds to that prize) or
-    "sale". The route walks one rival variant; this starter's takes its place."""
+    `kind` is "prize", "coin" (the extra the Amulet Coin adds to that prize, where
+    `run`'s plan has its holder fight), "missed" (the extra lost where it doesn't: no
+    payment) or "sale". The route walks one rival variant;
+    this starter's takes its place."""
     by_id = {e["id"]: e for e in graph if e.get("trainerConst")}
     variant = {(e["kind"], e["stage"], e["locationRaw"], e["starterVariant"]): e["trainerConst"]
                for e in by_id.values() if e.get("starterVariant")}
@@ -122,6 +125,7 @@ def route_income(graph, route, starter):
     by_name = {E.ITEMS[c]["name"]: c for c in sale}
     out, coin = [], False
     for st in route["stages"]:
+        held = (run.get(str(st["stage"])) or {}).get("amulet")
         for step in st["steps"]:
             found = None
             if step["kind"] == "trainer":
@@ -131,7 +135,9 @@ def route_income(graph, route, starter):
                     tc = variant[(e["kind"], e["stage"], e["locationRaw"], starter)]
                 out.append((st["stage"], "prize", tc, prize(tc)))
                 if coin:
-                    out.append((st["stage"], "coin", tc, prize(tc) * (COIN_MULT - 1)))
+                    doubled = held and step["enc"] not in held["plain"]
+                    out.append((st["stage"], "coin" if doubled else "missed", tc,
+                                prize(tc) * (COIN_MULT - 1)))
                 found = SCRIPTED_FINDS.get(tc)
             elif step["kind"] in ("item", "hidden"):
                 found = by_name.get(step["what"])
@@ -143,18 +149,19 @@ def route_income(graph, route, starter):
     return out
 
 
-def income(graph, route, starter):
-    """One starter's income: the cumulative total by the end of each routed stage,
-    and what each kind of payment adds over the whole route."""
+def income(graph, route, starter, run):
+    """One run's income: the cumulative total by the end of each routed stage, and
+    what each kind of payment adds over the whole route."""
     start = _starting_money()
-    paid = route_income(graph, route, starter)
-    cum, run = {}, start
+    paid = route_income(graph, route, starter, run)
+    cum, total = {}, start
     for st in route["stages"]:
-        run += sum(yen for stage, _, _, yen in paid if stage == st["stage"])
-        cum[st["stage"]] = run
+        total += sum(yen for stage, kind, _, yen in paid if stage == st["stage"] and kind != "missed")
+        cum[st["stage"]] = total
     by_kind = {k: sum(yen for _, kind, _, yen in paid if kind == k)
-               for k in ("prize", "coin", "sale")}
-    return {"total": run, "byStage": cum, "start": start, **by_kind}
+               for k in ("prize", "coin", "missed", "sale")}
+    return {"total": total, "byStage": cum, "start": start, **by_kind,
+            "plain": sum(kind == "missed" for _, kind, _, _ in paid)}
 
 
 def _afford_stage(cum, cost, not_before=0):
@@ -226,12 +233,12 @@ def tm_ledger(run, supply):
 
 
 def build(graph, route, avail, sections, core, tm_supply):
-    """Income per starter + the run's shopping list. Run-agnostic purchases (the
+    """Income and shopping list per run. Run-agnostic purchases (the
     Celadon stones, Game-Corner-exclusive Pokémon) are `fixed`, and the ones left
     until after the League are `endgame`, outside every bill. The TM copies a run
     buys are per (mode, starter) in `tmBuys`, and per core option (same order as
-    `core`) in `coreBuys`. Affordability and per-run totals are computed in the app
-    off each starter's `byStage`."""
+    `core`) in `coreBuys`; `income` and `coreIncome` have the same two shapes.
+    Affordability and per-run totals are computed in the app off each run's `byStage`."""
     supply = _tm_supply(tm_supply)
     fixed, endgame = [], []
     for sp, coins in GC_MON_COINS.items():
@@ -249,7 +256,10 @@ def build(graph, route, avail, sections, core, tm_supply):
 
     return {
         "coinYen": COIN_YEN,
-        "income": {s: income(graph, route, s) for s in STARTERS},
+        "income": {m: {s: income(graph, route, s, run) for s, run in per.items()}
+                   for m, per in sections.items()},
+        "coreIncome": {m: {s: [income(graph, route, s, o["result"]) for o in opts]
+                           for s, opts in per.items()} for m, per in core.items()},
         "gcStage": GC_STAGE,
         "fixed": sorted(fixed, key=lambda p: -p["yen"]),
         "tmBuys": {m: {s: tm_ledger(run, supply)[0] for s, run in per.items()}
@@ -271,9 +281,10 @@ if __name__ == "__main__":
     econ = build(graph, route, avail, secs["sections"], core, tm_supply)
     with open(f"{OUT}/economy.json", "w") as f:
         json.dump(econ, f, separators=(",", ":"))
-    for starter, inc in econ["income"].items():
-        print(f"income, {starter}: ¥{inc['total']:,} = ¥{inc['start']:,} start + ¥{inc['prize']:,} prizes"
-              f" + ¥{inc['coin']:,} Amulet Coin + ¥{inc['sale']:,} sales;"
+    for m, starter, inc in ((m, s, i) for m, per in econ["income"].items() for s, i in per.items()):
+        print(f"income, {starter}, trades={m}: ¥{inc['total']:,} = ¥{inc['start']:,} start + ¥{inc['prize']:,} prizes"
+              f" + ¥{inc['coin']:,} Amulet Coin"
+              f" (¥{inc['missed']:,} missed) + ¥{inc['sale']:,} sales;"
               f" ¥{inc['byStage'].get(GC_STAGE, 0):,} by Celadon (stage {GC_STAGE})")
     supply = _tm_supply(tm_supply)
     print(f"stones and prizes: ¥{sum(p['yen'] for p in econ['fixed']):,};"

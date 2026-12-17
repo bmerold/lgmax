@@ -3735,6 +3735,9 @@ if __name__ == "__main__":
         if mode == "no":
             with open(f"{OUT}/commitments.json", "w") as f:
                 json.dump({"picks": picks_by_mode["no"], "labels": all_commits["no"]}, f)
+    with open(f"{OUT}/route.json") as f:
+        route = json.load(f)
+    names = {v["name"]: k for k, v in E.SPECIES.items()}
     # ---- pass 3 (core approach): a few League-viable sixes per run, each solved ----
     core_options = {m: {} for m, _ in MODES}
     if "core" in os.environ.get("LGMAX_APPROACHES", "max core").split():
@@ -3795,14 +3798,18 @@ if __name__ == "__main__":
         # Who flies while none of the six can (standin.py). Pure annotation on the
         # solved runs: it reads their parties and battle logs and adds one key.
         import standin
-        with open(f"{OUT}/route.json") as f:
-            route = json.load(f)
-        names = {v["name"]: k for k, v in E.SPECIES.items()}
         for by in core_options.values():
             for opt in (o for opts in by.values() for o in opts):
                 part = standin.plan(opt["result"], route, avail, names, R.battle_key, pc_on_walk)
                 for stage, rec in part.items():
                     opt["result"][stage]["standIn"] = rec
+    # Who holds the Amulet Coin (amulet.py), in both approaches. Annotation again, after
+    # the stand-in: a member in the PC for it can't be the holder.
+    import amulet
+    for result in ([r for by in all_sections.values() for r in by.values()]
+                   + [o["result"] for by in core_options.values() for opts in by.values() for o in opts]):
+        for stage, rec in amulet.plan(result, route, avail, names, R.battle_key).items():
+            result[stage]["amulet"] = rec
     O.set_allow_trade(False)
     C.load_commitments(f"{OUT}/commitments.json")
     with open(f"{OUT}/sections.json", "w") as f:
