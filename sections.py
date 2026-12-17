@@ -387,16 +387,21 @@ def _step_heal(step, doors, zones):
     return None
 
 _PC_DOORS = None
-def reaches_pc(step):
-    """Can the party be changed at a PC on this step's walk? On landing from a flight,
-    where it passes a Pokémon Center (the in-dungeon heals have no PC), or anywhere in
-    a town that has one: a few steps out of the way. A route's Center has to be passed,
-    because Rock Tunnel and the ledges cut Route 10 and Route 4 in two."""
+def pc_on_walk(step):
+    """Where this step's walk first reaches a PC, so the party can be changed, as (map,
+    index into its path), or None: on landing from a flight, where it passes a Pokémon
+    Center (the in-dungeon heals have no PC), or anywhere in a town that has one, a few
+    steps out of the way. A route's Center has to be passed, because Rock Tunnel and the
+    ledges cut Route 10 and Route 4 in two."""
     global _PC_DOORS
     if _PC_DOORS is None: _PC_DOORS = (_center_doors(), _heal_zones())
     doors, zones = _PC_DOORS
-    return ((_step_heal(step, doors, zones) or "").endswith("Pokémon Center")
-            or any(m in doors and not m.startswith("Route") for m, _x, _y in step["path"]))
+    if step.get("fly"): return step["fly"], 0
+    passed = (_step_heal(step, doors, zones) or "").endswith("Pokémon Center")
+    for n, (m, _x, _y) in enumerate(step["path"]):
+        if "PokemonCenter" in m or m in doors and (passed or not m.startswith("Route")):
+            return m.split("_PokemonCenter")[0], n
+    return None
 
 _ROUTE_POS = None
 
@@ -3795,7 +3800,7 @@ if __name__ == "__main__":
         names = {v["name"]: k for k, v in E.SPECIES.items()}
         for by in core_options.values():
             for opt in (o for opts in by.values() for o in opts):
-                part = standin.plan(opt["result"], route, avail, names, R.battle_key, reaches_pc)
+                part = standin.plan(opt["result"], route, avail, names, R.battle_key, pc_on_walk)
                 for stage, rec in part.items():
                     opt["result"][stage]["standIn"] = rec
     O.set_allow_trade(False)

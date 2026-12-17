@@ -494,19 +494,33 @@ def main():
             fly = sec.get("standIn")
             if fly:
                 # core approach only: who flies while none of the six can (standin.py).
-                # [bird or -1, caughtAt, how, encounterShare, caughtStage, lastStage,
-                #  takeover 0 | [stage, name], rest, hops, tail 0 | hop]
-                # hop = [landingMap, 1 fly / 0 walk, bench]: one per ✈ stop of the
-                # section, in route order, up to the one a member of the six makes;
-                # bench/rest = who gives up the slot (-1: one is free).
-                def hop(h): return [h["to"], 1 if h["ok"] else 0, S(h["bench"])]
+                # [bird or -1, caughtAt, how, encounterShare, caughtStage, firstStage,
+                #  lastStage or 0, takeover 0 | [stage, name], hops, party at the start
+                #  or 0, left in the PC at the start, events]
+                # hop = [landingMap, 1 fly / 0 walk]: one per ✈ stop of the section, in
+                # route order, up to the one a member of the six makes.
+                # event = [stop, 0 swap at a PC / 1 joins / 2 sent to the PC, map or 0,
+                #  [[name, the section's name for it]] in, out, 1 the bird
+                #  learns Fly]: a party change on the way
+                # to a stop, counted through the section's legs.
+                rt = [x for leg in rows[str(stage)]["legs"] for x in leg["rt"]]
+                at, j = [], 0            # route step -> stop (the legs add heal stops)
+                for x in route_steps_by_stage[int(stage)]:
+                    while rt[j][:5] != pack_stop(x)[:5]: j += 1
+                    at.append(j); j += 1
                 bird = fly["bird"] or {}
                 rows[str(stage)]["si"] = [
                     S(bird.get("name")), S(_BG.pretty_location(bird["map"])) if bird else -1,
-                    S(bird.get("how")), bird.get("share", 0), bird.get("caught", 0), fly["last"],
+                    S(bird.get("how")), bird.get("share", 0), bird.get("caught", 0),
+                    fly["first"], fly["last"] or 0,
                     [fly["then"][0], S(fly["then"][1])] if fly["then"] else 0,
-                    S(fly["rest"]), [hop(h) for h in fly["hops"]],
-                    hop(fly["tail"]) if fly["tail"] else 0]
+                    [[h["to"], 1 if h["ok"] else 0] for h in fly["hops"]],
+                    0 if fly["start"] is None else [S(n) for n in fly["start"]],
+                    [S(n) for n in fly["away"]],
+                    [[at[e["i"]], ("pc", "joins", "boxed").index(e["how"]), e["at"] or 0,
+                      [[S(x["name"]), S(x["as"])] for x in e["in"]], [S(n) for n in e["out"]],
+                      1 if e["teach"] else 0]
+                     for e in fly["events"]]]
         return rows
 
     out_sections = {m: {st: pack_run(per) for st, per in by.items()}
