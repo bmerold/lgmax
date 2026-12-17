@@ -964,8 +964,8 @@ details.notes[open] summary::after{content:"−"}
   <header class="masthead">
     <div class="mast-row">
       <div>
-        <h1 class="mast-title">LeafGreen Encounter Atlas <span class="dim">/ Kanto</span></h1>
-        <p class="mast-sub">Every trainer battle and wild encounter in Pokémon LeafGreen, ordered by
+        <h1 class="mast-title"><span class="ver-name">LeafGreen</span> Encounter Atlas <span class="dim">/ Kanto</span></h1>
+        <p class="mast-sub">Every trainer battle and wild encounter in Pokémon <span class="ver-name">LeafGreen</span>, ordered by
           when you can reach it and solved with the Game Boy Advance's own damage formula — plus a
           recommended party for each stretch of the game, with PP and HP counted across it.</p>
         <p class="mast-fb"><button id="introBtn" aria-haspopup="dialog">How this works</button>
@@ -2001,6 +2001,10 @@ document.getElementById("starterBtns").addEventListener("click", ev => {
   if (view === "league") renderLeague();
   saveUi(); syncTouch();
 });
+
+// The header and tab title are static HTML, so they name the open version from here.
+document.title = `${VER_NAME[VER]} Encounter Atlas`;
+document.querySelectorAll(".ver-name").forEach(x => { x.textContent = VER_NAME[VER]; });
 
 // Version (FireRed / LeafGreen): only offered when the payload carries both.
 // Switching reloads the page so every version-keyed table re-derives cleanly.
@@ -3448,7 +3452,7 @@ function secNotes(d, L, multi){
         and nothing else), a Game Corner or Dept. Store TM can be bought again, and the run's only
         copy of a single-use TM is gone for good.</li>
       <li><strong>Traded Pokémon have to obey you.</strong> Anything with someone else's OT —
-        in LeafGreen that means the in-game trades, Jynx, Mr. Mime, Farfetch'd and Lickitung —
+        in ${VER_NAME[VER]} that means the in-game trades, Jynx, Mr. Mime, Farfetch'd and Lickitung —
         only obeys up to a level cap set by your badges: 10, then 30, 50 and 70 at the second,
         fourth and sixth, and no cap once you have all eight. Above it, the game rolls and it
         may loaf, nap, hurt itself or fire off a move you didn't pick, and those turns are
@@ -3650,7 +3654,7 @@ function renderTM(){
           Secret Power, Attract) and are treated as unlimited.</li>
         <li>The five Game Corner TMs can be re-bought, but at 3,500–4,500 coins each, so the
           plan assumes you buy one and shows the price.</li>
-        <li>Hidden Power's TM does not exist anywhere in LeafGreen.</li>
+        <li>Hidden Power's TM does not exist anywhere in ${VER_NAME[VER]}.</li>
       </ul>
       <h4>What a TM is worth</h4>
       <ul>
@@ -3738,8 +3742,10 @@ function notesHTML(e, heals){
       <li>Best damaging move available at this point — level-up moves learned by level ${lv},
         plus any TM or HM you could already be holding${e.st >= 28 ? ", plus Two Island move tutors" : ""}.
         Moves that need a setup turn are charged the extra turn; Hyper Beam is charged its recharge.</li>
-      <li>Only Pokémon obtainable in <strong>LeafGreen</strong> by section ${e.st}. FireRed
-        exclusives and trade-only evolutions (Alakazam, Machamp, Golem, Gengar) are excluded.</li>
+      <li>Only Pokémon obtainable in <strong>${VER_NAME[VER]}</strong> by section ${e.st}. ${VER_NAME[VER === "fr" ? "lg" : "fr"]}
+        exclusives ${trading
+          ? "are excluded. Trade-only evolutions (Alakazam, Machamp, Golem, Gengar) are included, because Trading is set to Trades OK"
+          : "and trade-only evolutions (Alakazam, Machamp, Golem, Gengar) are excluded"}.</li>
       <li>One entry per evolution line, and one per thing the game only gives you once — so
         Vaporeon, Jolteon and Flareon compete for a single slot (there is one Eevee), as do the
         two fossils and the two Dojo Pokémon. Where an option displaced an equal, it is listed

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Money/economy model: what a LeafGreen run earns, and what it can buy.
+"""Money/economy model: what a run earns, and what it can buy.
 
 Income is what the route brings in, per starter, up to the last routed section:
   - The starting ¥3000 (src/new_game.c).
@@ -14,7 +14,7 @@ Spend is the run's real purchases:
   - Celadon Dept. Store evolution stones, ¥2100 each (ITEM price in items.json;
     Moon Stones are field items, not sold).
   - The Celadon Game Corner's Pokémon prizes and TMs, whose costs are in COINS
-    (prize-room script, LeafGreen values) and convert to money at the counter's
+    (prize-room script, the built version's values) and convert to money at the counter's
     ¥20/coin (50 coins per ¥1000, 500 per ¥10000).
 
 Together these give a money-by-stage curve and, for each purchase, the earliest
