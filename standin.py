@@ -104,7 +104,9 @@ class Run:
                      for i, step in enumerate(st["steps"])]
         self.pc = [pc_on_walk(step) for _, _, step in self.walk]
         # field_moves.py's carriers until a section's own is handed over
-        self.early = {s: list((sec.get("earlyMoves") or {}).values()) for s, sec in self.result.items()}
+        # and whoever does a move the section has no carrier for
+        self.early = {s: [x for k in ("earlyMoves", "walkMoves") for x in (sec.get(k) or {}).values()]
+                      for s, sec in self.result.items()}
         self.lent = {C.line_root(x["species"]): x["by"] for xs in self.early.values() for x in xs}
         self.got = {**dict.fromkeys(self.lent, -1),         # caught before it is asked to help
                     **{r: self._arrives(r) for team in self.team.values() for r in team}}

@@ -1,9 +1,11 @@
 """Where the route uses Cut, Surf, Strength, Rock Smash and Flash, and who can do it there.
 
-A section names one carrier for each field move (sections.assign_hms), but the route may
-hand that Pokémon over only after the first tree or stretch of water: Silph Co.'s Lapras is
-a gift at the end of a section that surfs through the Safari Zone first. `plan` names who
-carries the move until then. It runs after the solve and only annotates it, so no level,
+A section names one carrier for each field move its own maps need (sections.assign_hms),
+but the route may hand that Pokémon over only after the first tree or stretch of water:
+Silph Co.'s Lapras is a gift at the end of a section that surfs through the Safari Zone
+first. It may also walk back through an older map whose trees nobody was asked to cut
+(world.py goes around those where the way is short). `plan` names who does both, and when a
+helper from outside the party is taken out and put back. It runs after the solve and only annotates it, so no level,
 party or battle changes. Fly has its own version in standin.py.
 """
 import collections, functools, glob, json, os
@@ -29,6 +31,9 @@ def _obstacles():
     return at, dark
 
 
+def _spell(mv): return E.MOVES[mv]["name"]
+
+
 def _tiles(path):
     """(index of the corner it leads to, map, x, y) of every tile a walk covers: the route
     keeps only the corners."""
@@ -40,32 +45,49 @@ def _tiles(path):
 
 
 def used(step):
-    """{HM move: (first, last) corner of the step's path it is used at}: what the walk
-    crosses, and a boulder to push or a rock to smash at the stop itself."""
+    """{HM move: [(corner of the step's path, map)] it is used at}: what the walk crosses,
+    and a boulder to push or a rock to smash at the stop itself."""
     at, dark = _obstacles()
     path = step.get("path") or []
     out = collections.defaultdict(list)
     for c, m, x, y in _tiles(path):
         g = WD.grid(m)
-        if m in dark: out["FLASH"].append(c)
-        if (m, x, y) in at: out[at[m, x, y]].append(c)
+        if m in dark: out["FLASH"].append((c, m))
+        if (m, x, y) in at: out[at[m, x, y]].append((c, m))
         if g.inb(x, y) and g.b(x, y) in WD.SURFABLE:
-            out["WATERFALL" if g.b(x, y) == HM.MB_WATERFALL else "SURF"].append(c)
-    if step.get("boulderPaths") or "(Strength)" in step["what"]: out["STRENGTH"].append(len(path))
-    if "(Rock Smash)" in step["what"]: out["ROCK_SMASH"].append(len(path))
-    return {HM.HM_MOVE[h]: (cs[0], cs[-1]) for h, cs in out.items()}
+            out["WATERFALL" if g.b(x, y) == HM.MB_WATERFALL else "SURF"].append((c, m))
+    if step.get("boulderPaths") or "(Strength)" in step["what"]: out["STRENGTH"].append((len(path), step["map"]))
+    if "(Rock Smash)" in step["what"]: out["ROCK_SMASH"].append((len(path), step["map"]))
+    return {HM.HM_MOVE[h]: cs for h, cs in out.items()}
 
 
-def plan(result, route, avail, names):
-    """{stage: {move: {by, species, at, caught}}} for each field move the route uses before
-    it hands the section's carrier over: who does it, and where, as [step, first, last corner
-    of its path]. `caught` is the section it was caught in, for one the run has never
-    fielded, else None.
+def _pcs(route, pc_on_walk):
+    """[(stage, step, corner, town)] of every walk that reaches a PC, in route order."""
+    return [(st["stage"], i, pc[1], pc[0]) for st in route["stages"]
+            for i, step in enumerate(st["steps"]) if (pc := pc_on_walk(step))]
+
+
+def plan(result, route, avail, names, pc_on_walk):
+    """{stage: {move: {by, species, how, at, maps, caught, take, back, keep, boxed,
+    listed}}}: who does
+    each field move the route uses before it hands the section's carrier over (`listed`), or
+    that the section names no carrier for.
+
+      at      [step, first, last corner of its path] of each use; maps: where they are
+      how     "known" (a member this section's moves give it to), "holds" (a member that
+              carried it before and loses it here), "kept" (the last to carry it, from
+              outside the party) or "caught" (a wild catch the run has never fielded)
+      caught  the section it was caught in, for that last one, else None
+      take    the town whose PC a helper comes out of, None if it is already in the party
+      back    [step, town] of the first PC after the last use, None if the section has none
+      keep    the next section wants the helper along, so it isn't put back at all
+      boxed   the member a full party sent to the PC meanwhile, to take out then, or None
 
     First choice is a member that knows the move; then whoever last carried it, who keeps
     it a little longer; then the commonest wild catch so far that can learn it."""
     got = standin.handed_over(route, avail, names)
     run = {int(s): sec for s, sec in result.items() if sec}
+    pcs = _pcs(route, pc_on_walk)
     def held(sp, at): return got.get(C.line_root(sp), (-1, 0)) < at
     out, shown = {}, {}             # shown: line root -> how the run last fielded it
     for st in route["stages"]:
@@ -73,37 +95,66 @@ def plan(result, route, avail, names):
         if not sec: continue
         steps = collections.defaultdict(list)
         for i, step in enumerate(st["steps"]):
-            for mv, corners in used(step).items(): steps[mv].append([i, *corners])
-        for h in sec.get("hms", []):
-            at = [u for u in steps.get(h["move"], []) if h.get("species") and not held(h["species"], (stage, u[0]))]
-            if not at: continue
+            for mv, uses in used(step).items(): steps[mv].append((i, uses))
+        own = {h["move"]: h.get("species") for h in sec.get("hms", [])}
+        for mv, uses in steps.items():
+            at = [(i, us) for i, us in uses if not (own.get(mv) and held(own[mv], (stage, i)))]
+            if not at or (mv in own and not own[mv]): continue
             first = (stage, at[0][0])
-            def knows(m): return any(x["name"] == E.MOVES[h["move"]]["name"] for x in m["moves"])
-            seated = {C.line_root(m["species"]) for m in sec["team"] if held(m["species"], first)}
+            def knows(m): return any(x["name"] == _spell(mv) for x in m["moves"])
+            team = {C.line_root(m["species"]): m for m in sec["team"]}
+            seated = {r for r, m in team.items() if held(m["species"], first)}
             able = [m for m in [*sec["team"], *reversed(shown.values())]
                     if knows(m) and held(m["species"], first)
                     and len(seated | {C.line_root(m["species"])}) <= PARTY_SIZE]
             if able:
                 # a member is called what this section calls it
                 root = C.line_root(able[0]["species"])
-                who = next((m for m in sec["team"] if C.line_root(m["species"]) == root), able[0])
-                rec = {"by": who["name"], "species": who["species"], "caught": None}
+                who = team.get(root, able[0])
+                rec = {"by": who["name"], "species": who["species"], "caught": None,
+                       "how": "kept" if root not in team else "known" if knows(who) else "holds"}
             else:
                 wild = [(-share, s2["stage"], i, n) for s2 in route["stages"] for i, step in enumerate(s2["steps"])
                         if step["kind"] == "catch" and (s2["stage"], i) < first
                         for n, share in standin.species_of(step)
-                        if share and HM.can_learn(names[n], h["move"])]
+                        if share and HM.can_learn(names[n], mv)]
                 if not wild or len(seated) >= PARTY_SIZE: continue
                 _, caught, _, n = min(wild)
-                rec = {"by": n, "species": names[n], "caught": caught}
-            out.setdefault(stage, {})[h["move"]] = {**rec, "at": at}
+                rec = {"by": n, "species": names[n], "caught": caught, "how": "caught"}
+            out.setdefault(stage, {})[mv] = {
+                **rec, "at": [[i, us[0][0], us[-1][0]] for i, us in at], "take": None, "back": None, "keep": False, "boxed": None,
+                "maps": list(dict.fromkeys(m for _, us in at for _, m in us)), "listed": mv in own}
         for m in sec["team"]:
             shown.pop(C.line_root(m["species"]), None)      # the latest goes last
             shown[C.line_root(m["species"])] = m
+    def along(stage):
+        """Line roots in the player's party as the section starts, helpers included."""
+        return {C.line_root(m["species"]) for m in (run.get(stage) or {"team": []})["team"]
+                if held(m["species"], (stage, 0))} | {C.line_root(x["species"]) for x in out.get(stage, {}).values()}
+    order = sorted(run)
+    for k, stage in enumerate(order):
+        for x in out.get(stage, {}).values():
+            if x["how"] in ("known", "holds"): continue
+            root = C.line_root(x["species"])
+            (i, corner, _), (j, _, last) = x["at"][0], x["at"][-1]
+            if not k or root not in along(order[k - 1]) | {C.line_root(m["species"]) for m in run[order[k - 1]]["team"]}:
+                x["take"] = next((p[3] for p in reversed(pcs) if p[:3] <= (stage, i, corner)), None)
+            x["keep"] = k + 1 < len(order) and root in along(order[k + 1])
+            if not x["keep"]:
+                x["back"] = next(([p[1], p[3]] for p in pcs if p[0] == stage and p[1:3] > (j, last)), None)
+            if x["back"]:
+                # a catch or gift with six along goes to the PC (GiveMonToPlayer, src/pokemon.c)
+                here = sorted((got.get(C.line_root(m["species"]), (-1, 0)), m["name"]) for m in run[stage]["team"]
+                              if held(m["species"], (stage, x["back"][0])))
+                if len(here) == PARTY_SIZE and here[-1][0][0] == stage: x["boxed"] = here[-1][1]
     return out
 
 
-def note(result, route, avail, names):
-    """Write each section's plan onto it, as `earlyMoves`."""
-    for stage, moves in plan(result, route, avail, names).items():
-        result[stage]["earlyMoves"] = moves
+def note(result, route, avail, names, pc_on_walk):
+    """Write each section's plan onto it: `earlyMoves` until a carrier it names joins, and
+    `walkMoves` for the moves it names nobody for."""
+    for stage, moves in plan(result, route, avail, names, pc_on_walk).items():
+        for key, listed in (("earlyMoves", True), ("walkMoves", False)):
+            part = {mv: {k: v for k, v in x.items() if k != "listed"}
+                    for mv, x in moves.items() if x["listed"] == listed}
+            if part: result[stage][key] = part

@@ -5,6 +5,7 @@ keys become positional arrays, and shared strings become indices into pools.
 """
 import base64, functools, json, os, re, sys
 import aides, engine, progression, capture, stones
+import hms as HM
 from economy import COIN_MAP, ENDGAME_ONLY, suggestible
 import script_json
 progression.use_evo_timing()     # the evolution-timing plan sections.py solved under
@@ -540,11 +541,29 @@ def main():
                 # maximalist approach only: [who makes the section's first flights, how many],
                 # before the route hands the section's own Fly carrier over
                 rows[str(stage)]["ef"] = [S(sec["earlyFly"]["by"]), sec["earlyFly"]["hops"]]
-            if sec.get("earlyMoves"):
+            helpers = {**(sec.get("earlyMoves") or {}), **(sec.get("walkMoves") or {})}
+            if helpers:
                 # who does a field move until the route hands the section's carrier over
-                # (field_moves.py): [move, who, section it was caught in or 0 if already used]
-                rows[str(stage)]["em"] = [[S(engine.MOVES[mv]["name"]), S(x["by"]), x["caught"] or 0]
-                                          for mv, x in sec["earlyMoves"].items()]
+                # (field_moves.py), or one it has no carrier for: [move, who, section it was
+                # caught in or 0 if already used, 0 a member / 1 only along to do it / 2 a
+                # member whose moves here leave it out, stop of its last use, town whose PC it
+                # comes out of or 0, [stop, town, member to take out or -1] it goes back in or
+                # 0, 1 the next section wants it too]. The last three stay 0 where the
+                # stand-in's own party changes (si) already say so.
+                at = stop_places(rows[str(stage)], int(stage))
+                told = (sec.get("standIn") or {}).get("start") is not None
+                rows[str(stage)]["em"] = [
+                    [S(engine.MOVES[mv]["name"]), S(x["by"]), x["caught"] or 0, {"known": 0, "holds": 2}.get(x["how"], 1),
+                     at[x["at"][-1][0]], 0 if told else x["take"] or 0,
+                     [at[x["back"][0]], x["back"][1], S(x["boxed"])] if x["back"] and not told else 0,
+                     1 if x["keep"] and not told else 0]
+                    for mv, x in helpers.items()]
+                # a move with no carrier gets its own row in the field-move table
+                rows[str(stage)]["hm"] += [
+                    [S(engine.MOVES[mv]["name"]), S(HM.HM_ITEM[HM._hm_of(mv)].replace("ITEM_", "")), S(x["by"]),
+                     S("along" if x["how"] in ("kept", "caught") else "known"), -1, S(HM.HM_BADGE[HM._hm_of(mv)]),
+                     S("on the way through " + ", ".join(dict.fromkeys(map(_BG.pretty_location, x["maps"])))), -1, 0]
+                    for mv, x in (sec.get("walkMoves") or {}).items()]
             fly = sec.get("standIn")
             if fly:
                 # core approach only: who flies while none of the six can (standin.py).

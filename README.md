@@ -153,7 +153,7 @@ amended commit so the page never piles up in history).
 | `sections.py` | two-pass per-section party optimizer + choice evaluation; pass 3 solves the core approach |
 | `core.py` | the core approach: one fixed six chosen backwards from the League, levelled by an XP ledger, specialists only where it can't clear |
 | `standin.py` | who flies in a core run until one of the six can: a caught bird, and whose party slot it takes |
-| `field_moves.py` | who uses a field move until the route hands the section's own carrier over |
+| `field_moves.py` | who uses a field move until the route hands the section's own carrier over, or where the section has none |
 | `aides.py` | how many caught species each of Oak's aides asks for, and how many the route and a run have by his stop |
 | `amulet.py` | who holds the Amulet Coin in each battle after its pickup, when to pass it on, and which battles pay the normal prize |
 | `compact.py` | array-encoded payload, one per version |
