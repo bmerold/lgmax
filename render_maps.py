@@ -20,10 +20,16 @@ Incremental: an existing PNG is only re-rendered with --force.
 import json, os, re, struct, sys, zlib, functools, collections
 import build_graph as G
 import route_order as R
+from decomp_paths import decomp_path, DecompPathError
 
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
 ART = os.path.join(OUT, "mapart")
 REPO = G.REPO
+
+def _decomp(path):
+    """A path the decomp supplied (layout blockdata, INCBIN, tileset dir), held
+    inside the checkout so a tampered one cannot leak outside bytes into a PNG."""
+    return decomp_path(path, REPO)
 
 # FRLG fieldmap constants (include/fieldmap.h)
 NUM_TILES_IN_PRIMARY = 640
@@ -117,7 +123,7 @@ def _dir_of(symbol):
         base = f"{REPO}/data/tilesets/{kind}"
         for name in os.listdir(base):
             if name.replace("_", "").lower() == want:
-                return os.path.join(base, name)
+                return _decomp(os.path.join(base, name))
     raise KeyError(symbol)
 
 def _read_pal(d, p):
@@ -172,7 +178,7 @@ def render_map(mapname):
     layout = _LAYOUTS.get(mj.get("layout", ""))
     if not layout: return None
     w, h = layout["width"], layout["height"]
-    blocks = open(f"{REPO}/{layout['blockdata_filepath']}", "rb").read()
+    blocks = open(_decomp(layout["blockdata_filepath"]), "rb").read()
     ptiles, pmetas, ppals = tileset(layout["primary_tileset"])
     stiles, smetas, spals = tileset(layout["secondary_tileset"])
     pals = ppals[:NUM_PALS_IN_PRIMARY] + spals[NUM_PALS_IN_PRIMARY:NUM_PALS_TOTAL]
@@ -288,7 +294,7 @@ def team_sprites():
     out = {}
     for sp in sorted(species):
         folder = sp.replace("SPECIES_", "").lower()
-        base = f"{REPO}/graphics/pokemon/{folder}"
+        base = _decomp(f"graphics/pokemon/{folder}")
         if not os.path.isdir(base): continue
         name = _E.SPECIES[sp]["name"]
         dest = os.path.join(sdir, f"{sp}.png")
@@ -300,12 +306,14 @@ def team_sprites():
                 subs = sorted(d for d in os.listdir(base)
                               if os.path.exists(os.path.join(base, d, "front.png")))
                 if subs: front = os.path.join(base, subs[0], "front.png")
-            w, h, px = read_indexed_png(front)
+            w, h, px = read_indexed_png(_decomp(front))
             vals = [int(x) for x in
-                    open(os.path.join(base, "normal.pal")).read().split()[3:3 + 48]]
+                    open(_decomp(os.path.join(base, "normal.pal"))).read().split()[3:3 + 48]]
             pal = [tuple(vals[i:i + 3]) for i in range(0, 48, 3)]
             write_indexed_png(dest, w, h, px, pal, transparent0=True)
             out[name] = f"sprites/{sp}.png"
+        except DecompPathError:
+            raise      # a tampered path is an error, not a missing sprite
         except Exception as ex:
             print(f"  sprite skip {sp}: {ex}")
     return out
@@ -334,11 +342,13 @@ def trainer_pics():
             print(f"  tpic skip {pic}"); continue
         dest = os.path.join(tdir, f"{pic}.png")
         try:
-            w, h, px = read_indexed_png(f"{REPO}/{png}.png")
-            vals = [int(x) for x in open(f"{REPO}/{pal}.pal").read().split()[3:3 + 48]]
+            w, h, px = read_indexed_png(_decomp(f"{png}.png"))
+            vals = [int(x) for x in open(_decomp(f"{pal}.pal")).read().split()[3:3 + 48]]
             palette = [tuple(vals[i:i + 3]) for i in range(0, 48, 3)]
             write_indexed_png(dest, w, h, px, palette, transparent0=True)
             out[pic] = f"tpics/{pic}.png"
+        except DecompPathError:
+            raise      # a tampered path is an error, not a missing sprite
         except Exception as ex:
             print(f"  tpic skip {pic}: {ex}")
     return out
@@ -393,7 +403,7 @@ def _ow_resolve():
         pic = tbl2pic.get(img)
         png = pic2png.get(pic) if pic else None
         if png:
-            out[gid] = (f"{REPO}/{png}.png", w // 8, h // 8, inanimate)
+            out[gid] = (_decomp(f"{png}.png"), w // 8, h // 8, inanimate)
     return out
 
 # Which still frame of a people sheet faces which way, and whether it's mirrored.
