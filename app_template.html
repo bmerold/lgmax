@@ -871,7 +871,6 @@ textarea.sync-code{width:100%;height:60px;resize:vertical;font-family:var(--mono
 .money-stats .mstat b{font-family:var(--display);font-size:18px}
 .money-note{font-size:13.5px;color:var(--ink-2);line-height:1.55;padding:14px 0;max-width:72ch}
 .money-note b{color:var(--ink)}
-.money-neg,.money-note b.money-neg{color:var(--bad)}
 .money-sec th,.money-sec td{background:var(--surface-2)}
 .ctab.money-tab .money-sec td{border-top:1px solid var(--line)}
 .ctab .money-sec th{font-size:13px;letter-spacing:0;text-transform:none;color:var(--ink)}
@@ -3359,7 +3358,8 @@ function coinPrize(d, st){
    the party changes, and changes hands otherwise after it */
 function stopLines(d, st, sid){
   const coin = leaves => coinMoves(d, st, leaves).map(m => `<div class="rt-fly">¥ ${coinMoveText(d, m, false)}</div>`).join("");
-  return coin(true) + standInLines(d, st, sid) + coin(false);
+  const buy = trip => { const x = buyText(d, st, sid, trip); return x && `<div class="rt-fly">¥ ${x}</div>`; };
+  return buy(true) + coin(true) + standInLines(d, st, sid) + coin(false) + buy(false);
 }
 
 function rtRow(s, n, st, d, sid){
@@ -3944,9 +3944,13 @@ function playNodes(L, d){
     // a catch or gift to the stop itself (partyAt's `when` says which are behind you)
     const mine = nodes.slice(from), moves = partyMoves(d, st), swap = moves.find(e => !e[1]);
     const walked = mine.filter(n => n.t !== "fly");
+    // shopping belongs where the walk goes through Celadon, an extra trip to the flight it precedes
+    const shop = walked.find(n => n.map === "CeladonCity") || mine[mine.length - 1];
     const there = swap && mine.indexOf(walked.find(n => n.map === swap[2]) || walked[0]);
     mine.forEach((n, j) => {
       n.when = n.t === "stop" ? "done" : swap && j >= there ? "pc" : "before";
+      n.buyTrip = n.t === "fly" && j === 0;
+      n.buyHere = n === shop;
       n.moves = moves.filter(e => e[1] ? n.t === "stop" : j === there);
       // the coin comes off a holder where it goes in the PC, or changes hands at the stop
       n.coin = [true, false].flatMap(leaves => coinMoves(d, st, leaves).filter(m => m[0] >= 0
@@ -4160,8 +4164,11 @@ function renderPlay(){
   const swaps = !!node && node.moves.some(e => !e[1]);
   const coinHtml = swaps ? coinRail(off + plan) : coinRail([off, then].filter(Boolean).join(" ") + plan);
   const coinAfter = swaps ? coinRail(then) : "";
-  railEl.hidden = !(prepHtml || railHtml || flyHtml || coinHtml || coinAfter);
-  railEl.innerHTML = prepHtml + railHtml + coinHtml + flyHtml + coinAfter;
+  const buys = node ? [node.buyTrip && buyText(ctx.d, node.st, PLAY.sec, true),
+                       node.buyHere && buyText(ctx.d, node.st, PLAY.sec, false)].filter(Boolean).join(" ") : "";
+  const buyHtml = buys ? railSection("Shopping", `<div class="po-desc"><div class="po-body">${buys}</div></div>`) : "";
+  railEl.hidden = !(prepHtml || railHtml || buyHtml || flyHtml || coinHtml || coinAfter);
+  railEl.innerHTML = prepHtml + railHtml + buyHtml + coinHtml + flyHtml + coinAfter;
 
   ctx._fightLead = ""; ctx._wildLead = ""; ctx._wildMap = "";
   if (row){
@@ -5501,68 +5508,77 @@ document.getElementById("trainPanel").addEventListener("change", ev => {
 const yen = n => "¥" + (n || 0).toLocaleString();
 const stageName = id => (STAGE_BY_ID[id] || {}).name || ("stage " + id);
 
+/* one of ECON's per-run tables, for the run on screen */
+function runEcon(max, core){
+  const of = ((ECON[coreOn() ? core : max] || {})[tradeKey()] || {})[starter];
+  return coreOn() ? (of || [])[Math.min(coreIdx(), coreList().length - 1)] : of;
+}
+/* This run's stones and TM copies in buying order, split where one row is bought in parts.
+   economy.py places each: `need` the section that uses it, `stage` and `stop` where you buy
+   it (a place in secStops), `trip` 1 on an extra flight to Celadon, `can` whether to
+   buy it, `optional` if no planned trainer battle uses it (never bought), and `left` the money in hand
+   after it. At each stop what you buy comes first, then what you skip. */
+function runPurchases(){
+  return [...(runEcon("stoneBuys", "coreStoneBuys") || []), ...(runEcon("tmBuys", "coreBuys") || [])].flatMap(p => {
+    const unit = p.unitYen ?? p.yen, coins = p.unitCoins ?? p.coins;
+    let from = 0;
+    return (p.at || []).map(([stage, stop, n, trip, left, v]) => ({...p, need: p.stage, stage, stop, trip, left,
+      can: v === 1, optional: v === 2,
+      count: n, yen: unit * n, coins: coins * n, teaches: p.teaches.slice(from, from += n)}));
+  }).sort((a, b) => a.stage - b.stage || a.stop - b.stop || b.can - a.can || a.optional - b.optional || b.left - a.left);
+}
+/* the money you reach one stop's purchases with */
+const cashAt = ps => ps[0].left + (ps[0].can ? ps[0].yen : 0);
+/* what to buy on the way to one stop: in Celadon, or (`trip`) on a flight there first */
+function buyText(d, st, sid, trip){
+  const at = secStops(d).indexOf(st);
+  const all = runPurchases();
+  const here = all.filter(p => p.stage === sid && p.stop === at && !!p.trip === trip && !p.optional);
+  if (!here.length) return "";
+  const thing = p => `<b>${p.count > 1 ? p.count + " " : ""}${esc(p.what)}${p.kind.endsWith("TM") ? ` TM${p.count > 1 ? "s" : ""}` : ""}</b> for ${
+    listOf(p.teaches.map(esc))}${p.need !== sid ? ` (section ${p.need})` : ""}`;
+  const later = all.some(p => p.can && (p.stage > sid || p.stage === sid && p.stop > at));
+  const paid = here.filter(p => p.can), n = here.reduce((a, p) => a + (p.can ? 0 : p.count), 0);
+  return [`${trip ? `Before you fly to <b>${esc(prettyMap(st[6]))}</b>, fly to <b>Celadon City</b>, where` : "In <b>Celadon City</b>"} you have ${yen(cashAt(here))}.`,
+    paid.length ? `Buy ${paid.map(thing).join("; ")}.` : "",
+    paid.length ? `That leaves ${yen(paid[paid.length - 1].left)}.` : "",
+    n ? `${later ? `Save ${paid.length ? "the rest" : "it"} for later and skip` : "Skip"} ${n}${
+      paid.length ? " more" : ""} planned purchase${n > 1 ? "s" : ""} (see the Money tab).` : ""].filter(Boolean).join(" ");
+}
 function renderMoney(){
   const el = document.getElementById("moneyPanel");
   // this run's: each starter meets its own rival, and each plan its own coin holders
-  const runOf = k => ((ECON[k] || {})[tradeKey()] || {})[starter];
-  const inc = coreOn() ? (runOf("coreIncome") || [])[Math.min(coreIdx(), coreList().length - 1)] : runOf("income");
+  const inc = runEcon("income", "coreIncome");
   if (!inc){ el.innerHTML = `<p class="foot">No economy data.</p>`; return; }
   const cum = inc.byStage, routed = Object.keys(cum).map(Number).sort((a, b) => a - b);
-  // A section's buys are for its own fights, so only money earned before it counts:
-  // the League's prizes can't pay for the TMs you beat it with.
   const earnedBefore = st => cum[routed.filter(x => x < st).pop()] ?? inc.start;
-  // the stones and TM copies this starter/trade/approach combination buys, each in the
-  // section that needs it
-  const buysOf = (max, core) => (coreOn() ? (runOf(core) || [])[Math.min(coreIdx(), coreList().length - 1)]
-                                          : runOf(max)) || [];
-  // in section order, cheapest copy first inside one, so the money goes as far as it can.
-  // A row the money covers only in part is split, so the copies it does reach show as paid.
-  let spent = 0;
-  const purchases = [];
-  const buy = (p, n, from) => {
-    const unit = p.unitYen ?? p.yen, coins = p.unitCoins ?? p.coins;
-    spent += unit * n;
-    purchases.push({...p, count: n, yen: unit * n, coins: coins * n, left: earnedBefore(p.stage) - spent,
-                    teaches: p.teaches && p.teaches.slice(from, from + n)});
-  };
-  for (const p of [...buysOf("stoneBuys", "coreStoneBuys"), ...buysOf("tmBuys", "coreBuys")]
-      .sort((a, b) => a.stage - b.stage || (a.unitYen ?? a.yen) - (b.unitYen ?? b.yen))){
-    const n = p.count || 1, paid = Math.floor((earnedBefore(p.stage) - spent) / (p.unitYen ?? p.yen));
-    if (paid > 0 && paid < n){ buy(p, paid, 0); buy(p, n - paid, paid); }
-    else buy(p, n, 0);
-  }
+  const purchases = runPurchases(), wanted = purchases.filter(p => !p.optional);
+  const planned = wanted.reduce((a, p) => a + p.yen, 0);
   const gcOpen = earnedBefore(ECON.gcStage), lastStage = routed[routed.length - 1];
-  const gcCoins = purchases.reduce((a, p) => a + (p.coins || 0), 0);
-  const broke = purchases.find(p => p.left < 0);
-  const low = purchases.reduce((a, p) => !a || p.left < a.left ? p : a, null);
-  // the first section reached after the last shortfall with money in hand again, if any
-  const lastShort = purchases.filter(p => p.left < 0).pop();
-  const back = lastShort && routed.find(st => st > lastShort.stage
-    && earnedBefore(st) >= purchases.reduce((a, p) => a + (p.stage < st ? p.yen : 0), 0));
-  const cost = `It costs ${yen(spent)}.`;
-  const advice = `Skip what you can't pay for, and buy again as more money comes in. Go by the money you really
-        have: the balances below count every purchase, even the ones you skip.`;
-  const verdict = !low ? "This plan buys nothing."
-    : back != null ? `<b>You can't afford all of this plan on time.</b> ${cost} The balance drops below zero in
-        <b>${esc(stageName(broke.stage))}</b>, at ${esc(broke.what)}. At its lowest, in ${esc(stageName(low.stage))}, you would be
-        <b class="money-neg">${yen(-low.left)} short</b>. It is back above zero by ${esc(stageName(back))}. ${advice}`
-    : broke ? `<b>You can't afford all of this plan.</b> ${cost} The money runs out in
-        <b>${esc(stageName(broke.stage))}</b>, at ${esc(broke.what)}, and by ${esc(stageName(low.stage))} you would be
-        <b class="money-neg">${yen(-low.left)} short</b>. ${advice}`
-    : `<b>You can afford this plan.</b> ${cost} Every purchase is covered before the section that needs it.
-        The tightest point is ${esc(stageName(low.stage))}, with ${yen(low.left)} left.`;
-  const balance = n => n < 0 ? `<b class="money-neg">−${yen(-n)}</b><span class="coins">short</span>` : yen(n);
+  const bought = purchases.filter(p => p.can), copies = ps => ps.reduce((a, p) => a + p.count, 0);
+  const spent = bought.reduce((a, p) => a + p.yen, 0), skips = copies(wanted) - copies(bought);
+  const extra = copies(purchases) - copies(wanted);
+  const gcCoins = bought.reduce((a, p) => a + (p.coins || 0), 0);
+  const verdict = (!wanted.length ? "This plan needs to buy nothing."
+    : skips ? `<b>You can't afford all of this plan.</b> It costs ${yen(planned)} and you can pay for ${yen(spent)} of it, so
+        <b>${skips} of ${copies(wanted)} copies</b> are marked skip. The fights still count on those moves, so
+        they will be harder without them. The money goes to the moves used most${
+        coreOn() ? ", your six first" : ""}, and some is saved for later visits.`
+    : `<b>You can afford this plan.</b> It costs ${yen(planned)}.`)
+    + (extra ? ` ${extra} more ${extra > 1 ? "are" : "is"} optional: no planned trainer battle uses ${extra > 1 ? "them" : "it"}.` : "");
   const buyRow = (p, left) => `<tr>
     <td><b>${esc(p.what)}</b>${p.count > 1 ? ` <span class="num">×${p.count}</span>` : ""}
-      <span class="coins">${esc(p.kind)} · ${esc(p.teaches ? p.teaches.join(", ") : p.where || "")}</span></td>
+      <span class="coins">${esc(p.kind)} · ${esc(p.teaches ? p.teaches.join(", ") : p.where || "")}${
+        p.need && p.need !== p.stage ? ` · for section ${p.need}` : ""}</span></td>
     <td class="r">${yen(p.yen)}${p.coins ? `<span class="coins">${p.coins.toLocaleString()} coins</span>` : ""}</td>
     <td class="r">${left}</td></tr>`;
-  // each section opens with the balance you reach it with, so the rows add up by eye
+  // each section opens with the money you reach it with, so the rows add up by eye
   const body = (head, items) => `<tbody><tr class="money-sec">${head}</tr>${items}</tbody>`;
-  const rows = [...new Set(purchases.map(p => p.stage))].map(st => {
-    const ps = purchases.filter(p => p.stage === st);
-    return body(`<th scope="rowgroup" colspan="2">${esc(stageName(st))}<span class="coins">you arrive with</span></th>
-      <td class="r">${balance(ps[0].left + ps[0].yen)}</td>`, ps.map(p => buyRow(p, balance(p.left))).join(""));
+  const rows = [...new Set(purchases.map(p => p.stage + "|" + p.stop))].map(at => {
+    const ps = purchases.filter(p => p.stage + "|" + p.stop === at);
+    return body(`<th scope="rowgroup" colspan="2">${esc(`${ps[0].stage}. ${stageName(ps[0].stage)}`)}<span class="coins">${
+        ps[0].trip ? "extra trip to Celadon; you arrive with" : "you arrive with"}</span></th>
+      <td class="r">${yen(cashAt(ps))}</td>`, ps.map(p => buyRow(p, p.can ? yen(p.left) : p.optional ? "optional" : "skip")).join(""));
   }).join("")
     // bought after the League, so in no total
     + ((ECON.endgame || []).length ? body(`<th scope="rowgroup" colspan="3">After the League
@@ -5574,12 +5590,14 @@ function renderMoney(){
       <div class="money-stats">
         <div class="mstat"><b>${yen(inc.coin)}</b><span>from the Amulet Coin</span></div>
         ${lastStage >= ECON.gcStage ? `<div class="mstat"><b>${yen(gcOpen)}</b><span>in hand when you reach Celadon</span></div>` : ""}
-        <div class="mstat"><b>${yen(spent)}</b><span>this run buys${gcCoins ? ` · ${gcCoins.toLocaleString()} coins` : ""}</span></div>
+        <div class="mstat"><b>${yen(spent)}</b><span>you can spend there${gcCoins ? ` · ${gcCoins.toLocaleString()} coins` : ""}</span></div>
       </div>
     </div>
     <div class="money-note">${verdict}</div>
-    <div class="money-note"><b>Both shops are in Celadon</b>: the Game Corner and the Dept. Store. Buy what a section lists
-      before its fights.</div>
+    <div class="money-note"><b>Both shops are in Celadon</b>: the Game Corner and the Dept. Store. The route is there in
+      sections ${listOf(ECON.visits)}, so each purchase is listed at the last of those before you need it, and the
+      guide says at which stop. If the money comes in later, it is under an extra trip: on a flight you make anyway,
+      go to Celadon first.</div>
     <div class="money-note"><b>The Amulet Coin only works if its holder fights.</b> Prizes double once you have it
       from Oak's aide on Route 16. The total follows the guide: each section says who holds it and when to
       move it. The ${inc.plain} fights its holder sits out pay the normal prize, ${yen(inc.missed)} less in all.</div>
@@ -5587,9 +5605,9 @@ function renderMoney(){
       price, ${yen(ECON.coinYen)} a coin. Coins you win on the slots bring that down. Leave Porygon until
       after the League: it isn't in this bill. ${VER === "fr" ? "Scyther" : "Pinsir"} and Dratini you catch free in the Safari Zone.</div>
     <div class="ctab-wrap"><table class="ctab money-tab">
-      <thead><tr><th>Buy</th><th class="r">Cost</th><th class="r">Balance after</th></tr></thead>
+      <thead><tr><th>Buy</th><th class="r">Cost</th><th class="r">Money left</th></tr></thead>
       ${rows}</table></div>
-    <p class="foot">The balance is what you have earned before a section, less every purchase listed so far.
+    <p class="foot">The money left is what you have earned by the time you are in Celadon, less what you bought.
       Poké Balls, medicine and small fees aren't counted. A stone is billed only if a party needs it before
       the route finds one. Evolutions only for the Pokédex use the stones you find, unless the guide
       says to buy one.</p>

@@ -81,7 +81,7 @@ anonymous key, a conflict-resolving merge, no account and no tracking.
 | **The route** | one continuous ~33,000-step walk through the whole game — every item ball, hidden item, trainer, one-off and first-catch, ordered by a travelling-salesman pass over the real tile graph and drawn onto the maps |
 | **Catching & Dex** | the GBA's own capture math per target (catch rate, ball, HP, status) and legendary playbooks, plus a National Dex that registers each species only when you check its own obtain step — catch, evolve or gift — so completion reflects what you've actually done, not an auto-chain |
 | **Cross-device sync** | check-off progress and play position follow you between devices via an anonymous **sync key** — no account, no personal data. Backed by a free Cloudflare Worker (see [`sync/`](sync/README.md)); an offline copy-paste **sync code** works with no backend at all |
-| **Money** | income over the whole run (prize money at Gen 3's `4 × last-mon level × class value`, the Amulet Coin, sold finds) vs what the chosen approach buys — Celadon stones and every TM copy — in section order, with the balance after each purchase and any shortfall stated |
+| **Money** | income over the whole run (prize money at Gen 3's `4 × last-mon level × class value`, the Amulet Coin, sold finds) vs what the chosen approach buys — Celadon stones and every TM copy — in section order, with the money left after each purchase, what to skip when it runs out, and the shortfall |
 
 Toggles for **starter** and **trading on/off** re-solve the recommendations rather than
 filtering them.
@@ -142,7 +142,8 @@ amended commit so the page never piles up in history).
 | `constraints.py` | evolution lines, one-of groups, run-wide commitments, outgrown forms |
 | `optimize.py` | per-encounter optimizer (scalar screen → exact turn DP), double-battle model |
 | `stones.py` | which evolution stones a run must buy, and which found ones its other evolutions wait for |
-| `economy.py` | income by stage, per run, vs the run's purchases |
+| `celadon.py` | when the route is in Celadon before a section needs something, and the money in hand there |
+| `economy.py` | income by stage, per run, vs the run's purchases, each at the Celadon visit that makes it |
 | `world.py` | the game as one walkable graph: every tile, ledge, spin floor, warp, ferry and elevator, stage-gated |
 | `tour.py` | the completionist route: a gated travelling-salesman pass that collects every item, fights every trainer, catches every new species |
 | `wild_matchups.py` | every fight against a wild Pokémon, version-free (with and without badge boosts) |
