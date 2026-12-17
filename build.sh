@@ -129,8 +129,4 @@ unset LGMAX_VERSION
 
 python3 merge_versions.py  # data/payload_*.json -> one data/payload.json
 
-python3 - <<'PY'
-tpl = open("app_template.html").read()
-open("app.html", "w").write(tpl.replace("__PAYLOAD__", open("data/payload.json").read()))
-print("app.html written")
-PY
+python3 inject.py  # template + payload -> app.html, with the CSP's script hashes
