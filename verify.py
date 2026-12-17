@@ -2356,6 +2356,9 @@ _bad_trades = [s.get("what") for s in _rt_trades
                or _trade_give(s) not in _give_want]
 check("every in-game trade names the ROM's give-away species to catch",
       bool(_rt_trades) and not _bad_trades, str(_bad_trades[:4]))
+# A traded Pokemon is gone, held item included, so each step has to ask for a spare.
+_no_spare = [s["what"] for s in _rt_trades if "spare" not in (s.get("note") or "")]
+check("every in-game trade asks for a spare, not the team's own", not _no_spare, str(_no_spare[:4]))
 
 # ------------------------------------------------------------------ catch odds
 # Catch odds are the ROM's capture math (capture.py). The shipped table must be
