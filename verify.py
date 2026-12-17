@@ -2515,6 +2515,56 @@ def _all_legs(pl):
 # step_row indices (compact.py): hpLeft=8, worstTaken=14, ohkoRisk=15, faint=16.
 _steps = [(s[14], s[15], s[16]) for leg in _all_legs(_pl)
           for lg in leg.get("log", []) for s in lg[4]]
+# "Worst hit taken" is the foe's top roll against the member as fielded (sections.threat).
+# Its cache once left the foe's stats out of the key, so a Koffing 26 took whichever
+# trainer's Koffing was worked out first in that worker. Outside the League nothing is
+# boosted, so each logged value must match a fresh calculation against that trainer's
+# own Pokemon (one of them, where a party repeats a name and level).
+_wt_memo, _wt_bad, _wt_n = {}, [], 0
+for _wt_run, _wt_per in secs.items():
+    for _wt_st, _wt_sec in _wt_per.items():
+        if not _wt_sec or int(_wt_st) >= _SEC.TAC.LEAGUE_STAGE: continue
+        _wt_lvs = {t["species"]: t["level"] for t in _wt_sec["team"]}
+        for _wt_f in _wt_sec.get("log", []):
+            if not _wt_f["id"].startswith("trainer:"): continue
+            _wt_tc = _wt_f["id"][len("trainer:"):]
+            for _wt_x in _wt_f["steps"]:
+                _wt_sp, _wt_pl = _wt_x.get("bySpecies"), _wt_lvs.get(_wt_x.get("bySpecies"))
+                if _wt_pl is None or "worstTaken" not in _wt_x: continue
+                _wt_k = (_wt_tc, _wt_x["opp"], _wt_x["lvl"], _wt_sp, _wt_pl, int(_wt_st))
+                if _wt_k not in _wt_memo:
+                    _wt_pm, _wt_b, _wt_got = E.make_mon(_wt_sp, _wt_pl), _O.badges_for(int(_wt_st)), set()
+                    for _wt_i in range(len(E.TRAINERS[_wt_tc]["party"])):
+                        _wt_o = E.realize_trainer_mon(_wt_tc, _wt_i)
+                        if (_wt_o["name"], _wt_o["level"]) != (_wt_x["opp"], _wt_x["lvl"]): continue
+                        _wt_o2, _wt_p2 = E.with_entry_boosts(_wt_o, _wt_pm)
+                        _wt_t = E.best_move(_wt_o2, _wt_p2, badges={"def": _wt_b["def"], "spdef": _wt_b["spdef"]},
+                                         moves=_wt_o["moves"])
+                        _wt_got.add(round(_wt_t["max"] / _wt_pm["stats"]["hp"] * 100) if _wt_t else 0)
+                    _wt_memo[_wt_k] = _wt_got
+                _wt_n += 1
+                if _wt_x["worstTaken"] not in _wt_memo[_wt_k]:
+                    _wt_bad.append((_wt_run, _wt_st, _wt_f["enc"], _wt_x["opp"], _wt_x["by"], _wt_x["worstTaken"], sorted(_wt_memo[_wt_k])))
+check("every logged worst hit is the foe's own, as a fresh calculation gives it",
+      _wt_n > 0 and not _wt_bad, f"{len(_wt_bad)} of {_wt_n}: {_wt_bad[:3]}")
+# ... and the cache itself can't mix them up, in whichever order they come
+_wt_twins = {}
+for _wt_tc in E.TRAINERS:
+    for _wt_i in range(len(E.TRAINERS[_wt_tc]["party"])):
+        _wt_o = E.realize_trainer_mon(_wt_tc, _wt_i)
+        _wt_twins.setdefault((_wt_o["species"], _wt_o["level"], tuple(_wt_o["moves"])), []).append(_wt_o)
+_wt_twins = [g for g in _wt_twins.values() if len({tuple(sorted(o["stats"].items())) for o in g}) > 1]
+_wt_pm, _wt_b, _wt_mixed = E.make_mon("SPECIES_SQUIRTLE", 30), _O.badges_for(15), 0
+for _wt_g in _wt_twins:
+    for _wt_order in (_wt_g, _wt_g[::-1]):
+        _SEC._threat_cache.clear()
+        for _wt_o in _wt_order:
+            _wt_o2, _wt_p2 = E.with_entry_boosts(_wt_o, _wt_pm)
+            _wt_t = E.best_move(_wt_o2, _wt_p2, badges={"def": _wt_b["def"], "spdef": _wt_b["spdef"]}, moves=_wt_o["moves"])
+            _wt_mixed += (_wt_t["max"] if _wt_t else 0) != _SEC.threat(_wt_o, _wt_pm, _wt_b)["max"]
+_SEC._threat_cache.clear()
+check("the threat cache keeps trainer Pokemon with different stats apart",
+      bool(_wt_twins) and not _wt_mixed, f"{_wt_mixed} wrong over {len(_wt_twins)} groups")
 check("every fight step carries a consistent danger reading",
       all(o in (0, 1) and f in (0, 1) and w >= 0 and (o == 0 or w >= 100)
           for w, o, f in _steps),

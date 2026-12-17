@@ -660,11 +660,16 @@ def duel_cost(pm, opp, moves, badges):
     first = 1.0 if pm["stats"]["speed"] > opp["stats"]["speed"] else 0.0
     return max(0.0, t - first) * thr / pm["stats"]["hp"], best
 
+def _mon_key(m):
+    """Everything about one side the damage calculation reads. Trainer Pokemon of the
+    same species, level and moves still differ in IVs and nature (Koffing 26 for
+    Bikers Lukas and Ernest), so the stats are part of it."""
+    return (m["species"], m["level"], tuple(sorted(m["stats"].items())), m.get("ability"),
+            m.get("item"), tuple(sorted((m.get("boosts") or {}).items())))
+
 def threat(opp, pm, badges):
     """Damage the opponent deals to this player Pokemon per turn."""
-    key = (opp["species"], opp["level"], tuple(opp["moves"]), pm["species"],
-           pm["level"], badges["def"], badges["spdef"],
-           tuple(sorted((pm.get("boosts") or {}).items())))
+    key = (_mon_key(opp), tuple(opp["moves"]), _mon_key(pm), badges["def"], badges["spdef"])
     hit = _threat_cache.get(key)
     if hit is None:
         MEAS.note("threat", key)
