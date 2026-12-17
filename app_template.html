@@ -5497,10 +5497,10 @@ function renderMoney(){
   // A section's buys are for its own fights, so only money earned before it counts:
   // the League's prizes can't pay for the TMs you beat it with.
   const earnedBefore = st => cum[routed.filter(x => x < st).pop()] ?? inc.start;
-  // this run's purchases: the fixed ones (stones) plus the TM copies this
-  // starter/trade/approach combination buys, each in the section that needs it
-  const tmBuys = (coreOn() ? (runOf("coreBuys") || [])[Math.min(coreIdx(), coreList().length - 1)]
-                           : runOf("tmBuys")) || [];
+  // the stones and TM copies this starter/trade/approach combination buys, each in the
+  // section that needs it
+  const buysOf = (max, core) => (coreOn() ? (runOf(core) || [])[Math.min(coreIdx(), coreList().length - 1)]
+                                          : runOf(max)) || [];
   // in section order, cheapest copy first inside one, so the money goes as far as it can.
   // A row the money covers only in part is split, so the copies it does reach show as paid.
   let spent = 0;
@@ -5511,7 +5511,7 @@ function renderMoney(){
     purchases.push({...p, count: n, yen: unit * n, coins: coins * n, left: earnedBefore(p.stage) - spent,
                     teaches: p.teaches && p.teaches.slice(from, from + n)});
   };
-  for (const p of [...(ECON.fixed || []), ...tmBuys]
+  for (const p of [...buysOf("stoneBuys", "coreStoneBuys"), ...buysOf("tmBuys", "coreBuys")]
       .sort((a, b) => a.stage - b.stage || (a.unitYen ?? a.yen) - (b.unitYen ?? b.yen))){
     const n = p.count || 1, paid = Math.floor((earnedBefore(p.stage) - spent) / (p.unitYen ?? p.yen));
     if (paid > 0 && paid < n){ buy(p, paid, 0); buy(p, n - paid, paid); }
@@ -5576,7 +5576,9 @@ function renderMoney(){
       <thead><tr><th>Buy</th><th class="r">Cost</th><th class="r">Balance after</th></tr></thead>
       ${rows}</table></div>
     <p class="foot">The balance is what you have earned before a section, less every purchase listed so far.
-      Poké Balls, medicine and small fees aren't counted. Stones are listed in Celadon, where they go on sale.</p>
+      Poké Balls, medicine and small fees aren't counted. A stone is billed only if a party needs it before
+      the route finds one. Evolutions only for the Pokédex use the stones you find, unless the guide
+      says to buy one.</p>
     <p class="foot">Income is the ${yen(inc.start)} you start with, ${yen(inc.prize)} in normal prizes,
       ${yen(inc.coin)} more from the Amulet Coin, and ${yen(inc.sale)} from selling Nuggets, pearls and
       other finds with no other use. A prize is 4 × the trainer's last Pokémon's level × its class

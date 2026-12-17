@@ -141,7 +141,8 @@ amended commit so the page never piles up in history).
 | `hms.py` | field obstacles per map → which HMs each section demands |
 | `constraints.py` | evolution lines, one-of groups, run-wide commitments, outgrown forms |
 | `optimize.py` | per-encounter optimizer (scalar screen → exact turn DP), double-battle model |
-| `economy.py` | income by stage, per starter, vs the run's purchases and their affordability |
+| `stones.py` | which evolution stones a run must buy, and which found ones its other evolutions wait for |
+| `economy.py` | income by stage, per run, vs the run's purchases |
 | `world.py` | the game as one walkable graph: every tile, ledge, spin floor, warp, ferry and elevator, stage-gated |
 | `tour.py` | the completionist route: a gated travelling-salesman pass that collects every item, fights every trainer, catches every new species |
 | `wild_matchups.py` | every fight against a wild Pokémon, version-free (with and without badge boosts) |

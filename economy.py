@@ -12,7 +12,8 @@ Income is what the route brings in, per run, up to the last routed section:
   - Finds whose only use is being sold (Nuggets, pearls), at half price.
 
 Spend is the run's real purchases:
-  - Celadon Dept. Store evolution stones, ¥2100 each (ITEM price in items.json;
+  - Celadon Dept. Store evolution stones, ¥2100 each (ITEM price in items.json), only
+    for the stone evolutions a run fields before the route finds that stone (stones.py;
     Moon Stones are field items, not sold).
   - The Celadon Game Corner's Pokémon prizes and TMs, whose costs are in COINS
     (prize-room script, the built version's values) and convert to money at the counter's
@@ -29,6 +30,7 @@ import glob, json, os, re
 import constraints as C
 import engine as E
 import progression as P
+import stones as ST
 import tms as TM
 P.use_evo_timing()     # the evolution-timing plan sections.py solved under
 
@@ -48,7 +50,6 @@ GC_MON_COINS = {"SPECIES_PORYGON": 9999 if E.VERSION == "fr" else 6500}
 # it in}. It is still obtainable from Celadon, so progression.py's table keeps that;
 # compact.py drops it from the suggestions instead.
 ENDGAME_ONLY = {"SPECIES_PORYGON": 33}
-STORE_STONES = {"ITEM_FIRE_STONE", "ITEM_WATER_STONE", "ITEM_THUNDER_STONE", "ITEM_LEAF_STONE"}
 
 
 def suggestible(species, stage):
@@ -245,27 +246,30 @@ def tm_ledger(run, supply, core=()):
     return sorted(rows, key=lambda b: (b["stage"], -b["yen"], b["what"])), short
 
 
+def stone_ledger(run, route):
+    """One purchase per stone this run has to pay for (stones.plan)."""
+    rows = []
+    for stage, sp in ST.plan(run, route)[0]:
+        item = ST.STONE_EVOS[sp][1]
+        rows.append({"what": E.ITEMS[item]["name"], "kind": "Evolution stone",
+                     "where": "Celadon Dept. Store", "stage": stage, "item": item,
+                     "coins": 0, "yen": E.ITEMS[item]["price"],
+                     "teaches": [E.SPECIES[sp]["name"]]})
+    return rows
+
+
 def build(graph, route, avail, sections, core, tm_supply):
-    """Income and shopping list per run. Run-agnostic purchases (the
-    Celadon stones, Game-Corner-exclusive Pokémon) are `fixed`, and the ones left
-    until after the League are `endgame`, outside every bill. The TM copies a run
+    """Income and shopping list per run. The Game-Corner-exclusive Pokémon are left
+    until after the League: `endgame`, outside every bill. The TM copies a run
     buys are per (mode, starter) in `tmBuys`, and per core option (same order as
-    `core`) in `coreBuys`; `income` and `coreIncome` have the same two shapes.
+    `core`) in `coreBuys`; `stoneBuys` and `coreStoneBuys`, and `income` and
+    `coreIncome`, have the same two shapes.
     Affordability and per-run totals are computed in the app off each run's `byStage`."""
     supply = _tm_supply(tm_supply)
-    fixed, endgame = [], []
-    for sp, coins in GC_MON_COINS.items():
-        if sp in avail:
-            late = ENDGAME_ONLY.get(sp)
-            (endgame if late else fixed).append(
-                {"what": E.SPECIES[sp]["name"], "kind": "Game Corner Pokémon",
-                 "where": "Celadon Game Corner", "stage": late or GC_STAGE,
-                 "coins": coins, "yen": coins * COIN_YEN})
-    stone_price = E.ITEMS.get("ITEM_FIRE_STONE", {}).get("price", 2100)
-    for item in sorted(STORE_STONES):             # buy one per stone evolution you do
-        fixed.append({"what": E.ITEMS.get(item, {}).get("name", item), "kind": "Evolution stone",
-                      "where": "Celadon Dept. Store", "stage": GC_STAGE,
-                      "coins": 0, "yen": stone_price})
+    endgame = [{"what": E.SPECIES[sp]["name"], "kind": "Game Corner Pokémon",
+                "where": "Celadon Game Corner", "stage": ENDGAME_ONLY[sp],
+                "coins": coins, "yen": coins * COIN_YEN}
+               for sp, coins in GC_MON_COINS.items() if sp in avail]
 
     return {
         "coinYen": COIN_YEN,
@@ -274,7 +278,10 @@ def build(graph, route, avail, sections, core, tm_supply):
         "coreIncome": {m: {s: [income(graph, route, s, o["result"]) for o in opts]
                            for s, opts in per.items()} for m, per in core.items()},
         "gcStage": GC_STAGE,
-        "fixed": sorted(fixed, key=lambda p: -p["yen"]),
+        "stoneBuys": {m: {s: stone_ledger(run, route) for s, run in per.items()}
+                      for m, per in sections.items()},
+        "coreStoneBuys": {m: {s: [stone_ledger(o["result"], route) for o in opts]
+                              for s, opts in per.items()} for m, per in core.items()},
         "tmBuys": {m: {s: tm_ledger(run, supply)[0] for s, run in per.items()}
                    for m, per in sections.items()},
         "endgame": endgame,
@@ -300,15 +307,17 @@ if __name__ == "__main__":
               f" (¥{inc['missed']:,} missed) + ¥{inc['sale']:,} sales;"
               f" ¥{inc['byStage'].get(GC_STAGE, 0):,} by Celadon (stage {GC_STAGE})")
     supply = _tm_supply(tm_supply)
-    print(f"stones and prizes: ¥{sum(p['yen'] for p in econ['fixed']):,};"
-          f" after the League: {[(p['what'], p['yen']) for p in econ['endgame']]}")
+    print(f"after the League: {[(p['what'], p['yen']) for p in econ['endgame']]}")
     for m in secs["sections"]:
         for s, run in secs["sections"][m].items():
             opts = core.get(m, {}).get(s, [])
-            for label, r, buys in [("maximalist", run, econ["tmBuys"][m][s])] + [
-                    (f"core {i}", o["result"], econ["coreBuys"][m][s][i])
+            for label, r, buys, stones in [
+                    ("maximalist", run, econ["tmBuys"][m][s], econ["stoneBuys"][m][s])] + [
+                    (f"core {i}", o["result"], econ["coreBuys"][m][s][i], econ["coreStoneBuys"][m][s][i])
                     for i, o in enumerate(opts)]:
                 short = len(tm_ledger(r, supply)[1])
                 print(f"TM bill, {s}, trades={m}, {label}: ¥{sum(b['yen'] for b in buys):,}"
                       f" for {sum(b['count'] for b in buys)} copies"
-                      + (f"; {short} re-teaches of a spent one-copy TM" if short else ""))
+                      + (f"; {short} re-teaches of a spent one-copy TM" if short else "")
+                      + f"; stones ¥{sum(b['yen'] for b in stones):,}"
+                      + f" {[(b['stage'], b['what'], b['teaches'][0]) for b in stones]}")
