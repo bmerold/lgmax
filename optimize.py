@@ -15,6 +15,7 @@ import progression as P
 import build_graph as G
 import constraints as C
 import trainer_items as TI
+import training_cost as TC
 
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
 FINALISTS = 22          # how many candidates get the exact treatment
@@ -140,8 +141,9 @@ def _levelup_pool(species, level, stage):
         cur = frm
     chain.reverse()          # caught base first
     base = chain[0][0]
-    catch_stage = (av.get(base) or {}).get("stage", stage)
-    catch_lvl = P.STAGE_BY_ID.get(catch_stage, {}).get("level", 1)
+    # at its own level, not the section's, and no higher than it is fielded at: a
+    # Voltorb caught at 16 has yet to learn Spark (21)
+    catch_lvl = min(TC.obtained_level(base, av), level)
     # the initial moveset on capture -- the game's last-four-at-catch walk
     out = list(E.default_moveset(base, catch_lvl))
     # then every move learned as it levels from capture to `level`, by the

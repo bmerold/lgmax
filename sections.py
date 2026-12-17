@@ -2586,10 +2586,7 @@ def keep_known(m, stage, opponents, badges):
     already knew, then what it learns itself. These are shown and remembered, not fought
     with: the simulator picks moves greedily, and a weak extra one can cost it the run."""
     own = O.own_moves(m.species, m.level, stage)
-    # own_moves goes by the section's level, so a gift below it (the L25 Lapras) also
-    # lists moves it is too young for: those come from a TM, like any it has to buy
-    mine = [mv for mv in m.pool
-            if mv in own and not specimen_origin(m, mv, stage).startswith("TM")]
+    mine = [mv for mv in m.pool if mv in own]
     for mv in [*O.KNOWN.get(C.line_root(m.species), ()), *choose_moveset(m.mon, mine, opponents, badges), *mine]:
         if len(m.moves) < 4 and mv not in m.moves: m.teach(mv)
 

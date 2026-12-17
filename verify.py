@@ -1706,7 +1706,7 @@ for run, per in secs.items():
 check("no Pokemon loses a move while it has a slot free, by evolving or otherwise",
       not _lost, f"{len(_lost)}: {_lost[:4]}")
 
-# An HM move can't be overwritten (IsHMMove2, src/pokemon_summary_screen.c): until the
+# An HM move can't be overwritten (IsHMMove2, src/pokemon.c): until the
 # Move Deleter in Fuchsia, a line that has been shown with one always has it.
 _unstuck = []
 for run, per in secs.items():
@@ -1718,6 +1718,35 @@ for run, per in secs.items():
             _stuck[root] |= {n for n in now if MOVE_BY_NAME[n] in HM.HM_MOVE.values()}
 check("no HM move leaves a Pokemon before the Move Deleter",
       not _unstuck, f"{len(_unstuck)}: {_unstuck[:4]}")
+
+# Every move shown, from a Pokemon's first fielding on, is one it can have there. A level-up
+# move: among the last four at the level it was obtained (GiveBoxMonInitialMoveset,
+# src/pokemon.c), learnt since by the form shown or an earlier one, or back from the Move
+# Maniac (section 28). A TM or HM move: on one of those forms' lists, its item in hand.
+import training_cost as _TC
+import build_graph as _BG
+_TM_ITEM = {mv: item for item, mv in _BG.TMHM_MOVE.items()}
+def _could_have(sp, level, stage, mv, src):
+    forms = [f for f in C.line_members(C.line_root(sp)) if f == sp or C.evolves_into(f, sp)]
+    if src.startswith(("TM", "HM")):
+        item = _TM_ITEM[mv]
+        when = _BG.ITEM_STAGE.get(item)
+        return when and when[0] <= stage and any(
+            t.startswith(item.replace("ITEM_", "") + "_") for f in forms for t in E.TMHM.get(f, []))
+    if src.split()[0] not in ("start", "Lv"):
+        return stage >= 28 and mv.replace("MOVE_", "") in E.TUTOR.get(sp, [])
+    if stage >= _SEC.RELEARNER_STAGE and mv in E.learnable_by(sp, level): return True
+    caught = sp
+    while (av.get(caught) or {}).get("kind") == "evolution": caught = av[caught]["from"]
+    got = min(_TC.obtained_level(caught, av), level)
+    return (mv in E.default_moveset(caught, got)
+            or any(got < lv <= level and m == mv for f in forms for lv, m in E.LEVELUP.get(f, [])))
+_cant_have = [(run, int(st), t["name"], t["level"], mv["name"], mv["src"])
+              for run, per in secs.items() for st, sec in per.items() if sec
+              for t in sec["team"] for mv in t["moves"]
+              if not _could_have(t["species"], t["level"], int(st), MOVE_BY_NAME[mv["name"]], mv["src"])]
+check("every move shown is one the Pokemon can have at its own level by then",
+      not _cant_have, f"{len(_cant_have)}: {_cant_have[:4]}")
 
 # A forgotten move needs its TM again, and a single-use one is spent: once a section
 # shows a Pokemon without it, no later section may show it back on that line, until a
