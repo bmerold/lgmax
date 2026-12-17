@@ -36,7 +36,10 @@ const MAX_DONE = 20000;           // stop ids; a full run is a few thousand
 const MAX_ID_LEN = 512;           // one stop id; real ones are well under 100 chars
 const MAX_DEX_KEYS = 1000;        // species overrides; the National Dex is 386
 const MAX_DEX_KEY_LEN = 32;       // a species name
-const MAX_CHOICE_LEN = 64;        // starter / approach ("core:<six>") / version
+const MAX_CHOICE_LEN = 64;        // starter / version
+// approach is "core:" plus six full names; six ten-letter names already make 70,
+// so it needs more room than the one-word choices
+const MAX_APPROACH_LEN = 128;
 const MAX_STORED_BYTES = 1024 * 1024; // the merged row; KV allows 25 MiB, a real one is ~100 KiB
 // Newest-wins fields (play, starter, trading, approach, version) follow `ts`, so a
 // `ts` far ahead of the server clock would win every later merge and freeze those
@@ -96,9 +99,10 @@ function cleanBundle(b, now) {
       out.play = { sec: p.sec, leg: p.leg || 0, node: p.node || 0 };
     else bad("play");
   }
-  for (const field of ["starter", "approach", "version"]) {
+  for (const [field, max] of [["starter", MAX_CHOICE_LEN], ["approach", MAX_APPROACH_LEN],
+                              ["version", MAX_CHOICE_LEN]]) {
     if (!present(field)) continue;
-    if (isShortString(b[field], MAX_CHOICE_LEN)) out[field] = b[field];
+    if (isShortString(b[field], max)) out[field] = b[field];
     else bad(field);
   }
   if (present("trading")) {
