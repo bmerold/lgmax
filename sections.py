@@ -3804,10 +3804,12 @@ if __name__ == "__main__":
                 for stage, rec in part.items():
                     opt["result"][stage]["standIn"] = rec
     # Who holds the Amulet Coin (amulet.py), in both approaches. Annotation again, after
-    # the stand-in: a member in the PC for it can't be the holder.
-    import amulet
+    # the stand-in: a member in the PC for it can't be the holder. Waiting seats get the
+    # form really held first (stones.py), so the holder is named as the party shows it.
+    import amulet, stones
     for result in ([r for by in all_sections.values() for r in by.values()]
                    + [o["result"] for by in core_options.values() for opts in by.values() for o in opts]):
+        stones.seat_forms(result, route)
         for stage, rec in amulet.plan(result, route, avail, names, R.battle_key).items():
             result[stage]["amulet"] = rec
     O.set_allow_trade(False)

@@ -75,22 +75,39 @@ def plan(run, route):
     return sorted(buys), free
 
 
-def dex_rows(run, free):
-    """{stage: the run's Pokédex evolution rows}, with each one that uses a found stone
-    moved to the section after the pickup and told which stone to use. Eevee's options
-    stay together, in the section where the first of them is ready."""
+def seat_forms(run, route):
+    """Rewrite each party plan's waiting seats (role "next") to the form really held: the
+    pre-evolution until the stone is in hand, which is the section it is billed in, or
+    the one after the route finds it. Fighters need no change: plan() buys for them."""
+    buys, free = plan(run, route)
+    ready = {**{sp: got + 1 for sp, (got, _) in free.items()}, **{sp: st for st, sp in buys}}
+    for stage, sec in run.items():
+        for m in (sec or {}).get("partyPlan", []):
+            sp = m["species"]
+            if sp in STONE_EVOS and int(stage) < ready[sp]:
+                pre = STONE_EVOS[sp][0]
+                m.update(species=pre, name=E.SPECIES[pre]["name"], becomes=m["name"])
+
+
+def dex_rows(run, buys, free):
+    """{stage: the run's Pokédex evolution rows}, with each stone evolution in the section
+    where its stone is in hand: the one that buys it, or the one after the pickup, which
+    the row then names. Eevee's options stay together, where the first of them is ready."""
     by_name = {E.SPECIES[sp]["name"]: sp for sp in STONE_EVOS}
     stages = sorted(int(s) for s, sec in run.items() if sec)
-    ready = {}
+    billed, found_at = {STONE_EVOS[sp][0]: st for st, sp in buys}, {}
     for sp, (got, _) in free.items():
         src = STONE_EVOS[sp][0]
-        ready[src] = min(got, ready.get(src, got))
+        found_at[src] = min(got, found_at.get(src, got))
     out = {st: [] for st in stages}
     for st in stages:
         for r in run[str(st)].get("dexEvos", []):
             sp, at = by_name.get(r["to"]), st
-            if sp and STONE_EVOS[sp][0] in ready:
-                at = next((s for s in stages if s > ready[STONE_EVOS[sp][0]] and s >= st), st)
+            src = STONE_EVOS[sp][0] if sp else None
+            if src in billed:
+                at = billed[src]
+            elif src in found_at:
+                at = next((s for s in stages if s > found_at[src] and s >= st), st)
             if sp in free:
                 got, mp = free[sp]           # a later option of the choice isn't in hand yet
                 where = f" {'found' if got < at else 'you find later'} at {G.pretty_location(mp)}"

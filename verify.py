@@ -2000,22 +2000,48 @@ check("each run buys the stones its parties need before the route finds them, an
 _packed = {**{f"{m}/{s}": run for m, by in _pl["sections"].items() for s, run in by.items()},
            **{f"core{i}/{m}/{s}": o["s"] for m, by in _pl.get("coreOptions", {}).items()
               for s, opts in by.items() for i, o in enumerate(opts)}}
-_row_bad = []
+import build_graph as _BG
+_by_to = {E.SPECIES[t]["name"]: (src, i) for t, (src, i) in _needs.items()}
+_row_bad, _seat_bad = [], []
 for _k, _run in _packed.items():
     _rows = [(int(st), _pool[r[1]], _pool[r[2]]) for st, sec in _run.items() for r in sec["de"]]
-    _paid_for = {b["teaches"][0] for b in _stonebuys.get(_k, [])}
+    _billed = {b["teaches"][0]: b["stage"] for b in _stonebuys.get(_k, [])}
     if sorted(n for _, n, _ in _rows) != sorted(r["to"] for sec in secs[_k].values() if sec
                                                 for r in sec.get("dexEvos", [])):
         _row_bad.append((_k, "rows lost"))
+    if len({st for st, to, _ in _rows if _by_to.get(to, ("",))[0] == "SPECIES_EEVEE"}) > 1:
+        _row_bad.append((_k, "Eevee's options split up"))
+    # a pickup a row names must be that stone, there, in an earlier section, and serve one
+    # Pokemon only; "you find later" is for an Eevee option whose stone is still ahead
+    _spare = {i: [(s, _BG.pretty_location(m)) for s, m in got] for i, got in _stone_at.items()}
     for _st, _to, _how in _rows:
-        _src, _item = next((v for t, v in _needs.items() if E.SPECIES[t]["name"] == _to), (None, None))
-        if not _item: continue
-        if "buy at Celadon" in _how:
-            if _to not in _paid_for and _src != "SPECIES_EEVEE": _row_bad.append((_k, _st, _to, _how))
-        elif _src != "SPECIES_EEVEE" and _st <= _stone_at[_item][0][0]:
-            _row_bad.append((_k, _st, _to, _how))
-check("a Pokedex stone evolution waits for a found stone unless the bill covers it",
+        if _to not in _by_to: continue
+        _src, _item = _by_to[_to]
+        _named = re.search(r"use the (.+?) (found|you find later) at (.+)$", _how)
+        if _named:
+            _got = next((g for g in _spare[_item] if g[1] == _named[3]), None)
+            _ok = (_got and _named[1] == E.ITEMS[_item]["name"]
+                   and (_got[0] < _st if _named[2] == "found"
+                        else _got[0] >= _st and _src == "SPECIES_EEVEE"))
+            if _got: _spare[_item].remove(_got)
+        else:
+            _ok = "buy at Celadon" in _how and (_billed[_to] == _st if _to in _billed
+                                                else _src == "SPECIES_EEVEE")
+        if not _ok: _row_bad.append((_k, _st, _to, _how))
+    # the six-slot party: stone evolutions shown so far, against the stones in hand
+    for _item in _SHOP:
+        _shown = set()
+        for _st in sorted(map(int, _run)):
+            _shown |= {n for n in (_pool[p[0]] for p in _run[str(_st)]["pp"])
+                       if _by_to.get(n, ("", ""))[1] == _item}
+            _hand = (sum(s < _st for s, _ in _stone_at[_item])
+                     + sum(st <= _st and _by_to[n][1] == _item for n, st in _billed.items()))
+            if len(_shown) > _hand or any(_billed.get(n, 0) > _st for n in _shown):
+                _seat_bad.append((_k, _st, sorted(_shown)))
+check("a stone evolution's row is where its stone is bought, or after the pickup it names",
       set(_packed) == set(secs) and not _row_bad, str(_row_bad[:4]))
+check("no seat in the party shows a stone evolution before its stone is in hand",
+      not _seat_bad, str(_seat_bad[:4]))
 # The rules on their own: evolving keeps a move, dropping it costs a copy to get it
 # back, and Dig is free once (Cerulean) and bought after that.
 def _toy(*rows):

@@ -453,8 +453,8 @@ def main():
 
     def pack_run(per_stage):
         rows = {}
-        # a Pokédex evolution waits for the stone the route finds for it (stones.py)
-        evos = stones.dex_rows(per_stage, stones.plan(per_stage, route)[1])
+        # a stone evolution waits until its stone is bought or found (stones.py)
+        evos = stones.dex_rows(per_stage, *stones.plan(per_stage, route))
         for stage, sec in per_stage.items():
             if not sec: continue
             rows[str(stage)] = {
