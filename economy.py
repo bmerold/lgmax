@@ -21,12 +21,13 @@ Spend is the run's real purchases:
 
 Together these give a money-by-stage curve and a shopping list by section. The Game
 Corner is the one real money sink, so the question is "can I afford this now?": the
-app's Money tab shows the balance after each purchase, counting only money earned
-before the section that needs it.
+app's Money tab shows the balance after each purchase, at the visit to Celadon where
+the run makes it (place_purchases), counting only money earned by then.
 
 TMs are billed copy by copy from the movesets, for both approaches (tm_ledger).
 """
 import glob, json, os, re
+import celadon
 import constraints as C
 import engine as E
 import progression as P
@@ -114,8 +115,8 @@ def _sale_values():
             and i["battleUseFunc"] == "NULL" and i["itemId"] not in wanted}
 
 
-def route_income(graph, route, starter, run):
-    """Every payment on the route, in walking order: [(stage, kind, source, yen)].
+def payments(graph, route, starter, run):
+    """Every payment on the route, in walking order: [(stage, step, kind, source, yen)].
     `kind` is "prize", "coin" (the extra the Amulet Coin adds to that prize, where
     `run`'s plan has its holder fight), "missed" (the extra lost where it doesn't: no
     payment) or "sale". The route walks one rival variant;
@@ -128,17 +129,17 @@ def route_income(graph, route, starter, run):
     out, coin = [], False
     for st in route["stages"]:
         held = (run.get(str(st["stage"])) or {}).get("amulet")
-        for step in st["steps"]:
+        for i, step in enumerate(st["steps"]):
             found = None
             if step["kind"] == "trainer":
                 e = by_id[step["enc"]]
                 tc = e["trainerConst"]
                 if e.get("starterVariant"):
                     tc = variant[(e["kind"], e["stage"], e["locationRaw"], starter)]
-                out.append((st["stage"], "prize", tc, prize(tc)))
+                out.append((st["stage"], i, "prize", tc, prize(tc)))
                 if coin:
                     doubled = held and step["enc"] not in held["plain"]
-                    out.append((st["stage"], "coin" if doubled else "missed", tc,
+                    out.append((st["stage"], i, "coin" if doubled else "missed", tc,
                                 prize(tc) * (COIN_MULT - 1)))
                 found = SCRIPTED_FINDS.get(tc)
             elif step["kind"] in ("item", "hidden"):
@@ -147,8 +148,19 @@ def route_income(graph, route, starter, run):
                 coin = coin or step["map"] == COIN_MAP
                 found = SCRIPTED_FINDS.get(step["map"])
             if found:
-                out.append((st["stage"], "sale", found, sale[found]))
+                out.append((st["stage"], i, "sale", found, sale[found]))
     return out
+
+
+def route_income(graph, route, starter, run):
+    """The payments by section: [(stage, kind, source, yen)]."""
+    return [(st, kind, src, yen) for st, _, kind, src, yen in payments(graph, route, starter, run)]
+
+
+def earned(graph, route, starter, run):
+    """[(stage, step, yen)] for celadon.in_hand: the starting money, then each payment."""
+    return [(0, 0, _starting_money())] + [
+        (st, i, yen) for st, i, kind, _, yen in payments(graph, route, starter, run) if kind != "missed"]
 
 
 def income(graph, route, starter, run):
@@ -258,12 +270,54 @@ def stone_ledger(run, route):
     return rows
 
 
+def place_purchases(stones, tms, route, paid, run):
+    """Say where the run makes each purchase, as `at` on its row:
+    [[stage, step, copies, 1 on an extra trip, balance after, 1 if the money is there]].
+
+    Every purchase goes to the last visit to Celadon before the section that needs it.
+    Where the money isn't there yet, it waits for a flight that has enough (celadon.trips):
+    one the run already detours from, or else the last, so one trip serves the most. Failing
+    that it is skipped. Money goes to purchases in the order they are needed, cheapest copy
+    first, and a skipped one costs nothing. The balance is the whole plan's, so it counts
+    them all."""
+    walked = {(int(s), h["to"]) for s, sec in run.items()
+              for h in ((sec or {}).get("standIn") or {}).get("hops", []) if not h["ok"]}
+    rows = sorted(stones + tms, key=lambda b: (b["stage"], b.get("unitYen", b["yen"])))
+    made, parts = [], []                # (point, yen) of what the money reaches; every part
+
+    def spare(point):
+        """Money free at a point, with everything already planned for later still paid."""
+        return min(celadon.in_hand(paid, q) - sum(yen for at, yen in made if at <= q)
+                   for q in [point, *(at for at, _ in made if at > point)])
+    for n, row in enumerate(rows):
+        unit, row["at"] = row.get("unitYen", row["yen"]), []
+        visit, _ = celadon.buying_point(route, row["stage"], paid)
+        trips = celadon.trips(route, visit, row["stage"], walked)[::-1]
+        bought = []
+        for _ in range(row.get("count", 1)):
+            planned = {at for at, _ in made}
+            point = next((p for p in [visit, *sorted(trips, key=lambda p: p not in planned)]
+                          if spare(p) >= unit), None)
+            if point: made.append((point, unit))
+            bought.append((point or visit, not point))
+        for point, skipped in sorted(set(bought)):
+            parts.append((point, n, skipped, bought.count((point, skipped)), int(point > visit)))
+    spent = 0
+    for point, n, skipped, count, trip in sorted(parts):
+        spent += count * rows[n].get("unitYen", rows[n]["yen"])
+        rows[n]["at"].append([*point, count, trip, celadon.in_hand(paid, point) - spent, int(not skipped)])
+    for row in rows:                    # as `teaches` is: the copies it can pay for come first
+        row["at"].sort(key=lambda a: -a[5])
+    return stones, tms
+
+
 def build(graph, route, avail, sections, core, tm_supply):
     """Income and shopping list per run. The Game-Corner-exclusive Pokémon are left
     until after the League: `endgame`, outside every bill. The TM copies a run
     buys are per (mode, starter) in `tmBuys`, and per core option (same order as
     `core`) in `coreBuys`; `stoneBuys` and `coreStoneBuys`, and `income` and
-    `coreIncome`, have the same two shapes.
+    `coreIncome`, have the same two shapes. Each purchase says where it is made
+    (place_purchases); `visits` lists the sections the route is in Celadon in.
     Affordability and per-run totals are computed in the app off each run's `byStage`."""
     supply = _tm_supply(tm_supply)
     endgame = [{"what": E.SPECIES[sp]["name"], "kind": "Game Corner Pokémon",
@@ -271,22 +325,27 @@ def build(graph, route, avail, sections, core, tm_supply):
                 "coins": coins, "yen": coins * COIN_YEN}
                for sp, coins in GC_MON_COINS.items() if sp in avail]
 
+    def bills(s, run, six=()):
+        return place_purchases(stone_ledger(run, route), tm_ledger(run, supply, six)[0],
+                               route, earned(graph, route, s, run), run)
+    bought = {m: {s: bills(s, run) for s, run in per.items()} for m, per in sections.items()}
+    core_bought = {m: {s: [bills(s, o["result"], o["team"]) for o in opts]
+                       for s, opts in per.items()} for m, per in core.items()}
     return {
         "coinYen": COIN_YEN,
+        "visits": sorted({st for st, _ in celadon.visits(route)}),
         "income": {m: {s: income(graph, route, s, run) for s, run in per.items()}
                    for m, per in sections.items()},
         "coreIncome": {m: {s: [income(graph, route, s, o["result"]) for o in opts]
                            for s, opts in per.items()} for m, per in core.items()},
         "gcStage": GC_STAGE,
-        "stoneBuys": {m: {s: stone_ledger(run, route) for s, run in per.items()}
-                      for m, per in sections.items()},
-        "coreStoneBuys": {m: {s: [stone_ledger(o["result"], route) for o in opts]
-                              for s, opts in per.items()} for m, per in core.items()},
-        "tmBuys": {m: {s: tm_ledger(run, supply)[0] for s, run in per.items()}
-                   for m, per in sections.items()},
+        "stoneBuys": {m: {s: b[0] for s, b in per.items()} for m, per in bought.items()},
+        "coreStoneBuys": {m: {s: [b[0] for b in opts] for s, opts in per.items()}
+                          for m, per in core_bought.items()},
+        "tmBuys": {m: {s: b[1] for s, b in per.items()} for m, per in bought.items()},
         "endgame": endgame,
-        "coreBuys": {m: {s: [tm_ledger(o["result"], supply, o["team"])[0] for o in opts]
-                         for s, opts in per.items()} for m, per in core.items()},
+        "coreBuys": {m: {s: [b[1] for b in opts] for s, opts in per.items()}
+                     for m, per in core_bought.items()},
     }
 
 

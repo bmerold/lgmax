@@ -3,7 +3,7 @@
 fetch. Same information, far fewer bytes: repeated object
 keys become positional arrays, and shared strings become indices into pools.
 """
-import base64, json, os, re, sys
+import base64, functools, json, os, re, sys
 import amulet, engine, progression, capture, stones
 from economy import COIN_MAP, ENDGAME_ONLY, suggestible
 import script_json
@@ -451,10 +451,10 @@ def main():
             at.append(j); j += 1
         return at
 
-    def pack_run(per_stage):
+    def pack_run(per_stage, purchases):
         rows = {}
         # a stone evolution waits until its stone is bought or found (stones.py)
-        evos = stones.dex_rows(per_stage, *stones.plan(per_stage, route))
+        evos = stones.dex_rows(per_stage, *stones.plan(per_stage, route), route)
         for stage, sec in per_stage.items():
             if not sec: continue
             rows[str(stage)] = {
@@ -552,9 +552,20 @@ def main():
                       [[S(x["name"]), S(x["as"])] for x in e["in"]], [S(n) for n in e["out"]],
                       1 if e["teach"] else 0]
                      for e in fly["events"]]]
+        # the app finds a purchase by its stop, like every other line
+        place = functools.lru_cache(maxsize=None)(lambda s: stop_places(rows[str(s)], s))
+        for p in purchases:
+            p["at"] = [[s, place(s)[i], *rest] for s, i, *rest in p["at"]]
         return rows
 
-    out_sections = {m: {st: pack_run(per) for st, per in by.items()}
+    # The money model is small (an income curve + a shopping list), so it ships
+    # as-is rather than through the string pool.
+    economy = json.load(open(f"{OUT}/economy.json"))
+    def purchases(stones_key, tms_key, mode, starter, i=None):
+        both = [economy[k][mode][starter] for k in (stones_key, tms_key)]
+        return [p for b in both for p in (b if i is None else b[i])]
+
+    out_sections = {m: {st: pack_run(per, purchases("stoneBuys", "tmBuys", m, st)) for st, per in by.items()}
                     for m, by in secs["sections"].items()}
     # the core approach (core.py): per run, the League-viable sixes offered to the
     # player, each with its own section rows. Field map per option:
@@ -563,7 +574,7 @@ def main():
     #     "sum": [lines, trainingTurns, battleTurns, faints, unanswered, leagueLevel,
     #             sectionsNeedingAnHmHelper, leagueWinPercent, handPicked 0/1]}
     _core = (secs.get("core") or {}).get("options") or {}
-    core_options = {m: {st: [{"s": pack_run(o["result"]),
+    core_options = {m: {st: [{"s": pack_run(o["result"], purchases("coreStoneBuys", "coreBuys", m, st, i)),
                               "team": [S(engine.SPECIES[sp]["name"]) for sp in o["team"]],
                               "tm": o["tmPlan"],
                               "c": {g: engine.SPECIES[sp]["name"] for g, sp in o["picks"].items()},
@@ -572,7 +583,7 @@ def main():
                                                                  "leagueLevel", "hmHelped")]
                                      + [round(o["summary"]["clearRate"] * 100),
                                         1 if o["picked"] else 0]}
-                             for o in opts]
+                             for i, o in enumerate(opts)]
                         for st, opts in by.items()}
                     for m, by in _core.items()}
 
@@ -693,10 +704,6 @@ def main():
         "level": _lvl, "where": _where, "setup": _setup,
         "master": _sp == "SPECIES_MEWTWO",
     } for _sp, _lvl, _where, _setup in _PLAYBOOK if _sp in engine.SPECIES]
-
-    # The money model is small (an income curve + a shopping list), so it ships
-    # as-is rather than through the string pool.
-    economy = json.load(open(f"{OUT}/economy.json")) if os.path.exists(f"{OUT}/economy.json") else {}
 
     # ---- grind calculator (training.py): per species, TWO leveling ITINERARIES
     # ("journey" while playing through, "postgame" fully unlocked), each with one

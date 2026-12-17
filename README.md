@@ -142,7 +142,8 @@ amended commit so the page never piles up in history).
 | `constraints.py` | evolution lines, one-of groups, run-wide commitments, outgrown forms |
 | `optimize.py` | per-encounter optimizer (scalar screen → exact turn DP), double-battle model |
 | `stones.py` | which evolution stones a run must buy, and which found ones its other evolutions wait for |
-| `economy.py` | income by stage, per run, vs the run's purchases |
+| `celadon.py` | when the route is in Celadon before a section needs something, and the money in hand there |
+| `economy.py` | income by stage, per run, vs the run's purchases, each at the Celadon visit that makes it |
 | `world.py` | the game as one walkable graph: every tile, ledge, spin floor, warp, ferry and elevator, stage-gated |
 | `tour.py` | the completionist route: a gated travelling-salesman pass that collects every item, fights every trainer, catches every new species |
 | `wild_matchups.py` | every fight against a wild Pokémon, version-free (with and without badge boosts) |

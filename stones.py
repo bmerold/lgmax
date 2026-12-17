@@ -13,6 +13,7 @@ for, so it waits for the stones the parties leave over. Moon Stones aren't sold 
 stay with the solver's own budget (sections.moon_budget).
 """
 import build_graph as G
+import celadon
 import engine as E
 
 STORE_STONES = ("ITEM_FIRE_STONE", "ITEM_WATER_STONE", "ITEM_THUNDER_STONE", "ITEM_LEAF_STONE")
@@ -20,6 +21,8 @@ STORE_STONES = ("ITEM_FIRE_STONE", "ITEM_WATER_STONE", "ITEM_THUNDER_STONE", "IT
 STONE_EVOS = {ev["to"]: (src, ev["param"]) for src, evos in E.EVOS.items() for ev in evos
               if ev["method"] == "ITEM" and ev["param"] in STORE_STONES}
 BUY_HINT = " (buy at Celadon)"      # how sections.dex_evolutions words a store stone
+BOUGHT_HINT = " (bought at Celadon before this section)"     # its purchase is listed at that visit
+TRIP_HINT = " (needs a trip to Celadon to buy it)"
 
 
 def found(route):
@@ -89,10 +92,11 @@ def seat_forms(run, route):
                 m.update(species=pre, name=E.SPECIES[pre]["name"], becomes=m["name"])
 
 
-def dex_rows(run, buys, free):
+def dex_rows(run, buys, free, route):
     """{stage: the run's Pokédex evolution rows}, with each stone evolution in the section
     where its stone is in hand: the one that buys it, or the one after the pickup, which
-    the row then names. Eevee's options stay together, where the first of them is ready."""
+    the row then names. Eevee's options stay together, where the first of them is ready.
+    A row in a section the route doesn't shop in says so."""
     by_name = {E.SPECIES[sp]["name"]: sp for sp in STONE_EVOS}
     stages = sorted(int(s) for s, sec in run.items() if sec)
     billed, found_at = {STONE_EVOS[sp][0]: st for st, sp in buys}, {}
@@ -112,5 +116,7 @@ def dex_rows(run, buys, free):
                 got, mp = free[sp]           # a later option of the choice isn't in hand yet
                 where = f" {'found' if got < at else 'you find later'} at {G.pretty_location(mp)}"
                 r = {**r, "how": r["how"].replace("use a ", "use the ", 1).replace(BUY_HINT, where)}
+            elif BUY_HINT in r["how"] and celadon.last_visit(route, at)[0] != at:
+                r = {**r, "how": r["how"].replace(BUY_HINT, BOUGHT_HINT if (at, sp) in buys else TRIP_HINT)}
             out[at].append(r)
     return {st: sorted(rows, key=lambda r: r["to"]) for st, rows in out.items()}
