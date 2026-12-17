@@ -13,6 +13,8 @@ import hashlib
 import re
 from urllib.parse import urlsplit
 
+import script_json
+
 TEMPLATE, PAYLOAD, OUT = "app_template.html", "data/payload.json", "app.html"
 HASH_SLOT = "__CSP_SCRIPT_HASHES__"
 # Only attribute-less <script> blocks execute here; anything with a type is data.
@@ -42,7 +44,12 @@ def main():
     assert hashes, "no inline scripts found to hash"
     check_sync_origin(tpl)
     html = tpl.replace(HASH_SLOT, " ".join(hashes), 1)
-    open(OUT, "w").write(html.replace("__PAYLOAD__", open(PAYLOAD).read(), 1))
+    payload = open(PAYLOAD).read()
+    # merge_versions.py writes it escaped; refuse a page whose payload could close
+    # its own <script> element rather than publish it (script_json.py)
+    if not script_json.is_script_safe(payload):
+        raise SystemExit(f"{PAYLOAD} has a raw '<'; it must be written with script_json")
+    open(OUT, "w").write(html.replace("__PAYLOAD__", payload, 1))
     print(f"app.html written ({len(hashes)} inline scripts hashed for the CSP)")
 
 

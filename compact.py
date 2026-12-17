@@ -5,6 +5,7 @@ keys become positional arrays, and shared strings become indices into pools.
 """
 import base64, json, os, re, sys
 import engine, progression, capture
+import script_json
 progression.use_evo_timing()     # the evolution-timing plan sections.py solved under
 
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
@@ -706,8 +707,8 @@ def main():
                "wildLoad": secs.get("wildLoad", {}),
                "leagueSets": league_sets}
     path = f"{OUT}/payload.json"
-    with open(path, "w") as f:
-        json.dump(payload, f, separators=(",", ":"))
+    # escaped for the <script> element the page inlines it in (script_json.py)
+    script_json.dump(payload, path)
     print(f"pool strings: {len(pool)}")
     print(f"encounters: {len(out_encs)}")
     print(f"payload.json: {os.path.getsize(path)/1e6:.2f} MB")
