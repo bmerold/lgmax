@@ -47,6 +47,11 @@ def received(step, names):
 def _given(step, names):
     return {C.line_root(names[n]) for n in received(step, names)}
 
+def gives(step, root, names, avail):
+    """Does this route step put the line in the player's hands?"""
+    fossil = (avail.get(root) or {}).get("kind") == "fossil"
+    return root in _given(step, names) or (fossil and step["map"] == FOSSIL_LAB)
+
 def fighters(sec, steps, battle_key):
     """step index -> line roots the section's log sends into that trainer's fight.
     Fights the route doesn't place are returned under None: they could be anywhere."""
@@ -96,11 +101,8 @@ class Run:
     def _arrives(self, root):
         """Where on the walk this line is first in hand, -1 for before it starts."""
         since = min(s for s, team in self.team.items() if root in team)
-        fossil = (self.avail.get(root) or {}).get("kind") == "fossil"
         for t, (stage, _, step) in enumerate(self.walk):
-            if stage == since and (root in _given(step, self.names)
-                                   or (fossil and step["map"] == FOSSIL_LAB)):
-                return t
+            if stage == since and gives(step, root, self.names, self.avail): return t
         return -1
 
     def flyer(self, stage):

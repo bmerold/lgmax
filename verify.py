@@ -1796,9 +1796,10 @@ check("income counts one rival fight per stop, the chosen starter's",
       f"{_rival_stops} stops of {_rival_due}, {_rival_bad}")
 # The Amulet Coin (amulet.py) doubles the prize of every battle walked after its pickup
 # whose log sends its holder out, and no other (src/battle_util.c, ITEMEFFECT_ON_SWITCH_IN).
-# Replay each run's hand-overs against its own parties and logs: the coin is always on
-# someone in the section's party or in the bag, the battles it misses are exactly the ones
-# listed, and the income counts the rest. A route capped before Route 16 has no pickup.
+# Follow the packed plan the app reads (compact.py's "ac") through each run's own parties,
+# gifts and logs: the coin only passes between Pokémon that are there, it comes off one
+# that goes in the PC, the battles it misses are exactly the ones listed, and the income
+# counts the rest. A route capped before Route 16 has no pickup.
 import amulet as AM
 _coin_due = P.ROUTE_MAX_STAGE >= WORLD._map_stage(EC.COIN_MAP)
 _coin_at = [i for i, x in enumerate(_walk) if "Amulet Coin" in x["what"]]
@@ -1807,55 +1808,92 @@ def _older_form(a, b):
     while a := _SEC._pre_evo(a):
         if a == b: return True
     return False
-_coin_hold, _coin_missed, _coin_idle, _coin_pay = [], [], [], []
+_coin_rows = {f"{m}/{s}": per for m, by in _pl["sections"].items() for s, per in by.items()}
+_coin_rows.update({f"core{i}/{m}/{s}": o["s"] for m, by in _pl.get("coreOptions", {}).items()
+                   for s, opts in by.items() for i, o in enumerate(opts)})
+def _coin_parties(run, rst):
+    """Route step -> (line -> species in the party on arrival, there to hand it over), -1
+    for the section's start."""
+    s, sec = rst["stage"], run[str(rst["stage"])]
+    form = {C.line_root(x["species"]): x["species"] for x in sec["team"] + sec["partyPlan"]}
+    fly = sec.get("standIn") or {}
+    line = lambda n: C.line_root(NAME_TO_SPECIES[n])
+    first = {r: min(int(k) for k, x in run.items() if x and r in {C.line_root(t["species"]) for t in x["team"]})
+             for r in {C.line_root(t["species"]) for t in sec["team"]}}
+    late = {r: next((i for i, x in enumerate(rst["steps"]) if r in _fly_gives(x)), -2)
+            for r, k in first.items() if k == s}
+    seats = {line(n) for n in fly["start"]} if fly.get("start") else set(form)
+    out = {}
+    for i in range(-1, len(rst["steps"])):
+        events = [e for e in fly.get("events", []) if e["i"] == i]
+        for e in (e for e in events if e["how"] == "pc"):
+            seats = seats - {line(n) for n in e["out"]} | {line(n["name"]) for n in e["in"]}
+        out[i] = {r: form.get(r) for r in seats if late.get(r, -2) < i}
+        for e in (e for e in events if e["how"] == "joins"): seats = seats | {line(n["name"]) for n in e["in"]}
+    return out
+def _follow_coin(run, rows, yen):
+    """(what is wrong with one run's packed plan, its battles listed wrongly, the extra money)."""
+    bad, missed, extra, got, has, inside = [], [], 0, False, None, True
+    def there(here):                             # is the holder itself here, not a second catch
+        return C.line_root(has) in here and not _older_form(has, here[C.line_root(has)])
+    name = lambda i: NAME_TO_SPECIES.get(_pool[i], _pool[i]) if i != -1 else None
+    for rst in _routej["stages"]:
+        s = rst["stage"]
+        if not run.get(str(s)): continue
+        ac = rows[str(s)].get("ac")
+        rt = [x for L in rows[str(s)]["legs"] for x in L["rt"]]
+        stop, j = {-1: -1}, 0                    # route step -> packed stop
+        for i, x in enumerate(rst["steps"]):
+            while [_pool[rt[j][0]], *rt[j][2:5]] != [x["kind"], x["map"], *x["at"]]: j += 1
+            stop[i] = j; j += 1
+        log = {_SEC.R.battle_key(e["id"].split(":")[-1]):
+               {C.line_root(x["bySpecies"]) for x in e["steps"] if x.get("bySpecies")} for e in run[str(s)]["log"]}
+        parties = _coin_parties(run, rst)
+        todo, due, fights = list(ac[1]) if ac else [], [], []
+        if ac:
+            now = name(ac[0])
+            if (now is None) != (has is None) or (now and (C.line_root(now) != C.line_root(has) or _older_form(has, now))):
+                bad.append((s, "holds", now, has))
+            has = now
+            where = [stop[i] for i, x in enumerate(rst["steps"]) if x["map"] == EC.COIN_MAP] or [-1]
+            if ac[3] != where[0]: bad.append((s, "pickup", ac[3], where))
+        for i in range(-1, len(rst["steps"])):
+            x, here = rst["steps"][i] if i >= 0 else None, parties[i]
+            got = got or (i >= 0 and x["map"] == EC.COIN_MAP)
+            prize = next(yen)[1] if i >= 0 and x["kind"] == "trainer" else 0
+            was, inside = inside, has is None or there(here)
+            while todo and todo[0][0] == stop[i]:
+                to, frm, leaves = name(todo[0][1]), name(todo[0][2]), todo.pop(0)[3]
+                if not got or to == frm or (frm is None) != (has is None) \
+                        or (has and C.line_root(frm) != C.line_root(has)) \
+                        or (to and here.get(C.line_root(to)) != to):
+                    bad.append((s, i, "can't give it to", to, "from", frm, has))
+                # an old holder is either there to hand it over, or goes in the PC just now
+                if has and (bool(leaves) == inside or (leaves and not was)):
+                    bad.append((s, i, "leaves" if leaves else "isn't here", frm))
+                has, inside = to, True
+            if not (got and prize): continue
+            fights.append(prize)
+            if has and there(here) \
+                    and C.line_root(has) in log.get(_SEC.R.battle_key(x["enc"].split(":")[-1]), ()):
+                extra += prize
+            else: due.append(stop[i])
+        if todo: bad.append((s, "never made", todo))
+        if fights and not ac: bad.append((s, "no plan"))
+        if ac and due != ac[2]: missed.append((s, due, ac[2]))
+        # a section may go without only where fetching the coin and handing it back costs more
+        if fights and len(due) == len(fights) and max(fights) > 2 * AM.HANDOVER_YEN:
+            bad.append((s, "doubles nothing", fights))
+    return bad, missed, extra
+_coin_hold, _coin_missed, _coin_pay = [], [], []
 for _k, _run in secs.items():
-    _starter = _k.split("/")[-1]
-    _yen = iter(_prizes[_starter])
-    _has = _last = None                       # the holder's species, and the last one's
-    _got, _extra = False, 0
-    for _rst in _routej["stages"]:
-        _s, _sec = _rst["stage"], _run.get(str(_rst["stage"])) or {"team": [], "log": []}
-        _rec, _due, _paid_here = _sec.get("amulet"), None, 0
-        # a member the stand-in flyer sends to the PC here can't hand the coin over
-        _fly = _sec.get("standIn") or {"away": [], "events": []}
-        _pc = {C.line_root(NAME_TO_SPECIES[n]) for n in [*_fly["away"], *(
-            n for e in _fly["events"] for n in e["out"] + [m["name"] for m in e["in"] if e["how"] != "joins"])]}
-        _form = {t["name"]: t["species"] for t in _sec["team"] if C.line_root(t["species"]) not in _pc}
-        _log = {_SEC.R.battle_key(e["id"].split(":")[-1]):
-                {C.line_root(x["bySpecies"]) for x in e["steps"] if x.get("bySpecies")}
-                for e in _sec["log"]}
-        for _x in _rst["steps"]:
-            _got = _got or _x["map"] == EC.COIN_MAP
-            if _x["kind"] != "trainer": continue
-            _prize = next(_yen)[1]
-            if not _got: continue
-            if _rec is None:
-                _coin_hold.append((_k, _s, "no plan")); break
-            if _due is None:                  # the first battle here: who walks in with it
-                _due, _moves = [], {m["enc"]: m for m in _rec["moves"]}
-                _now = _form.get(_rec["holds"])
-                if _rec["holds"] and not (_now and _has and C.line_root(_now) == C.line_root(_has)
-                                          and not _older_form(_has, _now)):
-                    _coin_hold.append((_k, _s, "holds", _rec["holds"], _has))
-                if (_has is not None) != bool(_rec["holds"] or _rec["off"]):
-                    _coin_hold.append((_k, _s, "lost track of", _has))
-                _has = _now
-            _m = _moves.pop(_x["enc"], None)
-            if _m:
-                if _form.get(_m["from"]) != _has or _m["to"] not in _form or _m["to"] == _m["from"]:
-                    _coin_hold.append((_k, _s, _m))
-                _has = _form.get(_m["to"])
-            if _has and C.line_root(_has) in _log.get(_SEC.R.battle_key(_x["enc"].split(":")[-1]), ()):
-                _extra += _prize; _paid_here += 1
-            else: _due.append(_x["enc"])
-        if _due is not None:
-            if _moves or _due != _rec["plain"]: _coin_missed.append((_k, _s, _due, _rec["plain"]))
-            if not _paid_here: _coin_idle.append((_k, _s))
+    _b, _m, _extra = _follow_coin(_run, _coin_rows[_k], iter(_prizes[_k.split("/")[-1]]))
+    _coin_hold += [(_k, *x) for x in _b]
+    _coin_missed += [(_k, *x) for x in _m]
     if _extra != _income[_k]["coin"] or (_extra > 0) != _coin_due:
         _coin_pay.append((_k, _extra, _income[_k]["coin"]))
-check("the Amulet Coin has a holder plan in every section with a prize after its pickup",
-      len(_coin_at) == _coin_due and not _coin_hold and not _coin_idle,
-      f"{_coin_at} {len(_coin_hold)}: {_coin_hold[:3]} {_coin_idle[:3]}")
+check("the Amulet Coin only passes between Pokemon in the party and in hand, in every run's packed plan",
+      len(_coin_at) == _coin_due and not _coin_hold, f"{_coin_at} {len(_coin_hold)}: {_coin_hold[:4]}")
 check("its holder is sent out in every later prize battle, or the plan lists that battle as normal",
       not _coin_missed, f"{len(_coin_missed)}: {_coin_missed[:2]}")
 check("the Amulet Coin doubles the prizes of the battles its holder enters, and no others",

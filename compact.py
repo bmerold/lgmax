@@ -442,6 +442,15 @@ def main():
             })
         return out
 
+    def stop_places(row, stage):
+        """Route step -> its stop, counted through the section's legs, which add heal stops."""
+        rt = [x for leg in row["legs"] for x in leg["rt"]]
+        at, j = [], 0
+        for x in route_steps_by_stage[stage]:
+            while rt[j][:5] != pack_stop(x)[:5]: j += 1
+            at.append(j); j += 1
+        return at
+
     def pack_run(per_stage):
         rows = {}
         for stage, sec in per_stage.items():
@@ -503,18 +512,18 @@ def main():
             coin = sec.get("amulet")
             if coin:
                 # who holds the Amulet Coin (amulet.py), from its pickup on, in both
-                # approaches: [holder at the section's start, last section's holder to
-                # take it off first, moves, fights that pay the normal prize, first
-                # fight after the pickup]. A move is [fight, to, from or -1: out of the
-                # bag]; a fight is its place among the section's trainer stops, from 0.
+                # approaches: [holder at the section's start or -1, moves, fights that pay
+                # the normal prize, the pickup's stop or -1]. A move is [stop (-1: as the
+                # section starts), to, from, 1 the old holder goes in the PC there]; to or
+                # from is -1 for the bag. Stops and fights count through the section's legs.
                 stops = route_steps_by_stage[int(stage)]
-                at = {x["enc"]: n for n, x in enumerate(y for y in stops if y["kind"] == "trainer")}
-                got = next((i for i, x in enumerate(stops) if x["map"] == COIN_MAP), 0)
+                at = stop_places(rows[str(stage)], int(stage))
                 rows[str(stage)]["ac"] = [
-                    S(coin["holds"]), S(coin["off"]),
-                    [[at[x["enc"]], S(x["to"]), S(x["from"])] for x in coin["moves"]],
-                    [at[x] for x in coin["plain"]],
-                    sum(x["kind"] == "trainer" for x in stops[:got])]
+                    S(coin["holds"]),
+                    [[-1 if x["i"] < 0 else at[x["i"]], S(x["to"]), S(x["from"]),
+                      1 if x["leaves"] else 0] for x in coin["moves"]],
+                    [at[i] for i, x in enumerate(stops) if x.get("enc") in coin["plain"]],
+                    next((at[i] for i, x in enumerate(stops) if x["map"] == COIN_MAP), -1)]
             fly = sec.get("standIn")
             if fly:
                 # core approach only: who flies while none of the six can (standin.py).
@@ -527,11 +536,7 @@ def main():
                 #  [[name, the section's name for it]] in, out, 1 the bird
                 #  learns Fly]: a party change on the way
                 # to a stop, counted through the section's legs.
-                rt = [x for leg in rows[str(stage)]["legs"] for x in leg["rt"]]
-                at, j = [], 0            # route step -> stop (the legs add heal stops)
-                for x in route_steps_by_stage[int(stage)]:
-                    while rt[j][:5] != pack_stop(x)[:5]: j += 1
-                    at.append(j); j += 1
+                at = stop_places(rows[str(stage)], int(stage))
                 bird = fly["bird"] or {}
                 rows[str(stage)]["si"] = [
                     S(bird.get("name")), S(_BG.pretty_location(bird["map"])) if bird else -1,
