@@ -1996,7 +1996,7 @@ check("every evolution stone the route finds is one the decomp places there",
       len(_stone_maps) > 0 and not _stone_map_bad, str(_stone_map_bad))
 # Where each purchase is made, worked out again from the walk: the last time the route is
 # in Celadon City before the section's first trainer, or a flight after that, marked as a
-# trip. Every balance is the money earned by that point less every purchase so far.
+# trip.
 _econ_raw = json.load(open(f"{OUT}/economy.json"))     # places as route steps; the payload has stops
 _steps_at = {s["stage"]: s["steps"] for s in _routej["stages"]}
 _in_city = [(s, i) for s, xs in _steps_at.items() for i, x in enumerate(xs)
@@ -2026,36 +2026,45 @@ for _k, _run in secs.items():
             if _s != _s2 or _rest != [_n, _trip, _left, _can] or _stops[_stop][2] != _x["map"] \
                     or (_x["what"] and _pool[_stops[_stop][1]] != _x["what"]):
                 _place_bad.append((_k, _b["what"], "stop", _s, _stop))
-    _cost = 0
     def _purse(pt): return sum(y for s, i, y in _earned if (s, i) < pt)
-    for _pt, _neg, _yen, *_ in sorted(_lines, key=lambda x: x[:2]):
-        _cost += _yen
-        if -_neg != _purse(_pt) - _cost: _place_bad.append((_k, _pt, "balance"))
-    # what the plan says to buy is paid for, and nothing it says to skip would still fit
     _bought = [(pt, yen) for pt, _, yen, can, _ in _lines if can]
     _left_at = {pt: _purse(pt) - sum(y for q, y in _bought if q <= pt) for pt in {l[0] for l in _lines}}
-    if any(_left_at[pt] < 0 for pt, _ in _bought): _place_bad.append((_k, "spends more than it has"))
-    for _pt, _, _, _can, _b in _lines:
-        if not _can and min(_left_at[q] for q in _left_at if q == _pt or q > _pt and any(q == p for p, _ in _bought)) \
+    # the money left is what following the list really leaves: never below zero, and a
+    # skipped copy takes nothing and wouldn't fit beside what is bought there and later
+    for _pt, _end in _left_at.items():
+        _now = _end + sum(y for q, y in _bought if q == _pt)
+        for _neg, _yen in sorted((l[1], l[2]) for l in _lines if l[0] == _pt and l[3]):
+            _now -= _yen
+            if -_neg != _now or _now < 0: _place_bad.append((_k, _pt, "money left", -_neg, _now))
+    for _pt, _neg, _, _can, _b in _lines:
+        if _can: continue
+        if -_neg != _left_at[_pt]: _place_bad.append((_k, _pt, "a skipped copy takes money"))
+        if min(_left_at[q] for q in _left_at if q == _pt or q > _pt and any(q == p for p, _ in _bought)) \
                 >= _b.get("unitYen", _b["yen"]): _place_bad.append((_k, _b["what"], _pt, "skipped, but affordable"))
 check("every Celadon purchase is listed at the route's last visit before it is needed, or on a marked trip",
       len(_in_city) > 0 and not _place_bad, str(_place_bad[:4]))
 # The rule on its own: what the visit can't pay for waits for a flight that can, unless
-# the battle comes first or the run walks that stretch.
+# the battle comes first or the run walks that stretch; and the money goes to the copy
+# used most, even one needed later, with the chosen six before a helper.
 _toy_route = {"stages": [
     {"stage": 15, "steps": [{"kind": "item", "path": [["CeladonCity", 0, 0]]}, {"kind": "trainer", "path": []}]},
     {"stage": 16, "steps": [{"kind": "item", "path": []}, {"kind": "item", "path": [], "fly": "PalletTown"},
                             {"kind": "trainer", "path": []}]}]}
-def _toy_at(paid, walked=()):
-    rows = [{"stage": 16, "yen": 200, "unitYen": 100, "count": 2}]
+def _toy_at(paid, walked=(), rows=((16, 200, 2, [(1, -5), (1, -5)]),)):
+    rows = [{"stage": st, "yen": y, "unitYen": y // n, "count": n, "rank": r} for st, y, n, r in rows]
     EC.place_purchases([], rows, _toy_route, paid,
                        {"16": {"standIn": {"hops": [{"to": t, "ok": False} for t in walked]}}})
-    return rows[0]["at"]
+    return [r["at"] for r in rows]
 check("a purchase waits for a flight that can pay for it, and is skipped when none can",
-      _toy_at([(0, 0, 250)]) == [[15, 0, 2, 0, 50, 1]]
-      and _toy_at([(0, 0, 150), (15, 1, 60)]) == [[15, 0, 1, 0, 50, 1], [16, 1, 1, 1, 10, 1]]
-      and _toy_at([(0, 0, 150), (16, 2, 60)]) == [[15, 0, 1, 0, 50, 1], [15, 0, 1, 0, -50, 0]]
-      and _toy_at([(0, 0, 150), (15, 1, 60)], ["PalletTown"]) == [[15, 0, 1, 0, 50, 1], [15, 0, 1, 0, -50, 0]])
+      _toy_at([(0, 0, 250)]) == [[[15, 0, 2, 0, 50, 1]]]
+      and _toy_at([(0, 0, 150), (15, 1, 60)]) == [[[15, 0, 1, 0, 50, 1], [16, 1, 1, 1, 10, 1]]]
+      and _toy_at([(0, 0, 150), (16, 2, 60)]) == [[[15, 0, 1, 0, 50, 1], [15, 0, 1, 0, 50, 0]]]
+      and _toy_at([(0, 0, 150), (15, 1, 60)], ["PalletTown"]) == [[[15, 0, 1, 0, 50, 1], [15, 0, 1, 0, 50, 0]]])
+check("the money goes to the six first, then to the move used most, whenever it is needed",
+      _toy_at([(0, 0, 100)], (), ((15, 10, 1, [(1, -3)]), (16, 100, 1, [(1, -9)])))
+      == [[[15, 0, 1, 0, 0, 0]], [[15, 0, 1, 0, 0, 1]]]
+      and _toy_at([(0, 0, 100)], (), ((15, 10, 1, [(2, -9)]), (16, 100, 1, [(1, -3)])))
+      == [[[15, 0, 1, 0, 0, 0]], [[15, 0, 1, 0, 0, 1]]])
 _needs = {v["to"]: (src, v["param"]) for src, evs in E.EVOS.items() for v in evs if v.get("param") in _SHOP}
 _stone_bad = []
 for _k, _per in secs.items():
