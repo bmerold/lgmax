@@ -1408,12 +1408,19 @@ const evoItemDone = it => it.options.some(r => DONE.has(evolveKey(str(r[1]))));
 
 /* ---- play-through progress + where-you-were, kept in this browser ---- */
 let DONE = new Set();
-try { DONE = new Set(JSON.parse(localStorage.getItem("lgmax-done") || "[]")); } catch (e) {}
+/* only string ids: an earlier build merged sync bundles unchecked, and the sync
+   Worker now refuses a push carrying anything else (issue #24) */
+try { DONE = new Set(JSON.parse(localStorage.getItem("lgmax-done") || "[]").filter(k => typeof k === "string" && k)); } catch (e) {}
 /* Manual Dex overrides: species -> true/false, layered over the route-derived
    registration so you can tick something the route doesn't collect (a Game
    Corner prize you bought) or untick one you haven't actually got yet. */
 let DEXMANUAL = {};
-try { DEXMANUAL = JSON.parse(localStorage.getItem("lgmax-dex") || "{}") || {}; } catch (e) {}
+try {
+  const d = JSON.parse(localStorage.getItem("lgmax-dex") || "{}");
+  /* booleans only, for the same reason as DONE above */
+  if (d && typeof d === "object" && !Array.isArray(d))
+    DEXMANUAL = Object.fromEntries(Object.entries(d).filter(([, v]) => typeof v === "boolean"));
+} catch (e) {}
 const saveDex = () => { try { localStorage.setItem("lgmax-dex", JSON.stringify(DEXMANUAL)); } catch (e) {} syncTouch(); };
 let MAPZOOM = "1", HIDEDONE = false;
 try { MAPZOOM = localStorage.getItem("lgmax-zoom") || "1"; } catch (e) {}
@@ -1494,6 +1501,26 @@ try {
   SYNC_KEY = localStorage.getItem("lgmax-sync-key") || "";
   PROGRESS_TS = +localStorage.getItem("lgmax-ts") || 0;
 } catch (e) {}
+/* Sync bundles arrive from the server or a pasted code, so every field is
+   untrusted (issue #24); sync/worker.js applies the same rules. Newest-wins
+   fields follow `ts`, so a timestamp far in the future would win every later
+   merge and freeze them: allow a day of clock skew, no more. */
+const SYNC_TS_SKEW_MS = 24 * 60 * 60 * 1000;
+const SYNC_MAX_ID_LEN = 512;
+const isIndex = x => Number.isSafeInteger(x) && x >= 0;
+const isPlainObject = x => x !== null && typeof x === "object" && !Array.isArray(x);
+/* a play position {sec, leg, node} of non-negative integers, or null */
+function validPlay(p){
+  if (!isPlainObject(p) || !isIndex(p.sec)) return null;
+  if ((p.leg !== undefined && !isIndex(p.leg)) || (p.node !== undefined && !isIndex(p.node))) return null;
+  return {sec: p.sec, leg: p.leg || 0, node: p.node || 0};
+}
+/* a bundle's ts if it is a sane time, else 0 (never newer than anything we hold) */
+const validTs = t => (typeof t === "number" && Number.isFinite(t) && t >= 0
+                      && t <= Date.now() + SYNC_TS_SKEW_MS) ? t : 0;
+/* an earlier build adopted any remote ts; one stored far ahead would keep every
+   newer device's choices out, so fall back to now */
+if (!validTs(PROGRESS_TS)) PROGRESS_TS = PROGRESS_TS > 0 ? Date.now() : 0;
 /* syncReady gates saves during boot; syncApplying gates them while we fold in
    a bundle pulled from elsewhere — either way a touch must not bump the clock. */
 let syncReady = false, syncApplying = false, syncPushTimer = null;
@@ -3265,8 +3292,8 @@ function notesHTML(e, heals){
 /* ================= play mode ================= */
 let PLAY = {sec: 0, leg: 0, node: 0};
 try {
-  const pp = JSON.parse(localStorage.getItem("lgmax-play") || "null");
-  if (pp && typeof pp.sec === "number") PLAY = pp;
+  const pp = validPlay(JSON.parse(localStorage.getItem("lgmax-play") || "null"));
+  if (pp) PLAY = pp;
 } catch (e) {}
 const savePlay = () => { try { localStorage.setItem("lgmax-play", JSON.stringify(PLAY)); } catch (e) {} syncTouch(); };
 
@@ -3967,31 +3994,37 @@ const syncBundle = () => ({
    Writes straight to localStorage so it doesn't re-trigger a sync of its own.
    Returns whether anything actually changed. */
 function applyBundle(b){
-  if (!b || typeof b !== "object") return false;
+  if (!isPlainObject(b)) return false;
   let changed = false;
-  for (const k of (b.done || [])) if (!DONE.has(k)){ DONE.add(k); changed = true; }
+  // A malformed field is skipped, never applied: the rest of the bundle still merges.
+  const remoteTs = validTs(b.ts);
+  if (Array.isArray(b.done))
+    for (const k of b.done)
+      if (typeof k === "string" && k && k.length <= SYNC_MAX_ID_LEN && !DONE.has(k)){ DONE.add(k); changed = true; }
   // Dex overrides merge per species (union of keys); on a conflict the bundle
   // from the newer device wins, mirroring how play/starter are resolved.
-  if (b.dex && typeof b.dex === "object"){
-    const remoteNewer = (b.ts || 0) > PROGRESS_TS;
-    const merged = remoteNewer ? {...DEXMANUAL, ...b.dex} : {...b.dex, ...DEXMANUAL};
+  if (isPlainObject(b.dex)){
+    const dex = Object.fromEntries(Object.entries(b.dex).filter(([, v]) => typeof v === "boolean"));
+    const remoteNewer = remoteTs > PROGRESS_TS;
+    const merged = remoteNewer ? {...DEXMANUAL, ...dex} : {...dex, ...DEXMANUAL};
     if (JSON.stringify(merged) !== JSON.stringify(DEXMANUAL)){ DEXMANUAL = merged; changed = true; }
   }
-  if ((b.ts || 0) > PROGRESS_TS){
-    if (b.play && typeof b.play.sec === "number"){
-      PLAY.sec = b.play.sec; PLAY.leg = b.play.leg || 0; PLAY.node = b.play.node || 0;
+  if (remoteTs > PROGRESS_TS){
+    const play = validPlay(b.play);
+    if (play){
+      PLAY.sec = play.sec; PLAY.leg = play.leg; PLAY.node = play.node;
       selectedSec = PLAY.sec; selectedLeg = PLAY.leg;
     }
     if (STARTERS.includes(b.starter)) starter = b.starter;
     if (typeof b.trading === "boolean") trading = b.trading;
-    if (b.approach === "max" || /^core:.+$/.test(b.approach || "")) approach = b.approach;
+    if (typeof b.approach === "string" && (b.approach === "max" || /^core:.+$/.test(b.approach))) approach = b.approach;
     // version switching needs a reload, so don't flip it under the user mid-session:
     // just remember a newer device's choice so the next load honours it.
     if (VERSIONS.includes(b.version) && b.version !== VER){
       try { const u = JSON.parse(localStorage.getItem("lgmax-ui") || "{}");
             u.version = b.version; localStorage.setItem("lgmax-ui", JSON.stringify(u)); } catch (e) {}
     }
-    PROGRESS_TS = b.ts; changed = true;
+    PROGRESS_TS = remoteTs; changed = true;
   } else if (changed){
     PROGRESS_TS = Date.now();  /* we hold stops the bundle lacked -> we're newest */
   }
@@ -4065,8 +4098,8 @@ async function syncPull(){
     const res = await fetch(syncUrl(), {method: "GET"});
     if (!res.ok) throw new Error("HTTP " + res.status);
     const remote = await res.json();
-    const remoteDone = new Set(remote.done || []);
-    const weAhead = (PROGRESS_TS > (remote.ts || 0)) || [...DONE].some(k => !remoteDone.has(k));
+    const remoteDone = new Set(Array.isArray(remote && remote.done) ? remote.done : []);
+    const weAhead = (PROGRESS_TS > validTs(remote && remote.ts)) || [...DONE].some(k => !remoteDone.has(k));
     syncAdopt(remote);
     if (weAhead) syncPush();  /* seed the server with what only we have */
     else syncSetStatus("synced · " + syncClock(), "ok");
