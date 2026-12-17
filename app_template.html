@@ -2832,7 +2832,7 @@ function renderSecPanel(id, leg){
   const nxt = nextIdx >= 0 ? stops[nextIdx] : null;
   stickyInfo = {
     title: `${label} · ${secDone}/${secTotal}`,
-    next: nxt ? `next: ${nextIdx + 1}. ${str(nxt[1]) || ""}${
+    next: nxt ? `next: ${nextIdx + 1}. ${stopName(nxt)}${
       planByStop[nextIdx + 1] ? " — " + planByStop[nextIdx + 1] : ""}`
       : secDone >= secTotal ? "all done — on to the next section"
       : evoItems.length && doneCount >= stops.length ? "clear the evolution call-outs below to finish"
@@ -4176,7 +4176,11 @@ function syncRerender(){
   renderPanel(ENC.find(x => x.id === selected));
   renderSecPanel(selectedSec, selectedLeg);
   renderPlay(); renderDex();
-  if (!document.getElementById("playDrawer").hidden) renderDrawer();   // otherwise drawn when opened
+  if (!document.getElementById("playDrawer").hidden){   // otherwise drawn when opened
+    const body = document.getElementById("drawerBody"), at = body.scrollTop;
+    renderDrawer();
+    body.scrollTop = at;   // a merge isn't the player asking to jump to the current step
+  }
 }
 function syncAdopt(b){
   syncApplying = true;
