@@ -2060,6 +2060,11 @@ for run, per_stage in secs.items():
             if _who not in _knows or not _held_by(_who, _at): _fly_early.append((run, _at, _who))
 check("no wild plan is led by a Pokémon the route has not handed over yet",
       not _lead_early, f"{len(_lead_early)}: {_lead_early[:4]}")
+_blown = [(run, stg, w["map"], w["lead"], r["by"]) for run, per_stage in secs.items()
+          for stg, sec in per_stage.items() if sec for w in sec["wildPlan"] for r in w["rows"]
+          if r["by"] and _SEC.self_ko(MOVE_BY_NAME[r["by"]])]
+check("no wild plan knocks out its own leader with Self-Destruct or Explosion",
+      not _blown, f"{len(_blown)} rows on {len({x[:3] for x in _blown})} maps: {_blown[:3]}")
 check("every flight names a Pokémon in hand that knows Fly, or a stand-in",
       not _fly_early, f"{len(_fly_early)}: {_fly_early[:4]}")
 # Each of Oak's aides hands his item over only at a number of caught species (his
