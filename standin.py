@@ -244,10 +244,14 @@ def plan(result, route, avail, names, battle_key, pc_on_walk):
             t, how, ins, outs = e
             if run.walk[t][0] != s: continue
             for r in outs: form[r] = name(r, s)
+            # a catch is still what the route names there, not what the section trains it into
+            if how != "pc": form.update({r: n for n in sorted(received(run.walk[t][2], names))
+                                         if (r := C.line_root(names[n])) in ins})
             rec["events"].append({
                 "i": run.walk[t][1], "how": how, "at": run.pc[t][0] if how == "pc" else None,
                 "in": [{"name": form.get(r, name(r, s)), "as": name(r, s)} for r in sorted(ins)],
                 "out": listed(outs, s), "teach": e is met})
-            for r in ins: form.pop(r, None)
-            if how == "boxed": form.update({r: name(r, s) for r in ins})
+            if how == "boxed": form = {**{r: name(r, s) for r in ins}, **form}
+            else:
+                for r in ins: form.pop(r, None)
     return out

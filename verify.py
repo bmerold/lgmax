@@ -745,6 +745,8 @@ def _play_party(run):
             for e in (e for e in mine if e["how"] != "pc"):
                 got = {line(n["name"]) for n in e["in"]}
                 if got - _fly_gives(x): bad.append((s, i, "not handed over here", e))
+                if x.get("species") and not {n["name"] for n in e["in"]} <= {str(n).split(" (")[0] for n in x["species"]}:
+                    bad.append((s, i, "not the name it is caught under", e))
                 if e["how"] == "joins": party = party | got
                 elif len(party) < 6: bad.append((s, i, "boxed with a seat free", e))
             needs(log.get(_SEC.R.battle_key(x["enc"].split(":")[-1]), set()) if x.get("enc") else (), "fight")
