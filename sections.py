@@ -846,7 +846,6 @@ def move_value(pm, move, opponents, badges):
 # stuck on that Pokemon, and this model has to carry it forward rather than
 # quietly handing the Pokemon four fresh moves next section.
 MOVE_DELETER_STAGE = 21     # Fuchsia City House 3
-RELEARNER_STAGE = 28        # the Move Maniac, Two Island House
 
 HM_HELD = defaultdict(set)  # line root -> HM moves it is stuck with, this run
 def reset_hm_held():
@@ -876,20 +875,18 @@ def move_recovery(species, move, level, stage):
     Returns (rank, label); a lower rank is cheaper to give up. The Move Maniac
     on Two Island (a Big Mushroom, or two Tiny ones) relearns **level-up moves
     only** -- `GetMoveRelearnerMoves` walks `gLevelUpLearnsets` and nothing
-    else -- and he is not reachable until the Sevii Islands. A single-use TM
-    move is simply gone.
+    else -- and the route finds one mushroom, so no plan counts on him
+    (optimize._levelup_pool). A single-use TM move is simply gone.
     """
     if move in HM.HM_MOVE.values():
         return (0, "HMs are reusable — it goes straight back on")
     levelup = move in E.learnable_by(species, level)
-    if levelup and stage >= RELEARNER_STAGE:
-        return (0, "relearnable now from the Move Maniac on Two Island")
     rep = REPEATABLE_TM.get(move)
     if rep and stage >= rep[1]:
         return (1, f"{rep[0].replace('ITEM_', '')} can be bought again")
     if levelup:
-        return (2, "a level-up move — the Move Maniac on Two Island can put it "
-                   "back once you reach the Sevii Islands")
+        return (2, "a level-up move — only the Move Maniac on Two Island can put it back, "
+                   "and the route finds one Big Mushroom to pay him")
     if move in SCARCE:
         return (3, f"{SCARCE[move]['item'].replace('ITEM_', '')} is single-use — gone for good")
     return (2, "not re-obtainable in this run")

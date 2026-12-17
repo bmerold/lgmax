@@ -1723,8 +1723,8 @@ check("no HM move leaves a Pokemon before the Move Deleter",
 
 # Every move shown, from a Pokemon's first fielding on, is one it can have there. A level-up
 # move: among the last four at the level it was obtained (GiveBoxMonInitialMoveset,
-# src/pokemon.c), learnt since by the form shown or an earlier one, or back from the Move
-# Maniac (section 28). A TM or HM move: on one of those forms' lists, its item in hand.
+# src/pokemon.c) or learnt since by the form shown or an earlier one. No plan counts on the
+# Move Maniac. A TM or HM move: on one of those forms' lists, its item in hand.
 import training_cost as _TC
 import build_graph as _BG
 _TM_ITEM = {mv: item for item, mv in _BG.TMHM_MOVE.items()}
@@ -1737,7 +1737,6 @@ def _could_have(sp, level, stage, mv, src):
             t.startswith(item.replace("ITEM_", "") + "_") for f in forms for t in E.TMHM.get(f, []))
     if src.split()[0] not in ("start", "Lv"):
         return stage >= 28 and mv.replace("MOVE_", "") in E.TUTOR.get(sp, [])
-    if stage >= _SEC.RELEARNER_STAGE and mv in E.learnable_by(sp, level): return True
     caught = sp
     while (av.get(caught) or {}).get("kind") == "evolution": caught = av[caught]["from"]
     got = min(_TC.obtained_level(caught, av), level)
@@ -1773,12 +1772,12 @@ check("no single-use TM move comes back after its Pokemon dropped it",
       not _regained, f"{len(_regained)}: {_regained[:4]}")
 
 # The same for a Pokemon's own moves: it learns each at one level, and only the Move
-# Maniac on Two Island (section 28) gives one back. So a level-up move that is new to a
-# line's moveset must have been learnt since the line was last fielded.
+# Maniac on Two Island gives one back, for a mushroom no plan counts on. So a level-up
+# move that is new to a line's moveset must have been learnt since it was last fielded.
 _relearned = []
 for run, per in secs.items():
     _was = {}
-    for st in sorted(int(k) for k, sec in per.items() if sec and int(k) < _SEC.RELEARNER_STAGE):
+    for st in sorted(int(k) for k, sec in per.items() if sec):
         for t in per[str(st)]["team"]:
             root = C.line_root(t["species"])
             level, knew = _was.get(root, (None, ()))
@@ -1788,7 +1787,7 @@ for run, per in secs.items():
                 if src[0] == "start" or int(src[1]) <= level:
                     _relearned.append((run, st, t["name"], mv["name"]))
             _was[root] = (t["level"], [mv["name"] for mv in t["moves"]])
-check("no level-up move comes back before the Move Maniac once a Pokemon let it go",
+check("no level-up move comes back once a Pokemon let it go",
       not _relearned, f"{len(_relearned)}: {_relearned[:4]}")
 
 # ------------------------------------------------------------------ abilities

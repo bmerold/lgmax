@@ -86,8 +86,6 @@ def tm_allowed(move, species, stage=None):
         return False                           # taught, then dropped: the copy is spent
     return C.line_root(species) in owners
 
-MOVE_MANIAC_STAGE = 28   # Two Island; relearns any level-up move for a mushroom
-
 def _avail():
     if not _AVAIL_CACHE:
         _AVAIL_CACHE.update(P.full_availability())
@@ -108,10 +106,10 @@ def _levelup_pool(species, level, stage):
     crowded out by the time you catch it (a wild Dugtrio's Tri Attack) is
     simply gone. From there it learns each new move as it levels, by whatever
     form is active at that level, so an evolved form's level-1-only moves
-    (Gyarados's Thrash) never appear either. Only the Two Island Move Maniac
-    (stage 28) restores any of it."""
-    if stage >= MOVE_MANIAC_STAGE:
-        return E.learnable_by(species, level)
+    (Gyarados's Thrash) never appear either. The Two Island Move Maniac could restore
+    one, but he takes a Big Mushroom or two Tiny ones per move
+    (data/maps/TwoIsland_House/scripts.inc) and the route finds a single Big one
+    (Pokemon Tower 5F), so no plan counts on him: that one is the player's to spend."""
     av = _avail()
     global _TO_HOP
     if _TO_HOP is None:
@@ -191,11 +189,9 @@ def own_moves(species, level, stage):
     """Moves this specimen has without spending a TM: by level-up (as it actually
     levelled) and, from Two Island on, the move tutors. A single-copy TM's owner
     rule must not take these away -- an Alakazam learns Psychic by level whoever
-    holds TM29, and a Pikachu held to L26 keeps its own Thunderbolt. Before the Move
-    Maniac, one the run has already let go (FORGOT) can come back only by a TM."""
-    out = set(_levelup_pool(species, level, stage))
-    if stage < MOVE_MANIAC_STAGE:
-        out -= FORGOT.get(C.line_root(species), frozenset())
+    holds TM29, and a Pikachu held to L26 keeps its own Thunderbolt. One the run has
+    already let go (FORGOT) can come back only by a TM."""
+    out = set(_levelup_pool(species, level, stage)) - FORGOT.get(C.line_root(species), frozenset())
     if stage >= 28:
         out.update("MOVE_" + t for t in E.TUTOR.get(species, []))
     return out

@@ -167,7 +167,8 @@ JSON in `data/`. `tour.py` runs before `sections.py`, so `sections.py` may read 
   `tm_allowed` never offers one the line has dropped again. `optimize.FORM` carries the form the
   same way: `candidates` offers no earlier form of a line already fielded evolved. `optimize.FORGOT`
   does it for level-up moves: `own_moves` leaves out what a fielded line had learnt and was not shown
-  with, until the Move Maniac (a free slot pushes nothing out: `keep_known` fills it; a TM can still bring one back, labelled and billed as the TM). All are
+  with (a free slot pushes nothing out: `keep_known` fills it; a TM can still bring one back,
+  labelled and billed as the TM). The Move Maniac isn't used: the route finds one mushroom. All are
   per-run state: `reset_hm_held` clears them and `_solve_run`'s snapshots restore them. Pass 1 and the core's
   measuring run have no owner plan, so they record nothing.
 - **Nothing fights before the route hands it over.** An in-game trade waits for the Pokémon it asks
