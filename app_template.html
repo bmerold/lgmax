@@ -1172,7 +1172,7 @@ let approach = "max";
 let CORE_OPTS = _vd().coreOptions || {};
 /* coreOptions[mode][starter][i] = {s: section rows, team: [name idx], tm: TM plan,
    c: {group: option name}, sum: [lines, training, battle, faints, unanswered, leagueLv,
-   sectionsNeedingAnHmHelper]}
+   sectionsNeedingAnHmHelper, leagueWinPercent, handPicked]}
    (compact.py) -- the League-viable sixes offered for this run, best first. */
 const coreList = () => (CORE_OPTS[tradeKey()] || {})[starter] || [];
 const coreSig = o => o.team.map(str).join("+");
@@ -1610,7 +1610,7 @@ function renderCorePick(){
   el.innerHTML = `<span class="starter-l">Pick your six</span><div class="core-opts">` +
     L.map((o, i) => `<button class="core-opt" data-core="${i}" aria-pressed="${i === cur}">
       <b>${o.team.map(n => esc(str(n))).join(" · ")}</b>
-      <span>${o.sum[0]} lines · ~${o.sum[1].toLocaleString()} training turns · ${o.sum[3]} faint${o.sum[3] === 1 ? "" : "s"} · League at Lv ${o.sum[5]} · ${o.sum[6] ? `an HM helper in ${o.sum[6]} section${o.sum[6] === 1 ? "" : "s"}` : "carries every HM itself"}${i === best ? ` <em>least turns</em>` : ""}</span>
+      <span>${o.sum[0]} lines · ~${o.sum[1].toLocaleString()} training turns · ${o.sum[3]} faint${o.sum[3] === 1 ? "" : "s"} · League at Lv ${o.sum[5]} (wins ${o.sum[7]}%) · ${o.sum[6] ? `an HM helper in ${o.sum[6]} section${o.sum[6] === 1 ? "" : "s"}` : "carries every HM itself"}${i === best ? ` <em>least turns</em>` : ""}${o.sum[8] ? ` <em>picked from the League tab</em>` : ""}</span>
     </button>`).join("") + `</div>`;
 }
 

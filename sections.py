@@ -18,7 +18,7 @@ The only mid-dungeon healing spots in FRLG, per the game's scripts
     Seven Island house — post-game
 Notably Rocket Hideout has none, so its whole basement is one continuous run.
 """
-import json, os, sys, math, re, collections
+import json, os, random, sys, math, re, collections
 from collections import defaultdict
 import engine as E
 import progression as P
@@ -2656,13 +2656,15 @@ LAST_SOLVE = {}
 def solve_section(stage, encs, starter, avail, tm_value=None, carry=None, moon_used=None,
                   level_override=None, heal_override=None, train_roster=None, plan=None,
                   bill_weight=1.0, core=None, specialists=True, skip_hms=frozenset(),
-                  hm_helpers=(), member_levels=None):
+                  hm_helpers=(), member_levels=None, replay_seed=None):
     """One section's party. `core` (the core approach) is a list of species that
     are always fielded -- never pruned, swapped or evicted for an HM carrier --
     and `specialists` says whether anything else may join them for this section.
     `member_levels` (species -> level) fields those members at their own level
     instead of the section's: a core line is as far as its own XP has taken it,
-    and a newcomer joins at the level it was caught, not ground to the team's."""
+    and a newcomer joins at the level it was caught, not ground to the team's.
+    `replay_seed` reports that real-roll replay of the chosen party instead of its
+    typical outcome (core.league_replays); the choice itself is unaffected."""
     st = P.STAGE_BY_ID[stage]
     # level_override lets the recommended-level calculator try a candidate level
     # without touching the progression curve; badges stay stage-based.
@@ -2901,7 +2903,8 @@ def solve_section(stage, encs, starter, avail, tm_value=None, carry=None, moon_u
     if use_s:
         history.extend(swaps)
     final = run_section(team, battles, badges, heal_idx, tm_value, carry=carry,
-                        stage=stage)
+                        stage=stage,
+                        rng=None if replay_seed is None else random.Random(replay_seed))
     # what a replay needs to fight this section again with the chosen party
     # (league_sets' random-roll trials); in-process only, never serialized
     LAST_SOLVE.update(team=team, battles=battles, badges=badges,
@@ -3495,7 +3498,11 @@ def _worker_core_pick(args):
     K.bind(sys.modules[__name__])
     starter, trading, picks, counts, _tm_value = args
     _core_mode(trading, picks, counts)
-    return trading, starter, K.choose_cores(starter, _AVAIL_TABLE)
+    # a six the solver found too, in whatever order, is offered once: as the pick
+    picked = K.picked_sixes(starter, trading)
+    mine = [set(t) for t in picked]
+    return trading, starter, [t for t in K.choose_cores(starter, _AVAIL_TABLE)
+                              if set(t) not in mine] + picked
 
 def _league_log(result):
     """The League section's battle log of a solved run (stage keys may be ints or,
@@ -3528,7 +3535,8 @@ def _worker_core_solve(args):
     result = K.solve_core_run(starter, team, _AVAIL_TABLE)
     build_party_plans(result, _AVAIL_TABLE)
     return trading, starter, idx, {"team": team, "picks": own, "result": result,
-                                   "tmPlan": plan}
+                                   "tmPlan": plan,
+                                   "picked": team in K.picked_sixes(starter, trading)}
 
 def _run_starters(fn, arglist):
     """Fan the per-starter solves across forked workers, results in input order.
@@ -3734,6 +3742,7 @@ if __name__ == "__main__":
                 "faints": sum(sec["faints"] for sec in live),
                 "unanswered": sum(sec["unanswered"] for sec in live),
                 "leagueLevel": max((sec["level"] for sec in live), default=0),
+                "clearRate": (result.get(TAC.LEAGUE_STAGE) or {}).get("clearRate", 0.0),
                 # sections where an HM rides on someone outside the six
                 "hmHelped": sum(1 for sec in live
                                 if any(h.get("species") and C.line_root(h["species"])
@@ -3749,7 +3758,8 @@ if __name__ == "__main__":
         for mode in core_options:
             for st in core_options[mode]:
                 ranked = [o for _i, o in sorted(core_options[mode][st], key=lambda io: io[0])]
-                clean = [o for o in ranked if o["summary"]["unanswered"] == 0]
+                clean = [o for o in ranked if o["summary"]["unanswered"] == 0
+                         and o["summary"]["clearRate"] >= K.LEAGUE_RATE]
                 dropped = len(ranked) - len(clean)
                 if dropped:
                     print(f"  [{mode}] {st}: dropped {dropped} six(es) whose run wipes", flush=True)
@@ -3761,7 +3771,10 @@ if __name__ == "__main__":
                     print(f"  [{mode}] {st}: dropped {len(clean) - len(busy)} six(es) "
                           f"with a line the League never uses", flush=True)
                 clean = busy
-                core_options[mode][st] = clean[:K.CORE_OPTIONS]
+                # a hand-picked six is offered on top of the solver's own
+                picked = [o for o in clean if o["picked"]]
+                core_options[mode][st] = ([o for o in clean if not o["picked"]][:K.CORE_OPTIONS]
+                                          + picked)
     O.set_allow_trade(False)
     C.load_commitments(f"{OUT}/commitments.json")
     with open(f"{OUT}/sections.json", "w") as f:

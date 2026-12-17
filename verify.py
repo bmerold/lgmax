@@ -566,13 +566,19 @@ def _chain(sp):
     out = [sp]
     while out[0] in pre: out.insert(0, pre[out[0]])
     return out
+# a six picked by hand from the League tab may lean on a helper for an HM (the
+# section guards above still demand every obstacle HM on each party), so only
+# the solver's own sixes must learn them all
+_core_picked = {f"core{i}/{m}/{s}" for m, by in _core_raw.items()
+                for s, opts in by.items() for i, o in enumerate(opts) if o.get("picked")}
 for _sk, _team in CORE_TEAMS.items():
         _s = _sk.split("/")[-1]
         _roots = {C.line_root(t) for t in _team}
         if (len(_team) != 6 or C.starter_of(_team[0]) != _s
                 or any(t in _birds for t in _team)
-                or not all(any(HMG.can_learn(f, mv) for t in _team for f in _chain(t))
-                           for mv in _route_hms)):
+                or (_sk not in _core_picked
+                    and not all(any(HMG.can_learn(f, mv) for t in _team for f in _chain(t))
+                                for mv in _route_hms))):
             _core_bad.append(_sk)
         seen, prev_lv = set(), 0
         for _st in sorted(CORE_RUNS.get(_sk, {}), key=int):
@@ -612,7 +618,8 @@ for _sk, _team in CORE_TEAMS.items():
 # LGMAX_APPROACHES="max" skips pass 3 (sections.py), so the core must exist only
 # when it was asked for -- the same switch sections.py reads
 _core_built = "core" in os.environ.get("LGMAX_APPROACHES", "max core").split()
-check("each core is six lines: the starter's, no bird, every route HM learnable inside it",
+check("each core is six lines: the starter's, no bird, every route HM learnable inside it "
+      "(a hand-picked one may use helpers)",
       (bool(CORE_TEAMS) or not _core_built) and not _core_bad, str(_core_bad[:4]))
 _core_n = collections.Counter("/".join(k.split("/")[1:]) for k in CORE_TEAMS)
 check("every run offers at least two League-viable cores to choose from",
@@ -647,6 +654,21 @@ for _sk, _team in CORE_TEAMS.items():
         _core_rot.append((_sk, len(helper_lines), sorted(helped)))
 check("a core run keeps one HM helper per field move it can't carry, not a new one each section",
       not _core_rot, str(_core_rot[:3]))
+
+# The League level is the one the real-roll replays accept (core.league_replays):
+# set from the typical run alone, most offered sixes won under 90% of replays.
+import core as _K
+_core_weak = [(k, (CORE_RUNS[k].get(str(_K.TAC.LEAGUE_STAGE)) or {}).get("clearRate"))
+              for k in CORE_TEAMS
+              if (CORE_RUNS[k].get(str(_K.TAC.LEAGUE_STAGE)) or {}).get("clearRate", 0)
+              < _K.LEAGUE_RATE]
+check("every offered core wins at least 90% of its League replays at the guide's level",
+      not _core_weak, str(_core_weak[:4]))
+_want_picked = {(m, s): _K.picked_sixes(s, m == "yes") for m, by in _core_raw.items() for s in by}
+_lost_picked = [(m, s, t) for (m, s), ts in _want_picked.items() for t in ts
+                if t not in [o["team"] for o in _core_raw[m][s]]]
+check("every hand-picked six made it into the guide", not _core_built or not _lost_picked,
+      str(_lost_picked[:2]))
 
 # Every line of an offered six earns its seat in the League it was picked for: a
 # line never sent in there (or only by Explosion) still eats a sixth of the
