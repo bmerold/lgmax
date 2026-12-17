@@ -40,10 +40,11 @@ self.addEventListener("install", e => {
 /* An older worker's cache stays until store() has a full replacement for it. */
 self.addEventListener("activate", e => e.waitUntil(self.clients.claim()));
 
-function cachePut(req, res) {
+function cachePut(e, res) {
   if (res && res.ok && res.type === "basic") {
     const copy = res.clone();
-    caches.open(CACHE).then(c => c.put(req, copy));
+    const put = caches.open(CACHE).then(c => c.put(e.request, copy)).catch(() => {});
+    try { e.waitUntil(put); } catch (_) {}   /* too late to ask after a background refresh */
   }
   return res;
 }
@@ -103,12 +104,12 @@ self.addEventListener("fetch", e => {
   }
   if (isData(req.url)) {
     e.respondWith(caches.match(req).then(cached => cached ||
-      fetch(req).then(res => isGoodData(res) ? cachePut(req, res) : res)));
+      fetch(req).then(res => isGoodData(res) ? cachePut(e, res) : res)));
     return;
   }
   // Shell assets: cache-first, refreshed in the background (stale-while-revalidate).
   e.respondWith(caches.match(req).then(cached => {
-    const network = fetch(req).then(res => cachePut(req, res)).catch(() => cached);
+    const network = fetch(req).then(res => cachePut(e, res)).catch(() => cached);
     return cached || network;
   }));
 });

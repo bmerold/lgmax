@@ -261,8 +261,9 @@ See `docs/` for the working notes behind each of these.
 `index.html` is ~0.3 MB and carries the names of its data files. At boot it fetches the shared
 art and your version's guide; the core sixes load when you pick that approach, and the League
 sixes when you open that tab. Each name includes a hash of the file's content, so a page can
-only read the data it was built with. A deploy removes the previous files, and a page still
-open from before it asks you to reload.
+only read the data it was built with. A deploy keeps the previous build's files for one more
+deploy, because the CDN can serve the old page for a while, and removes older ones. A page that
+old asks you to reload.
 
 After the page opens, the service worker stores the rest in the background (both versions, the
 core sixes and the League), so all of it works offline once that finishes. With the browser's

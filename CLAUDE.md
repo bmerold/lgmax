@@ -47,11 +47,14 @@ JSON in `data/`. `tour.py` runs before `sections.py`, so `sections.py` may read 
 - **The page fetches its data; it isn't inlined.** `split_payload.py` lists the parts (shared, each
   version, its core sixes per trading choice, its League sixes) and names each by content hash;
   `app.html` carries those names, which is what keeps an old page off new positional arrays. Never
-  fetch a part by a fixed name. In the app, the boot waits for `shared` + the version (+ the cores
-  on a core run); `ensureCore()` runs after anything that changes `approach` or `trading`, and the
-  League loads when its tab opens. A 404 means the page is from an older build (offer a reload);
-  anything else offers a retry. `pwa/sw.js` `store()` swaps the stored page and its data as a set.
-  Index + boot data must stay under 20 MB raw. The page needs a server: `file://` can't fetch.
+  fetch a part by a fixed name. The boot waits for `shared` + the version (+ the sixes on a core
+  run, which may fail alone); a version that can't load falls back to a stored one, and `savedVer`
+  keeps the player's choice so the fallback is never saved or synced. Fetch a version or the sixes
+  before saving the pick. `ensureCore()` runs after anything that changes `approach` or `trading`;
+  the League loads when its tab opens. `deploy.sh` keeps the previous build's files for one more
+  deploy; a 404 means the page is older still (offer a reload), anything else offers a retry.
+  `pwa/sw.js` `store()` swaps the stored page and its data as a set. Index + boot data must stay
+  under 20 MB raw. The page needs a server: `file://` can't fetch.
 - **`sections.py` is the largest module and does the most** (moveset choice, HM assignment, the
   section simulator, dex/wild plans). Add to it carefully; a new concern probably wants its own
   function, and the `assign_hms` loop mutates a shared `uncovered` list — guard every `.remove`.

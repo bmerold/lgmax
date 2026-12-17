@@ -12,8 +12,9 @@ the page (app-data/<part>.<hash>.json) and app_template.html fetches what it use
 
 Records are positional arrays and pool indices, so a page must never read data from
 another build. The hash in each name is of the file's content and the page carries the
-exact names it was built with: a page from an older build asks for a name that is gone
-and gets a 404, which the app answers with "reload", never the wrong data.
+exact names it was built with. deploy.sh keeps the previous build's files for one more
+deploy, because the CDN can serve the previous page for a while; an older page asks for a
+name that is gone and gets a 404, which the app answers with "reload".
 """
 import hashlib
 import os
@@ -41,15 +42,17 @@ def split(payload):
 
 def write(payload, outdir=PARTS_DIR):
     """Write every part, replacing the last build's, and return the manifest the page
-    inlines: {versions, defaultVersion, files: {part name: path}}."""
+    inlines: {versions, defaultVersion, files: {part name: path}, sizes: {part name:
+    bytes}} (sizes are for the loading bar)."""
     shutil.rmtree(outdir, ignore_errors=True)
     os.makedirs(outdir)
-    files = {}
+    files, sizes = {}, {}
     for name, data in split(payload).items():
         text = script_json.dumps(data)
         digest = hashlib.sha256(text.encode()).hexdigest()[:HASH_LEN]
+        sizes[name] = len(text)     # ASCII: json.dumps escapes the rest
         files[name] = f"{PARTS_DIR}/{name}.{digest}.json"
         with open(os.path.join(outdir, os.path.basename(files[name])), "w") as f:
             f.write(text)
     return {"versions": payload["versions"], "defaultVersion": payload["defaultVersion"],
-            "files": files}
+            "files": files, "sizes": sizes}
