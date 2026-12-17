@@ -55,5 +55,13 @@ other device.
   plus `localhost:8000` for local testing. If you host the app elsewhere, add
   that origin to `ALLOWED_ORIGINS` in `worker.js` and redeploy.
 - To wipe a key server-side: `npx wrangler kv key delete --binding LGMAX "<key>"`.
-- Free-tier KV limits (100k reads/day, 1k writes/day) are far beyond a single
-  player's use; the app debounces writes so a run costs a handful of them.
+- Free-tier KV allows 100k reads and 1k writes a day, shared by everyone using the
+  Worker. The app sends a burst of changes as one save (30 s after the last one, at
+  most 5 min after the first, or on leaving the page), and the Worker skips the
+  write when nothing changed.
+- Saves are rate limited per address and per sync key (the `ratelimits` blocks in
+  `wrangler.toml`, wrangler 4.36 or later). Over the limit the Worker answers 429
+  and the app tries again later. The address is only used as a short-lived counter
+  in Cloudflare's limiter and is never stored. If a deploy is refused because of
+  these blocks, delete them: the Worker runs without them.
+- Tests: `node --test sync/worker.test.mjs` from the repo root.
