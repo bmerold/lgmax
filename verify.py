@@ -2796,6 +2796,13 @@ for _nm, _modes in _itin.items():
                 _prev = _s[1]
 check("every grind itinerary segment is well-formed and in order",
       bool(_itin) and not _bad_seg, str(_bad_seg[:4]))
+_KO_NAMES = {m["name"] for m in E.MOVES.values() if m["effect"] == "EXPLOSION"}
+_ko_grind = [(_nm, _mode, _tg, _s["from"])
+             for _nm, _modes in json.load(open(f"{OUT}/training_{E.VERSION}.json"))["itineraries"].items()
+             for _mode, _tgs in _modes.items() for _tg, _segs in _tgs.items() for _s in _segs
+             if _KO_NAMES & {_s["move"], *(_m[3] for _m in _s["mons"])}]
+check("no grind plan farms with a move that faints its user",
+      not _ko_grind, f"{len(_ko_grind)}: {_ko_grind[:4]}")
 _it_missing = [E.SPECIES[_sp]["name"] for _sp in av
                if _sp in E.SPECIES
                and (E.SPECIES[_sp]["name"] not in _itin

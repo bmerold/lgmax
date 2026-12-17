@@ -240,7 +240,9 @@ def build_pool(species, level, stage, toggle):
             if toggle == "renew" and not _tm_renewable(item):
                 continue
             moves.add(mv)
-    return list(moves)
+    # a move that faints its user earns nothing: Cmd_getexp skips a Pokemon at 0 HP
+    # (src/battle_script_commands.c)
+    return [mv for mv in moves if E.MOVES[mv]["effect"] != "EXPLOSION"]
 
 
 def _ungrindable(node):
