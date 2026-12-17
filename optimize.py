@@ -35,33 +35,42 @@ def set_tm_plan(scarce, owners):
 
 # line root -> {one-copy TM move taught this run: is it still in the moveset?}
 TAUGHT = {}
-# line root -> the form the run last fielded
+# line root -> the form the run last fielded, and the moves it was shown with
 FORM = {}
+KNOWN = {}
+# line root -> the level-up moves it has passed up: learnt by then, but not in the moveset
+FORGOT = {}
 
 def remember_team(team, stage):
     """Record a solved section's party, [(species, level, moves)], for the sections
-    after it: the form each line has reached, and which spent TMs are still with their
-    Pokemon. Teaching one uses up the item (ItemUseCB_TMHM, src/party_menu.c), so a
-    move that leaves the moveset is gone, for the line's evolved forms too. The
-    measuring passes have no owner plan and leave every TM open, so they record
-    nothing."""
+    after it: the form and moves each line has, the level-up moves it let go, and
+    which spent TMs are still with their Pokemon. Teaching one uses up the item
+    (ItemUseCB_TMHM, src/party_menu.c), so a move that leaves the moveset is gone, for
+    the line's evolved forms too. Only a full moveset pushes one out: with a slot
+    free, sections.keep_known has already put it back. The measuring passes have no
+    owner plan and leave every TM open, so they record nothing. That includes forms:
+    those passes only price TMs and pick the one-time choices, and no guide shows
+    their parties."""
     if not TM_OWNER: return
     for species, level, moves in team:
         line, own = C.line_root(species), own_moves(species, level, stage)
         rec = {mv: mv in moves for mv in TAUGHT.get(line, {})}
         rec.update({mv: True for mv in moves if mv in SCARCE_TM and mv not in own})
         TAUGHT[line] = rec
-        FORM[line] = species
+        FORM[line], KNOWN[line] = species, tuple(moves)
+        FORGOT[line] = frozenset(_levelup_pool(species, level, stage)) - set(moves)
     _pool_cache.clear()
 
 def memory():
     """The record so far, to hand back to set_memory."""
-    return dict(TAUGHT), dict(FORM)
+    return dict(TAUGHT), dict(FORM), dict(FORGOT), dict(KNOWN)
 
-def set_memory(taught=(), form=()):
+def set_memory(taught=(), form=(), forgot=(), known=()):
     """Put the record back to an earlier point of the run (none starts a new one)."""
     TAUGHT.clear(); TAUGHT.update(taught)
     FORM.clear(); FORM.update(form)
+    FORGOT.clear(); FORGOT.update(forgot)
+    KNOWN.clear(); KNOWN.update(known)
     _pool_cache.clear()
 
 def tm_allowed(move, species, stage=None):
@@ -156,13 +165,13 @@ def move_pool(species, level, stage):
     key = (species, level, stage)
     if key in _pool_cache: return _pool_cache[key]
     moves = learnable(species, level, stage)
-    own = own_moves(species, level, stage)
+    own, taught = own_moves(species, level, stage), machine_moves(species, stage)
     dmg = []
     for mv in moves:
         m = E.MOVES.get(mv)
         if not m: continue
         if m["effect"] in E.UNUSABLE_EFFECTS: continue
-        if mv not in own and not tm_allowed(mv, species, stage): continue
+        if mv not in own and not (mv in taught and tm_allowed(mv, species, stage)): continue
         if m["power"] > 0 or m["effect"] in ("DRAGON_RAGE", "SONICBOOM",
                                              "LEVEL_DAMAGE", "PSYWAVE", "SUPER_FANG"):
             dmg.append(mv)
@@ -171,25 +180,27 @@ def move_pool(species, level, stage):
 
 def setup_pool(species, level, stage, is_setup):
     """The stat-boosting moves (tactics.is_setup) this species could know here."""
-    own = own_moves(species, level, stage)
+    own, taught = own_moves(species, level, stage), machine_moves(species, stage)
     return sorted(mv for mv in learnable(species, level, stage)
                   if mv in E.MOVES and is_setup(mv)
-                  and (mv in own or tm_allowed(mv, species, stage)))
+                  and (mv in own or mv in taught and tm_allowed(mv, species, stage)))
 
 def own_moves(species, level, stage):
     """Moves this specimen has without spending a TM: by level-up (as it actually
     levelled) and, from Two Island on, the move tutors. A single-copy TM's owner
     rule must not take these away -- an Alakazam learns Psychic by level whoever
-    holds TM29, and a Pikachu held to L26 keeps its own Thunderbolt."""
+    holds TM29, and a Pikachu held to L26 keeps its own Thunderbolt. Before the Move
+    Maniac, one the run has already let go (FORGOT) can come back only by a TM."""
     out = set(_levelup_pool(species, level, stage))
+    if stage < MOVE_MANIAC_STAGE:
+        out -= FORGOT.get(C.line_root(species), frozenset())
     if stage >= 28:
         out.update("MOVE_" + t for t in E.TUTOR.get(species, []))
     return out
 
-def learnable(species, level, stage):
-    """Every move this species could know at this point, damaging or not:
-    level-up moves learned by `level`, plus TMs/HMs/tutor moves obtainable by `stage`."""
-    moves = set(_levelup_pool(species, level, stage))
+def machine_moves(species, stage):
+    """The moves this species could be taught from the TMs and HMs found by `stage`."""
+    moves = []
     tms = G.tm_moves_by_stage(stage)
     for item in E.TMHM.get(species, []):
         const = "ITEM_" + item.split("_")[0] if item.startswith(("TM", "HM")) else None
@@ -204,9 +215,16 @@ def learnable(species, level, stage):
             # (tm_moves_by_stage) would teach it a stage early. Gate HMs on
             # HM_STAGE; ordinary TMs stay gated on the item.
             if stage >= P.HM_STAGE.get(mv.replace("MOVE_", ""), 99):
-                moves.add(mv)
+                moves.append(mv)
         elif mv in tms:
-            moves.add(mv)
+            moves.append(mv)
+    return moves
+
+def learnable(species, level, stage):
+    """Every move this species could know at this point, damaging or not:
+    level-up moves learned by `level`, plus TMs/HMs/tutor moves obtainable by `stage`."""
+    moves = set(_levelup_pool(species, level, stage))
+    for mv in machine_moves(species, stage): moves.add(mv)
     if stage >= 28:      # Move tutors live on Two Island (post-Blaine)
         for t in E.TUTOR.get(species, []):
             mv = "MOVE_" + t

@@ -1679,13 +1679,33 @@ for run, per in secs.items():
             _dropped[root] |= _knows.get(root, set()) - now
             for mv in t["moves"]:
                 rec = _scarce_tm.get(MOVE_BY_NAME.get(mv["name"]))
-                if (rec and mv["name"] in _dropped[root] and mv["src"].startswith("TM")
+                if (rec and mv["name"] in _dropped[root]
+                        and MOVE_BY_NAME[mv["name"]] not in _O.own_moves(t["species"], t["level"], st)
                         and st < rec.get("shopStage", 99)):
                     _regained.append((run, st, t["name"], mv["name"]))
             _knows[root] = now
             _dropped[root] -= now
 check("no single-use TM move comes back after its Pokemon dropped it",
       not _regained, f"{len(_regained)}: {_regained[:4]}")
+
+# The same for a Pokemon's own moves: it learns each at one level, and only the Move
+# Maniac on Two Island (section 28) gives one back. So a level-up move that is new to a
+# line's moveset must have been learnt since the line was last fielded.
+_relearned = []
+for run, per in secs.items():
+    _was = {}
+    for st in sorted(int(k) for k, sec in per.items() if sec and int(k) < _SEC.RELEARNER_STAGE):
+        for t in per[str(st)]["team"]:
+            root = C.line_root(t["species"])
+            level, knew = _was.get(root, (None, ()))
+            for mv in t["moves"]:
+                src = mv["src"].split()
+                if level is None or mv["name"] in knew or src[0] not in ("Lv", "start"): continue
+                if src[0] == "start" or int(src[1]) <= level:
+                    _relearned.append((run, st, t["name"], mv["name"]))
+            _was[root] = (t["level"], [mv["name"] for mv in t["moves"]])
+check("no level-up move comes back before the Move Maniac once a Pokemon let it go",
+      not _relearned, f"{len(_relearned)}: {_relearned[:4]}")
 
 # ------------------------------------------------------------------ abilities
 # Every ability the ROM defines must have a function, or the engine is silently
