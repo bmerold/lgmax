@@ -18,9 +18,10 @@ Spend is the run's real purchases:
     (prize-room script, the built version's values) and convert to money at the counter's
     ¥20/coin (50 coins per ¥1000, 500 per ¥10000).
 
-Together these give a money-by-stage curve and, for each purchase, the earliest
-stage the run can afford it — the Game Corner is the one real money sink, so
-"can you afford Dratini/Porygon by Celadon?" is the question this answers.
+Together these give a money-by-stage curve and a shopping list by section. The Game
+Corner is the one real money sink, so the question is "can I afford this now?": the
+app's Money tab shows the balance after each purchase, counting only money earned
+before the section that needs it.
 
 TMs are billed copy by copy from the movesets, for both approaches (tm_ledger).
 """
