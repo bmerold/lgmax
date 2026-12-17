@@ -564,6 +564,7 @@ def solve_core_run(starter, targets, avail, tm_value=None):
                            # re-derives the core's training bill from it)
                            "ledger": {C.line_root(t): lv for t, lv in prior.items()}}
         result[stage] = res
+        S.remember_movesets(res)
         for h in res.get("hms", []):
             sp = h.get("species")
             if sp and h.get("how") in ("carrier", "swap") and C.line_root(sp) not in roots \
