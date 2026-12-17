@@ -1465,11 +1465,14 @@ async function ensureCore(){
   coreError = null;
   if (!coreMissing()) nameCore();
   renderMast(); renderLoadNote();
-  if (!coreMissing() || coreLoading.has(mode)) return;
-  coreLoading.add(mode);
+  /* a pick can also be waiting with the sixes here, if trading was off and on meanwhile */
+  if (!corePart(mode) || (!coreMissing() && !coreWanted) || coreLoading.has(mode)) return;
   let failed = null;
-  try { CORE_OPTS[mode] = await loadPart(corePart(mode)); } catch (e){ failed = e; }
-  coreLoading.delete(mode);
+  if (!CORE_OPTS[mode]){
+    coreLoading.add(mode);
+    try { CORE_OPTS[mode] = await loadPart(corePart(mode)); } catch (e){ failed = e; }
+    coreLoading.delete(mode);
+  }
   if (mode !== tradeKey() || (!coreWanted && approach === "max")) return;   /* moved on meanwhile */
   const picked = coreWanted;
   coreWanted = false;
