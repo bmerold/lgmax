@@ -68,9 +68,12 @@ STARTERS = ("Bulbasaur", "Charmander", "Squirtle")
 # set rather than added to: a second coin or a second entry changes nothing.
 COIN_MULT = 2
 COIN_MAP = "Route16_NorthEntrance_2F"   # Oak's aide, 40 caught (its scripts.inc)
-# The Rocket past Nugget Bridge hands the prize over before his battle
-# (data/maps/Route24/scripts.inc); the route has the battle but no item stop.
-SCRIPTED_FINDS = {"TRAINER_TEAM_ROCKET_GRUNT_6": "ITEM_NUGGET"}
+# Sale items handed over by a script rather than picked up, keyed by the trainer or
+# by the event stop's map: the Rocket past Nugget Bridge gives his prize before the
+# battle (data/maps/Route24/scripts.inc), and the prospector strikes gold once the
+# National Dex is on (data/maps/ThreeIsland_DunsparceTunnel/scripts.inc, post-game).
+SCRIPTED_FINDS = {"TRAINER_TEAM_ROCKET_GRUNT_6": "ITEM_NUGGET",
+                  "ThreeIsland_DunsparceTunnel": "ITEM_NUGGET"}
 
 
 def _starting_money():
@@ -119,8 +122,9 @@ def route_income(graph, route, starter):
                 found = SCRIPTED_FINDS.get(tc)
             elif step["kind"] in ("item", "hidden"):
                 found = by_name.get(step["what"])
-            elif step["kind"] == "event" and step["map"] == COIN_MAP:
-                coin = True
+            elif step["kind"] == "event":
+                coin = coin or step["map"] == COIN_MAP
+                found = SCRIPTED_FINDS.get(step["map"])
             if found:
                 out.append((st["stage"], "sale", found, sale[found]))
     return out
@@ -242,7 +246,7 @@ if __name__ == "__main__":
     for starter, inc in econ["income"].items():
         print(f"income, {starter}: ¥{inc['total']:,} = ¥{inc['start']:,} start + ¥{inc['prize']:,} prizes"
               f" + ¥{inc['coin']:,} Amulet Coin + ¥{inc['sale']:,} sales;"
-              f" ¥{inc['byStage'][GC_STAGE]:,} by Celadon (stage {GC_STAGE})")
+              f" ¥{inc['byStage'].get(GC_STAGE, 0):,} by Celadon (stage {GC_STAGE})")
     # summarize a representative run (best no-trade starter)
     tot = {k: sum((v[s] or {}).get("turns", 0) or 0 for s in v)
            for k, v in secs["sections"]["no"].items()}

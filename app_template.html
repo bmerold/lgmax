@@ -4995,7 +4995,7 @@ function renderMoney(){
   const purchases = [...(ECON.fixed || []), ...tmBuys]
     .map(p => ({...p, at: affordAt(p.yen, p.stage)}))
     .sort((a, b) => b.yen - a.yen);
-  const gcOpen = cum[ECON.gcStage];
+  const gcOpen = cum[ECON.gcStage] || 0;   // absent when the route is capped before Celadon
   const lastStage = Math.max(...Object.keys(cum).map(Number));
   const runBill = purchases.reduce((a, p) => a + p.yen, 0);
   const gcCoins = purchases.reduce((a, p) => a + (p.coins || 0), 0);
@@ -5019,7 +5019,7 @@ function renderMoney(){
         <span class="money-sub">income from the start through ${esc(stageName(lastStage))}, no grinding</span></div>
       <div class="money-stats">
         <div class="mstat"><b>${yen(inc.coin)}</b><span>from the Amulet Coin</span></div>
-        <div class="mstat"><b>${yen(gcOpen)}</b><span>earned by Celadon</span></div>
+        <div class="mstat"><b>${yen(gcOpen)}</b><span>in hand by Celadon, before spending</span></div>
         <div class="mstat"><b>${yen(runBill)}</b><span>this run buys${gcCoins ? ` · ${gcCoins.toLocaleString()} coins` : ""}</span></div>
       </div>
     </div>

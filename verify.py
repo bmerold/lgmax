@@ -1653,26 +1653,32 @@ _RIVAL_HAS = {"Bulbasaur": "_CHARMANDER", "Charmander": "_SQUIRTLE", "Squirtle":
 _is_rival = lambda c: "_RIVAL_" in c or "_CHAMPION_" in c
 _walk = [x for st in _routej["stages"] for x in st["steps"]]
 _rival_stops = sum(_is_rival(x.get("enc", "")) for x in _walk)
+_rival_due = sum(e.get("starterVariant") == "Bulbasaur" and e["stage"] <= P.ROUTE_MAX_STAGE
+                 for e in graph)
 _rival_bad = [s for s, p in _prizes.items()
               for r in [[c for c, _ in p if _is_rival(c)]]
               if not (len(r) == len(set(r)) == _rival_stops
                       and all(c.endswith(_RIVAL_HAS[s]) for c in r))]
 check("income counts one rival fight per stop, the chosen starter's",
-      _rival_stops == 8 and not _rival_bad, f"{_rival_stops} stops, {_rival_bad}")
-# The Amulet Coin doubles every prize walked after its pickup and none before it.
+      _rival_stops == _rival_due > 0 and not _rival_bad,
+      f"{_rival_stops} stops of {_rival_due}, {_rival_bad}")
+# The Amulet Coin doubles every prize walked after its pickup and none before it. A
+# route capped before Route 16 has no pickup, and so no doubled prize.
+_coin_due = P.ROUTE_MAX_STAGE >= WORLD._map_stage(EC.COIN_MAP)
 _coin_at = [i for i, x in enumerate(_walk) if "Amulet Coin" in x["what"]]
 _n_after = sum(x["kind"] == "trainer" for x in _walk[(_coin_at or [len(_walk)])[0]:])
 _coin_bad = [s for s, p in _paid.items()
-             if [(src, y) for _, kind, src, y in p if kind == "coin"] != _prizes[s][-_n_after:]]
+             if [(src, y) for _, kind, src, y in p if kind == "coin"] != _prizes[s][len(_prizes[s]) - _n_after:]]
 check("the Amulet Coin doubles the prizes after its pickup and none before",
-      len(_coin_at) == 1 and _n_after > 0 and not _coin_bad, f"{_coin_at} {_coin_bad}")
+      len(_coin_at) == _coin_due and (_n_after > 0) == _coin_due and not _coin_bad, f"{_coin_at} {_coin_bad}")
 # Sold finds are the Nuggets, pearls and the like, never the mushrooms (a fee on
-# Two Island). The Nugget Bridge Rocket's Nugget has no item stop of its own.
+# Two Island). The Nugget Bridge Rocket's Nugget has no stop of its own; the
+# prospector's is an event stop, on a route that reaches the post-game.
 _sold = [src for _, kind, src, _ in _paid["Bulbasaur"] if kind == "sale"]
-_nuggets = sum(x["kind"] in ("item", "hidden") and x["what"] == "Nugget" for x in _walk)
+_nuggets = sum("Nugget" in x["what"] or x.get("enc", "").endswith("_ROCKET_GRUNT_6") for x in _walk)
 check("sale-only finds are sold once each, Nugget Bridge's included",
-      _sold.count("ITEM_NUGGET") == _nuggets + 1 and not any("MUSHROOM" in i for i in _sold),
-      f"{_sold.count('ITEM_NUGGET')} sold, {_nuggets} picked up")
+      _sold.count("ITEM_NUGGET") == _nuggets and not any("MUSHROOM" in i for i in _sold),
+      f"{_sold.count('ITEM_NUGGET')} sold, {_nuggets} on the route")
 # every purchase is a Celadon shop (Game Corner / Dept. Store), so nothing is
 # buyable before that city opens.
 _buys = _econ.get("fixed", []) + _tmbuys
