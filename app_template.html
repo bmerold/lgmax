@@ -4337,7 +4337,13 @@ async function syncPull(){
     syncAdopt(remote);
     if (weAhead) syncPush();  /* seed the server with what only we have */
     else syncSetStatus("synced · " + syncClock(), "ok");
-  } catch (e){ if (url === syncUrl()) syncSetStatus("offline", "err"); }
+  } catch (e){
+    if (url !== syncUrl()) return;
+    /* An earlier visit may have left a change unsent and we couldn't compare, so
+       count ours as unsent: leaving the page then tries it. */
+    syncSeq++;
+    syncSetStatus("offline", "err");
+  }
 }
 
 /* Backend-free escape hatch: the whole bundle as one copy-paste code. */
@@ -4475,7 +4481,7 @@ const runClean = (name, fallback) => (name || "").trim().slice(0, RUN_NAME_MAX) 
 /* Reload into a playthrough, first sending any change the server lacks; a slow or offline server only delays the switch briefly (what it
    missed goes up the next time this playthrough opens). */
 const SWITCH_WAIT_MS = 2500;
-const pushBriefly = () => Promise.race([syncPush(true), new Promise(r => setTimeout(() => r(false), SWITCH_WAIT_MS))]);
+const pushBriefly = (leaving = true) => Promise.race([syncPush(leaving), new Promise(r => setTimeout(() => r(false), SWITCH_WAIT_MS))]);
 async function openRun(id){
   if (syncMustSend()){
     await pushBriefly();
@@ -4637,8 +4643,9 @@ async function runAction(b){
       b.dataset.arm = "1"; b.textContent = "Tap again to delete its progress"; b.classList.add("pri");
       return;
     }
-    /* the synced copy is what its key reopens, so bring it up to date first */
-    if (id === RUN && syncEnabled() && b.dataset.arm === "1" && !(await pushBriefly())){
+    /* the synced copy is what its key reopens, so bring it up to date first, with the
+       whole bundle: after this there is no local copy to repair a short one from */
+    if (id === RUN && syncEnabled() && b.dataset.arm === "1" && !(await pushBriefly(false))){
       b.dataset.arm = "2"; b.textContent = "Delete anyway";
       return runMsg("Couldn't reach the sync server, so its latest changes may exist only here.");
     }
