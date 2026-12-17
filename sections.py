@@ -2584,7 +2584,10 @@ def keep_known(m, stage, opponents, badges):
     already knew, then what it learns itself. These are shown and remembered, not fought
     with: the simulator picks moves greedily, and a weak extra one can cost it the run."""
     own = O.own_moves(m.species, m.level, stage)
-    mine = [mv for mv in m.pool if mv in own]
+    # own_moves goes by the section's level, so a gift below it (the L25 Lapras) also
+    # lists moves it is too young for: those come from a TM, like any it has to buy
+    mine = [mv for mv in m.pool
+            if mv in own and not specimen_origin(m, mv, stage).startswith("TM")]
     known = [mv for mv in O.KNOWN.get(C.line_root(m.species), ()) if mv in m.pool]
     for mv in [*known, *choose_moveset(m.mon, mine, opponents, badges), *mine]:
         if len(m.moves) < 4 and mv not in m.moves: m.teach(mv)
@@ -2696,12 +2699,37 @@ def moon_ok(species, stage, moon_used):
         return True
     return species in moon_used or len(moon_used) < moon_budget(stage)
 
+def drop_idle_buys(team, stage, thrown):
+    """Take from each moveset, once its fights are decided, the shop TM moves the player
+    would have to buy for this section and never uses. choose_moveset fills four slots
+    whether or not the fourth is thrown, and each copy is a Game Corner prize or a Dept.
+    Store purchase. A move the Pokemon arrived with or learns itself costs nothing and
+    stays. `thrown` holds the (species, move) pairs the League's replays use."""
+    for m in team:
+        known = O.KNOWN.get(C.line_root(m.species), ())
+        m.moves = [mv for mv in m.moves
+                   if mv in known or (m.species, mv) in thrown or round(m.used[mv], 1) > 0
+                   or mv not in REPEATABLE_TM or stage < REPEATABLE_TM[mv][1]
+                   or not specimen_origin(m, mv, stage).startswith("TM")]
+
+def league_throws():
+    """(species, move) -> share of the League's real-roll replays that throw it. Faints and
+    misses bring out backups the typical run never needs, and a core's League level is set
+    by these same replays (core.league_replays), so a move only they use is not idle."""
+    import core
+    z, n = LAST_SOLVE, collections.Counter()
+    for seed in range(core.LEAGUE_TRIALS):
+        run_section(z["team"], z["battles"], z["badges"], z["heal_idx"],
+                    carry=z["carry"], stage=z["stage"], rng=random.Random(seed))
+        n.update((m.species, mv) for m in z["team"] for mv, u in m.used.items() if u > 0)
+    return {k: v / core.LEAGUE_TRIALS for k, v in n.items()}
+
 LAST_SOLVE = {}
 
 def solve_section(stage, encs, starter, avail, tm_value=None, carry=None, moon_used=None,
                   level_override=None, heal_override=None, train_roster=None, plan=None,
                   bill_weight=1.0, core=None, specialists=True, skip_hms=frozenset(),
-                  hm_helpers=(), member_levels=None, replay_seed=None):
+                  hm_helpers=(), member_levels=None, replay_seed=None, drop_idle=True):
     """One section's party. `core` (the core approach) is a list of species that
     are always fielded -- never pruned, swapped or evicted for an HM carrier --
     and `specialists` says whether anything else may join them for this section.
@@ -2709,7 +2737,8 @@ def solve_section(stage, encs, starter, avail, tm_value=None, carry=None, moon_u
     instead of the section's: a core line is as far as its own XP has taken it,
     and a newcomer joins at the level it was caught, not ground to the team's.
     `replay_seed` reports that real-roll replay of the chosen party instead of its
-    typical outcome (core.league_replays); the choice itself is unaffected."""
+    typical outcome (core.league_replays); the choice itself is unaffected.
+    `drop_idle` off leaves idle shop TMs on, for a League level only being tried out."""
     st = P.STAGE_BY_ID[stage]
     # level_override lets the recommended-level calculator try a candidate level
     # without touching the progression curve; badges stay stage-based.
@@ -2955,7 +2984,11 @@ def solve_section(stage, encs, starter, avail, tm_value=None, carry=None, moon_u
     LAST_SOLVE.update(team=[Member(m.mon, list(m.moves), m.pool, m.obey) for m in team],
                       battles=battles, badges=badges,
                       heal_idx=heal_idx, carry=carry, stage=stage)
-    if O.TM_OWNER:      # the measuring passes keep no memory of the moves
+    league_use = {}
+    if O.TM_OWNER:      # the measuring passes keep no memory of the moves, and price every TM
+        if drop_idle:
+            if stage == TAC.LEAGUE_STAGE: league_use = league_throws()
+            drop_idle_buys(final["team"], stage, league_use)
         for m in final["team"]: keep_known(m, stage, opponents, badges)
 
     # ---- bench: strong candidates that didn't make the cut
@@ -3005,7 +3038,10 @@ def solve_section(stage, encs, starter, avail, tm_value=None, carry=None, moon_u
                        "basePP": E.MOVES[mv]["pp"], "refills": m.refills,
                        "used": used[mv],
                        "left": round(max(0.0, float(E.MOVES[mv]["pp"]) * (1 + m.refills)
-                                          - used[mv]), 1)}
+                                          - used[mv]), 1),
+                       # League only: the share of replays that throw it (league_throws)
+                       **({"replayUse": league_use[m.species, mv]}
+                          if (m.species, mv) in league_use else {})}
                       for mv in m.moves],
         })
     wild_only = [e for e in battles if e["kind"] == "wild"]

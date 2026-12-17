@@ -2252,6 +2252,22 @@ check("a stone evolution's row is where its stone is bought, or after the pickup
       set(_packed) == set(secs) and not _row_bad, str(_row_bad[:4]))
 check("no seat in the party shows a stone evolution before its stone is in hand",
       not _seat_bad, str(_seat_bad[:4]))
+# Nothing is bought to fill a slot: a section that teaches a shop TM throws the move. At
+# the League a backup that the real-roll replays throw counts, since they set its level.
+_idle_buys = []
+for run, per in secs.items():
+    _bought, _had = _bill_of(per), {}
+    for st in sorted(int(k) for k, sec in per.items() if sec):
+        for t in per[str(st)]["team"]:
+            root = C.line_root(t["species"])
+            _idle_buys += [(run, st, t["name"], mv["name"]) for mv in t["moves"]
+                           if mv["name"] not in _had.get(root, ()) and mv["src"].startswith("TM")
+                           and _bought[(st, mv["name"])] and not mv["used"]
+                           and not (st == _SEC.TAC.LEAGUE_STAGE
+                                    and mv.get("replayUse"))]
+            _had[root] = {mv["name"] for mv in t["moves"]}
+check("no shop TM is bought for a Pokemon that never uses it in that section",
+      not _idle_buys, f"{len(_idle_buys)}: {_idle_buys[:4]}")
 # The rules on their own: evolving keeps a move, dropping it costs a copy to get it
 # back, and Dig is free once (Cerulean) and bought after that.
 def _toy(*rows):
