@@ -1725,8 +1725,9 @@ check("every encounter has an analysis",
 # evolves-from link, so the app's chain-based registration can't dangle.
 _pl_text = open(f"{OUT}/payload.json").read()
 _pl = json.loads(_pl_text)
-# The page inlines the payload as the text of a <script> element; a raw "<"
-# (say "</script>" in a name) would end that element and run the rest as markup.
+# A raw "<" (say "</script>" in a name) would end a <script> element the data was
+# inlined in and run the rest as markup. The page fetches the payload now and inlines
+# only its manifest (inject.py checks that), but the data stays safe to inline.
 check("the payload has no raw '<' (script-safe for the page)",
       script_json.is_script_safe(_pl_text),
       f"{_pl_text.count('<')} raw '<'")
