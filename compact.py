@@ -490,7 +490,7 @@ def main():
     #   coreOptions[mode][starter][i] = {"s": section rows (as "sections"),
     #     "team": [names], "tm": TM plan, "c": {group: chosen option name},
     #     "sum": [lines, trainingTurns, battleTurns, faints, unanswered, leagueLevel,
-    #             sectionsNeedingAnHmHelper]}
+    #             sectionsNeedingAnHmHelper, leagueWinPercent, handPicked 0/1]}
     _core = (secs.get("core") or {}).get("options") or {}
     core_options = {m: {st: [{"s": pack_run(o["result"]),
                               "team": [S(engine.SPECIES[sp]["name"]) for sp in o["team"]],
@@ -498,7 +498,9 @@ def main():
                               "c": {g: engine.SPECIES[sp]["name"] for g, sp in o["picks"].items()},
                               "sum": [o["summary"][k] for k in ("lines", "training", "battle",
                                                                  "faints", "unanswered",
-                                                                 "leagueLevel", "hmHelped")]}
+                                                                 "leagueLevel", "hmHelped")]
+                                     + [round(o["summary"]["clearRate"] * 100),
+                                        1 if o["picked"] else 0]}
                              for o in opts]
                         for st, opts in by.items()}
                     for m, by in _core.items()}

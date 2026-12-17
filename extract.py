@@ -2,7 +2,7 @@
 """Extract Gen 3 (FireRed/LeafGreen) game data from the pret/pokefirered decompilation
 into normalized JSON. Source of truth is the actual game code, not wiki transcription.
 """
-import json, os, re, sys
+import ast, json, operator, os, re, sys
 from collections import defaultdict
 
 # Path to a checkout of pret/pokefirered. extract.py runs before data/ exists,
@@ -22,6 +22,48 @@ def strip_comments(s):
     return s
 
 # ---------------------------------------------------------------- constants
+
+def _c_div(a, b):
+    """C integer `/` truncates toward zero (e.g. include/constants/global.h's
+    `PARTY_SIZE / 2`); Python's `//` floors, which differs for negatives."""
+    q = abs(a) // abs(b)
+    return q if (a < 0) == (b < 0) else -q
+
+# The operators a decomp `#define` value actually uses (include/constants/
+# species.h, moves.h, items.h are plain decimal/hex literals and `ITEM_X + n`
+# sums), plus the other integer ops C constant headers commonly write.
+_CONST_BINOPS = {
+    ast.Div: _c_div,
+    ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul,
+    ast.LShift: operator.lshift, ast.RShift: operator.rshift,
+    ast.BitOr: operator.or_, ast.BitAnd: operator.and_, ast.BitXor: operator.xor,
+}
+_CONST_UNOPS = {ast.USub: operator.neg, ast.UAdd: operator.pos, ast.Invert: operator.invert}
+
+def eval_const_expr(expr, known):
+    """Value of a C integer constant expression, or None if it is not one.
+
+    Reading the decomp must never mean running it, so this walks the AST and
+    admits only int literals, names already in `known`, and integer arithmetic.
+    Anything else (calls, attributes, unknown names such as NUM_SPECIES, a
+    `#define` cut off mid-line) is None -- skipped, as the old `eval` did."""
+    def walk(node):
+        if isinstance(node, ast.Expression):
+            return walk(node.body)
+        if isinstance(node, ast.Constant) and type(node.value) is int:
+            return node.value
+        if isinstance(node, ast.Name) and node.id in known:
+            return known[node.id]
+        if isinstance(node, ast.UnaryOp) and type(node.op) in _CONST_UNOPS:
+            return _CONST_UNOPS[type(node.op)](walk(node.operand))
+        if isinstance(node, ast.BinOp) and type(node.op) in _CONST_BINOPS:
+            return _CONST_BINOPS[type(node.op)](walk(node.left), walk(node.right))
+        raise ValueError(f"not a constant expression: {ast.dump(node)}")
+    try:
+        return walk(ast.parse(expr, mode="eval"))
+    except (SyntaxError, ValueError, ZeroDivisionError, RecursionError):
+        return None
+
 def parse_enum_constants(path, prefix):
     """Parse `#define PREFIX_X n` sequences, honoring simple arithmetic on prior names."""
     txt = strip_comments(read(path))
@@ -29,16 +71,9 @@ def parse_enum_constants(path, prefix):
     for m in re.finditer(r"^#define\s+(" + prefix + r"[A-Z0-9_]*)\s+(.+)$", txt, re.M):
         name, expr = m.group(1), m.group(2).strip()
         expr = expr.split("//")[0].strip()
-        # resolve references to already-defined names
-        def sub(mm):
-            k = mm.group(0)
-            return str(vals[k]) if k in vals else k
-        e = re.sub(r"[A-Z_][A-Z0-9_]*", sub, expr)
-        try:
-            v = int(eval(e, {"__builtins__": {}}, {}))
-        except Exception:
-            continue
-        vals[name] = v
+        v = eval_const_expr(expr, vals)
+        if v is not None:
+            vals[name] = v
     return vals
 
 SPECIES = parse_enum_constants("include/constants/species.h", "SPECIES_")
