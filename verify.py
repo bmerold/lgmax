@@ -2004,7 +2004,22 @@ _in_city = [(s, i) for s, xs in _steps_at.items() for i, x in enumerate(xs)
 def _before(st):
     return st, next((i for i, x in enumerate(_steps_at[st]) if x["kind"] == "trainer"), 99)
 def _shop_by(st): return max(p for p in _in_city if p <= _before(st))
-_place_bad = []
+def _uses(run, st, name, mv):
+    """(line, PP its planned fights spend on a move) from section st until it is dropped."""
+    line, total = next(C.line_root(t["species"]) for t in run[str(st)]["team"] if t["name"] == name), 0
+    for s in sorted(int(s) for s, sec in run.items() if sec and int(s) >= st):
+        for t in run[str(s)]["team"]:
+            if C.line_root(t["species"]) != line: continue
+            if mv not in [m["name"] for m in t["moves"]]: return line, total
+            total += sum(m["used"] or 0 for m in t["moves"] if m["name"] == mv) or sum(
+                x["move"] == mv and x.get("bySpecies") == t["species"] for f in run[str(s)]["log"] for x in f["steps"])
+    return line, total
+# (yen, coins) a copy costs: the prize counter's coins, else the item's price
+_price = {E.ITEMS[i]["name"]: (E.ITEMS[i]["price"], 0) for i in _SHOP}
+for _r in _TM.extract().values():
+    _c = next((s["cost"] for s in _r["sources"] if s["kind"] == "Game Corner"), 0)
+    _price[_r["name"]] = (_c * EC.COIN_YEN if _c else E.ITEMS[_r["item"]]["price"], _c)
+_place_bad, _order_bad = [], []
 for _k, _run in secs.items():
     _mode = _k.split("/")
     _pick = lambda e, a, b: (e[b][_mode[1]][_mode[2]][int(_mode[0][4:])] if _k.startswith("core")
@@ -2014,35 +2029,64 @@ for _k, _run in secs.items():
     _earned = EC.earned(graph, _routej, _k.split("/")[-1], _run)
     _packed_run = (_pl["coreOptions"][_mode[1]][_mode[2]][int(_mode[0][4:])]["s"] if _k.startswith("core")
                    else _pl["sections"][_mode[0]][_mode[1]])
-    _lines = []
-    for _b, _p in zip(_rows, _sent):
+    _lines, _queue = [], []
+    _six = ({C.line_root(s) for s in _core_raw[_mode[1]][_mode[2]][int(_mode[0][4:])]["team"]}
+            if _k.startswith("core") else set())
+    _walked = {(int(s), h["to"]) for s, sec in _run.items()
+               for h in ((sec or {}).get("standIn") or {}).get("hops", []) if not h["ok"]}
+    for _n_row, (_b, _p) in enumerate(zip(_rows, _sent)):
+        # what the page shows costs what the shop's own tables say
+        if (_p["what"], _p["stage"], _p.get("unitYen", _p["yen"]), _p["yen"], _p["coins"]) != (
+                _b["what"], _b["stage"], _price[_b["what"]][0], _price[_b["what"]][0] * _b.get("count", 1),
+                _price[_b["what"]][1] * _b.get("count", 1)):
+            _place_bad.append((_k, _b["what"], "price", _p["yen"]))
+        _opts = [_shop_by(_b["stage"])]
+        _opts += [(s, i) for s, xs in _steps_at.items() for i, x in enumerate(xs)
+                  if _opts[0] < (s, i) <= _before(_b["stage"]) and x.get("fly")
+                  and x["fly"] != "CeladonCity" and (s, x["fly"]) not in _walked]
+        _each = [(tuple(a[:2]), a[5]) for a in _b["at"] for _ in range(a[2])]
+        for _who, (_pt, _can) in zip(_b["teaches"], _each):
+            _worth = _uses(_run, _b["stage"], _who, _b["what"]) if "count" in _b else None
+            if (_can == 2) != (_worth is not None and not _worth[1]):
+                _place_bad.append((_k, _b["what"], _who, "optional is for a move no battle uses"))
+            _key = (0, 0) if _worth is None else (1 if _worth[0] in _six else 2, -_worth[1])
+            _queue.append((_key, _b["stage"], _n_row, _b.get("unitYen", _b["yen"]), _pt, _can, _opts, _b["what"]))
         if sum(a[2] for a in _b["at"]) != _b.get("count", 1): _place_bad.append((_k, _b["what"], "copies"))
         for (_s, _i, _n, _trip, _left, _can), (_s2, _stop, *_rest) in zip(_b["at"], _p["at"]):
             _lines.append(((_s, _i), -_left, _n * _b.get("unitYen", _b["yen"]), _can, _b))
-            _x, _due = _steps_at[_s][_i], _shop_by(_b["stage"])
+            _x = _steps_at[_s][_i]
             _stops = [x for leg in _packed_run[str(_s)]["legs"] for x in leg["rt"]]
-            if not ((_s, _i) == _due if not _trip else _x.get("fly") and _due < (_s, _i) <= _before(_b["stage"])):
+            if (_s, _i) not in (_opts[1:] if _trip else _opts[:1]):
                 _place_bad.append((_k, _b["what"], _b["stage"], (_s, _i)))
             if _s != _s2 or _rest != [_n, _trip, _left, _can] or _stops[_stop][2] != _x["map"] \
                     or (_x["what"] and _pool[_stops[_stop][1]] != _x["what"]):
                 _place_bad.append((_k, _b["what"], "stop", _s, _stop))
     def _purse(pt): return sum(y for s, i, y in _earned if (s, i) < pt)
-    _bought = [(pt, yen) for pt, _, yen, can, _ in _lines if can]
+    _bought = [(pt, yen) for pt, _, yen, can, _ in _lines if can == 1]
     _left_at = {pt: _purse(pt) - sum(y for q, y in _bought if q <= pt) for pt in {l[0] for l in _lines}}
     # the money left is what following the list really leaves: never below zero, and a
-    # skipped copy takes nothing and wouldn't fit beside what is bought there and later
+    # copy that isn't bought takes nothing
     for _pt, _end in _left_at.items():
         _now = _end + sum(y for q, y in _bought if q == _pt)
-        for _neg, _yen in sorted((l[1], l[2]) for l in _lines if l[0] == _pt and l[3]):
+        for _neg, _yen in sorted((l[1], l[2]) for l in _lines if l[0] == _pt and l[3] == 1):
             _now -= _yen
             if -_neg != _now or _now < 0: _place_bad.append((_k, _pt, "money left", -_neg, _now))
     for _pt, _neg, _, _can, _b in _lines:
-        if _can: continue
-        if -_neg != _left_at[_pt]: _place_bad.append((_k, _pt, "a skipped copy takes money"))
-        if min(_left_at[q] for q in _left_at if q == _pt or q > _pt and any(q == p for p, _ in _bought)) \
-                >= _b.get("unitYen", _b["yen"]): _place_bad.append((_k, _b["what"], _pt, "skipped, but affordable"))
+        if _can != 1 and -_neg != _left_at[_pt]: _place_bad.append((_k, _pt, "a skipped copy takes money"))
+    # The money goes by worth: stones, the chosen six, then the move used most. So a copy is
+    # skipped only if it doesn't fit beside the ones worth more, wherever they are bought.
+    _ahead = []
+    for _, _, _, _unit, _pt, _can, _opts, _what in sorted(_queue, key=lambda q: q[:3]):
+        if _can == 1: _ahead.append((_pt, _unit))
+        elif _can == 0 and any(min(_purse(q) - sum(y for a, y in _ahead if a <= q)
+                                   for q in [p, *(a for a, _ in _ahead if a > p)]) >= _unit for p in _opts):
+            _order_bad.append((_k, _what, _pt, "skipped for a copy worth less"))
 check("every Celadon purchase is listed at the route's last visit before it is needed, or on a marked trip",
       len(_in_city) > 0 and not _place_bad, str(_place_bad[:4]))
+check("no purchase is skipped while the money goes to one worth less",
+      not _order_bad, f"{len(_order_bad)} {_order_bad[:4]}")
+check("the Money tab names every section the route is in Celadon",
+      _econ["visits"] == sorted({s for s, _ in _in_city}), str(_econ["visits"]))
 # The rule on its own: what the visit can't pay for waits for a flight that can, unless
 # the battle comes first or the run walks that stretch; and the money goes to the copy
 # used most, even one needed later, with the chosen six before a helper.
@@ -2151,14 +2195,14 @@ check("a TM move is billed once through evolution and again when re-taught",
       == [(16, "Ice Beam", 1), (17, "Shadow Ball", 1), (18, "Ice Beam", 1)]
       and _toy((16, "DUGTRIO", "Dig"), (17, "NIDOKING", "Dig")) == [(17, "Dig", 1)])
 # A row the money covers in part is split in the order of `teaches`: one of the chosen
-# six before a helper, then whoever uses the move in more sections.
+# six before a helper, then whoever uses the move most, and last whoever never does.
 _six_first = {str(st): {"team": [{"species": "SPECIES_" + sp, "moves": [{"name": "Iron Tail", "src": "TM", "used": u}]}
                                  for sp, u in sent]}
-              for st, sent in ((16, (("RATICATE", 1), ("WARTORTLE", 0))), (17, (("RATICATE", 1), ("WARTORTLE", 0))))}
+              for st, sent in ((16, (("RATICATE", 1), ("WARTORTLE", 1), ("PIKACHU", 0))), (17, (("RATICATE", 1), ("WARTORTLE", 0))))}
 check("a TM bought for several goes to the chosen six first, then to who uses it most",
       [EC.tm_ledger(_six_first, EC._tm_supply(_TM.extract()), six)[0][0]["teaches"]
-       for six in (("SPECIES_BLASTOISE",), ("SPECIES_RATICATE",), ())]
-      == [["Wartortle", "Raticate"], ["Raticate", "Wartortle"], ["Raticate", "Wartortle"]])
+       for six in (("SPECIES_BLASTOISE",), ("SPECIES_RATICATE",), ("SPECIES_RAICHU",))]
+      == [["Wartortle", "Raticate", "Pikachu"]] + [["Raticate", "Wartortle", "Pikachu"]] * 2)
 # Anything in this version's wild tables is caught, not bought: no prize Pokémon on
 # the shopping list, and none whose only source is the prize desk, may be wild.
 _wild_now = P.wild_availability()

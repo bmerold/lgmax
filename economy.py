@@ -207,6 +207,9 @@ def _tm_supply(tm_supply):
     return out
 
 
+UNUSED = 3         # the rank of a copy whose move no planned trainer battle uses
+
+
 def tm_ledger(run, supply, core=()):
     """Walk one run's sections and bill each TM copy its movesets need, as written:
     ([purchase per (section, move)], [copies nothing can supply]).
@@ -220,7 +223,8 @@ def tm_ledger(run, supply, core=()):
 
     `teaches` is in the order to buy for when the money doesn't reach every copy: the
     lines of `core`, the chosen six, before their helpers, then whoever uses the move
-    most before dropping it. `rank` has the same order, to compare copies across rows."""
+    most before dropping it, and last (UNUSED) whoever never does. `rank` has the same
+    order, to compare copies across rows."""
     known, taken, buys, short = {}, {}, {}, []
     for stage in sorted(run, key=int):
         for t in (run[stage] or {}).get("team", []):
@@ -246,12 +250,16 @@ def tm_ledger(run, supply, core=()):
                 if C.line_root(t["species"]) != line: continue
                 move = next((m for m in t["moves"] if m["name"] == nm), None)
                 if not move: return total      # dropped: teaching it again is another copy
-                total += move.get("used") or 0
+                # the League can show a winning replay that isn't the run `used` was counted in
+                total += move.get("used") or sum(
+                    x["move"] == nm and x.get("bySpecies") == t["species"]
+                    for fight in run[str(s)].get("log", []) for x in fight["steps"])
         return total
 
     def rank(sp, nm, st):
         line = C.line_root(sp)
-        return (2 if line not in six else 1, -uses(line, nm, st))
+        used = uses(line, nm, st)
+        return (UNUSED if not used else 1 if line in six else 2, -used)
     rows = []
     for (st, nm), species in buys.items():
         c, n = supply[nm], len(species)
@@ -279,14 +287,18 @@ def stone_ledger(run, route):
     return rows
 
 
+SKIP, BUY, OPTIONAL = 0, 1, 2
+
+
 def place_purchases(stones, tms, route, paid, run):
     """Say where the run makes each purchase, as `at` on its row, in the order of `teaches`:
-    [[stage, step, copies, 1 on an extra trip, money left there, 1 to buy or 0 to skip]].
+    [[stage, step, copies, 1 on an extra trip, money left there, BUY, SKIP or OPTIONAL]].
 
     Every purchase goes to the last visit to Celadon before the section that needs it.
     Where the money isn't there yet, it waits for a flight that has enough (celadon.trips):
     one the run already detours from, or else the last, so one trip serves the most. Failing
-    that it is skipped, and costs nothing.
+    that it is skipped, and costs nothing. A move no planned trainer battle uses (UNUSED) is
+    never bought, only listed as optional.
 
     The money doesn't reach every copy, so it goes by what a copy is worth over the whole
     run: the stones its parties evolve with, then `rank`. Buying the cheapest first, or
@@ -303,25 +315,26 @@ def place_purchases(stones, tms, route, paid, run):
         return min(left(q) for q in [point, *(at for at, _ in made if at > point)])
     copies = [(rank, row["stage"], n, row) for n, row in enumerate(stones + tms)
               for rank in row.pop("rank", [(0, 0)])]
-    parts = {}                          # (row, point, bought) -> copies
-    for _, need, n, row in sorted(copies, key=lambda c: c[:3]):
+    parts = {}                          # (row, point, verdict) -> copies
+    for rank, need, n, row in sorted(copies, key=lambda c: c[:3]):
         unit = row.get("unitYen", row["yen"])
         visit, _ = celadon.buying_point(route, need, paid)
         planned = {at for at, _ in made}
         trips = sorted(celadon.trips(route, visit, need, walked)[::-1], key=lambda p: p not in planned)
-        point = next((p for p in [visit, *trips] if spare(p) >= unit), None)
+        optional = rank[0] == UNUSED
+        point = None if optional else next((p for p in [visit, *trips] if spare(p) >= unit), None)
         if point: made.append((point, unit))
-        key = n, point or visit, bool(point)
+        key = n, point or visit, OPTIONAL if optional else BUY if point else SKIP
         parts[key] = parts.get(key, 0) + 1
         row["at"] = []
     then = {}                           # money left as the purchases at each point go by
-    for (n, point, bought), count in parts.items():
+    for (n, point, verdict), count in parts.items():
         row = (stones + tms)[n]
-        if bought:
+        if verdict == BUY:
             before = then.get(point, left(point) + sum(yen for at, yen in made if at == point))
             then[point] = before - count * row.get("unitYen", row["yen"])
         row["at"].append([*point, count, int(point > celadon.last_visit(route, row["stage"])),
-                          then[point] if bought else left(point), int(bought)])
+                          then[point] if verdict == BUY else left(point), verdict])
     return stones, tms
 
 

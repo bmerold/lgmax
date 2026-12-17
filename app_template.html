@@ -5515,30 +5515,35 @@ function runEcon(max, core){
 }
 /* This run's stones and TM copies in buying order, split where one row is bought in parts.
    economy.py places each: `need` the section that uses it, `stage` and `stop` where you buy
-   it (a place in secStops), `trip` 1 on an extra flight to Celadon, `can` 0 to skip it, and
-   `left` the money in hand after it. At each stop what you buy comes before what you skip. */
+   it (a place in secStops), `trip` 1 on an extra flight to Celadon, `can` whether to
+   buy it, `optional` if no planned trainer battle uses it (never bought), and `left` the money in hand
+   after it. At each stop what you buy comes first, then what you skip. */
 function runPurchases(){
   return [...(runEcon("stoneBuys", "coreStoneBuys") || []), ...(runEcon("tmBuys", "coreBuys") || [])].flatMap(p => {
     const unit = p.unitYen ?? p.yen, coins = p.unitCoins ?? p.coins;
     let from = 0;
-    return (p.at || []).map(([stage, stop, n, trip, left, can]) => ({...p, need: p.stage, stage, stop, trip, left, can,
+    return (p.at || []).map(([stage, stop, n, trip, left, v]) => ({...p, need: p.stage, stage, stop, trip, left,
+      can: v === 1, optional: v === 2,
       count: n, yen: unit * n, coins: coins * n, teaches: p.teaches.slice(from, from += n)}));
-  }).sort((a, b) => a.stage - b.stage || a.stop - b.stop || b.can - a.can || b.left - a.left);
+  }).sort((a, b) => a.stage - b.stage || a.stop - b.stop || b.can - a.can || a.optional - b.optional || b.left - a.left);
 }
 /* the money you reach one stop's purchases with */
 const cashAt = ps => ps[0].left + (ps[0].can ? ps[0].yen : 0);
 /* what to buy on the way to one stop: in Celadon, or (`trip`) on a flight there first */
 function buyText(d, st, sid, trip){
   const at = secStops(d).indexOf(st);
-  const here = runPurchases().filter(p => p.stage === sid && p.stop === at && !!p.trip === trip);
+  const all = runPurchases();
+  const here = all.filter(p => p.stage === sid && p.stop === at && !!p.trip === trip && !p.optional);
   if (!here.length) return "";
   const thing = p => `<b>${p.count > 1 ? p.count + " " : ""}${esc(p.what)}${p.kind.endsWith("TM") ? ` TM${p.count > 1 ? "s" : ""}` : ""}</b> for ${
     listOf(p.teaches.map(esc))}${p.need !== sid ? ` (section ${p.need})` : ""}`;
+  const later = all.some(p => p.can && (p.stage > sid || p.stage === sid && p.stop > at));
   const paid = here.filter(p => p.can), n = here.reduce((a, p) => a + (p.can ? 0 : p.count), 0);
   return [`${trip ? `Before you fly to <b>${esc(prettyMap(st[6]))}</b>, fly to <b>Celadon City</b>, where` : "In <b>Celadon City</b>"} you have ${yen(cashAt(here))}.`,
     paid.length ? `Buy ${paid.map(thing).join("; ")}.` : "",
-    n ? `Skip ${n}${paid.length ? " more" : ""} planned purchase${n > 1 ? "s" : ""} (see the Money tab).` : "",
-    paid.length ? `That leaves ${yen(paid[paid.length - 1].left)}.` : ""].filter(Boolean).join(" ");
+    paid.length ? `That leaves ${yen(paid[paid.length - 1].left)}.` : "",
+    n ? `${later ? `Save ${paid.length ? "the rest" : "it"} for later and skip` : "Skip"} ${n}${
+      paid.length ? " more" : ""} planned purchase${n > 1 ? "s" : ""} (see the Money tab).` : ""].filter(Boolean).join(" ");
 }
 function renderMoney(){
   const el = document.getElementById("moneyPanel");
@@ -5547,16 +5552,20 @@ function renderMoney(){
   if (!inc){ el.innerHTML = `<p class="foot">No economy data.</p>`; return; }
   const cum = inc.byStage, routed = Object.keys(cum).map(Number).sort((a, b) => a - b);
   const earnedBefore = st => cum[routed.filter(x => x < st).pop()] ?? inc.start;
-  const purchases = runPurchases(), planned = purchases.reduce((a, p) => a + p.yen, 0);
+  const purchases = runPurchases(), wanted = purchases.filter(p => !p.optional);
+  const planned = wanted.reduce((a, p) => a + p.yen, 0);
   const gcOpen = earnedBefore(ECON.gcStage), lastStage = routed[routed.length - 1];
   const bought = purchases.filter(p => p.can), copies = ps => ps.reduce((a, p) => a + p.count, 0);
-  const spent = bought.reduce((a, p) => a + p.yen, 0), skips = copies(purchases) - copies(bought);
+  const spent = bought.reduce((a, p) => a + p.yen, 0), skips = copies(wanted) - copies(bought);
+  const extra = copies(purchases) - copies(wanted);
   const gcCoins = bought.reduce((a, p) => a + (p.coins || 0), 0);
-  const verdict = !purchases.length ? "This plan buys nothing."
+  const verdict = (!wanted.length ? "This plan needs to buy nothing."
     : skips ? `<b>You can't afford all of this plan.</b> It costs ${yen(planned)} and you can pay for ${yen(spent)} of it, so
-        <b>${skips} of ${copies(purchases)} copies</b> are marked skip. The money goes to the moves used most${
+        <b>${skips} of ${copies(wanted)} copies</b> are marked skip. The fights still count on those moves, so
+        they will be harder without them. The money goes to the moves used most${
         coreOn() ? ", your six first" : ""}, and some is saved for later visits.`
-    : `<b>You can afford this plan.</b> It costs ${yen(planned)}.`;
+    : `<b>You can afford this plan.</b> It costs ${yen(planned)}.`)
+    + (extra ? ` ${extra} more ${extra > 1 ? "are" : "is"} optional: no planned trainer battle uses ${extra > 1 ? "them" : "it"}.` : "");
   const buyRow = (p, left) => `<tr>
     <td><b>${esc(p.what)}</b>${p.count > 1 ? ` <span class="num">×${p.count}</span>` : ""}
       <span class="coins">${esc(p.kind)} · ${esc(p.teaches ? p.teaches.join(", ") : p.where || "")}${
@@ -5569,7 +5578,7 @@ function renderMoney(){
     const ps = purchases.filter(p => p.stage + "|" + p.stop === at);
     return body(`<th scope="rowgroup" colspan="2">${esc(`${ps[0].stage}. ${stageName(ps[0].stage)}`)}<span class="coins">${
         ps[0].trip ? "extra trip to Celadon; you arrive with" : "you arrive with"}</span></th>
-      <td class="r">${yen(cashAt(ps))}</td>`, ps.map(p => buyRow(p, p.can ? yen(p.left) : "skip")).join(""));
+      <td class="r">${yen(cashAt(ps))}</td>`, ps.map(p => buyRow(p, p.can ? yen(p.left) : p.optional ? "optional" : "skip")).join(""));
   }).join("")
     // bought after the League, so in no total
     + ((ECON.endgame || []).length ? body(`<th scope="rowgroup" colspan="3">After the League
