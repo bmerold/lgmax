@@ -1788,7 +1788,7 @@ _income = _per_run("income", "coreIncome")
 check("the money model ships an income curve per run and a shopping list",
       set(_income) == set(secs)
       and all(i["total"] > 0 for i in _income.values())
-      and len(_econ.get("fixed", [])) > 0 and len(_tmbuys) > 0)
+      and len(_tmbuys) > 0)
 check("cumulative income never decreases across stages",
       all(i["byStage"][a] <= i["byStage"][b] for i in _income.values()
           for _ks in [sorted(i["byStage"], key=int)] for a, b in zip(_ks, _ks[1:])))
@@ -1942,7 +1942,8 @@ check("sale-only finds are sold once each, Nugget Bridge's included",
 # buyable before that city opens.
 _corebuys = [b for per in _econ.get("coreBuys", {}).values() for opts in per.values()
              for buys in opts for b in buys]
-_buys = _econ.get("fixed", []) + _econ.get("endgame", []) + _tmbuys + _corebuys
+_stonebuys = _per_run("stoneBuys", "coreStoneBuys")
+_buys = [b for buys in _stonebuys.values() for b in buys] + _econ.get("endgame", []) + _tmbuys + _corebuys
 check("nothing is buyable before its shop opens",
       all(p.get("stage", 0) >= _econ.get("gcStage", 15) for p in _buys),
       str([p["what"] for p in _buys if p.get("stage", 0) < _econ.get("gcStage", 15)][:5]))
@@ -1974,6 +1975,94 @@ _bill_bad = [k for k in secs if {(b["stage"], b["what"]): b["count"] for b in _b
              != dict(_bill_of(secs[k]))]
 check("the TM bill matches the movesets in every run, core options included",
       set(_bills) == set(secs) and not _bill_bad, str(_bill_bad[:4]))
+# The stones, worked out again: the route finds each store stone where the decomp puts
+# it, and a party's stone evolution is billed exactly when no stone is left from an
+# earlier section. What only the Pokédex wants fits in the found stones that remain,
+# so nothing else is bought, and its guide row comes after the pickup it names.
+_SHOP = {"ITEM_FIRE_STONE": "Fire Stone", "ITEM_WATER_STONE": "Water Stone",
+         "ITEM_THUNDER_STONE": "Thunder Stone", "ITEM_LEAF_STONE": "Leaf Stone"}
+_balls = open(f"{E.REPO}/data/scripts/item_ball_scripts.inc").read()
+def _placed(mp):
+    """Store stones on one map: item balls by their script, hidden ones by the map."""
+    txt = open(f"{E.REPO}/data/maps/{mp}/map.json").read()
+    ball = [i for s, i in re.findall(r"(\w+)::\s+finditem (ITEM_\w+)", _balls) if f'"{s}"' in txt]
+    return sorted(i for i in ball + re.findall(r'"item": "(ITEM_\w+)"', txt) if i in _SHOP)
+_stone_at = {i: [(s["stage"], x["map"]) for s in _routej["stages"] for x in s["steps"]
+                 if x["kind"] in ("item", "hidden") and x["what"] == n] for i, n in _SHOP.items()}
+_stone_maps = {m for got in _stone_at.values() for _, m in got}
+_stone_map_bad = [m for m in _stone_maps
+                  if _placed(m) != sorted(i for i, got in _stone_at.items() for _, g in got if g == m)]
+check("every evolution stone the route finds is one the decomp places there",
+      len(_stone_maps) > 0 and not _stone_map_bad, str(_stone_map_bad))
+_needs = {v["to"]: (src, v["param"]) for src, evs in E.EVOS.items() for v in evs if v.get("param") in _SHOP}
+_stone_bad = []
+for _k, _per in secs.items():
+    _first = {}
+    for _st in sorted((int(s) for s, sec in _per.items() if sec), reverse=True):
+        _first.update({t["species"]: _st for t in _per[str(_st)]["team"] if t["species"] in _needs})
+    _due, _held = [], {i: [s for s, _ in got] for i, got in _stone_at.items()}
+    for _sp, _st in sorted(_first.items(), key=lambda x: (x[1], x[0])):
+        _ready = [s for s in _held[_needs[_sp][1]] if s < _st]
+        if _ready: _held[_needs[_sp][1]].remove(_ready[0])
+        else: _due.append((_st, E.ITEMS[_needs[_sp][1]]["name"], E.SPECIES[_sp]["name"]))
+    _dex_only = {E.SPECIES[t]["name"]: (src, i) for t, (src, i) in _needs.items()
+                 if src not in {_needs[s][0] for s in _first}}
+    _want = collections.Counter(_dex_only[r["to"]] for sec in _per.values() if sec
+                                for r in sec.get("dexEvos", []) if r["to"] in _dex_only)
+    _one = collections.Counter(i for (src, i) in _want if src != "SPECIES_EEVEE")
+    _eevee = {i for (src, i) in _want if src == "SPECIES_EEVEE"}
+    if (sorted((b["stage"], b["what"], b["teaches"][0]) for b in _stonebuys.get(_k, [])) != sorted(_due)
+            or any(b["yen"] != 2100 for b in _stonebuys.get(_k, []))
+            or any(n > len(_held[i]) for i, n in _one.items())
+            or (_eevee and not any(len(_held[i]) > _one[i] for i in _eevee))):
+        _stone_bad.append((_k, sorted(_due), _stonebuys.get(_k)))
+check("each run buys the stones its parties need before the route finds them, and no others",
+      set(_stonebuys) == set(secs) and not _stone_bad, str(_stone_bad[:3]))
+_packed = {**{f"{m}/{s}": run for m, by in _pl["sections"].items() for s, run in by.items()},
+           **{f"core{i}/{m}/{s}": o["s"] for m, by in _pl.get("coreOptions", {}).items()
+              for s, opts in by.items() for i, o in enumerate(opts)}}
+import build_graph as _BG
+_by_to = {E.SPECIES[t]["name"]: (src, i) for t, (src, i) in _needs.items()}
+_row_bad, _seat_bad = [], []
+for _k, _run in _packed.items():
+    _rows = [(int(st), _pool[r[1]], _pool[r[2]]) for st, sec in _run.items() for r in sec["de"]]
+    _billed = {b["teaches"][0]: b["stage"] for b in _stonebuys.get(_k, [])}
+    if sorted(n for _, n, _ in _rows) != sorted(r["to"] for sec in secs[_k].values() if sec
+                                                for r in sec.get("dexEvos", [])):
+        _row_bad.append((_k, "rows lost"))
+    if len({st for st, to, _ in _rows if _by_to.get(to, ("",))[0] == "SPECIES_EEVEE"}) > 1:
+        _row_bad.append((_k, "Eevee's options split up"))
+    # a pickup a row names must be that stone, there, in an earlier section, and serve one
+    # Pokemon only; "you find later" is for an Eevee option whose stone is still ahead
+    _spare = {i: [(s, _BG.pretty_location(m)) for s, m in got] for i, got in _stone_at.items()}
+    for _st, _to, _how in _rows:
+        if _to not in _by_to: continue
+        _src, _item = _by_to[_to]
+        _named = re.search(r"use the (.+?) (found|you find later) at (.+)$", _how)
+        if _named:
+            _got = next((g for g in _spare[_item] if g[1] == _named[3]), None)
+            _ok = (_got and _named[1] == E.ITEMS[_item]["name"]
+                   and (_got[0] < _st if _named[2] == "found"
+                        else _got[0] >= _st and _src == "SPECIES_EEVEE"))
+            if _got: _spare[_item].remove(_got)
+        else:
+            _ok = "buy at Celadon" in _how and (_billed[_to] == _st if _to in _billed
+                                                else _src == "SPECIES_EEVEE")
+        if not _ok: _row_bad.append((_k, _st, _to, _how))
+    # the six-slot party: stone evolutions shown so far, against the stones in hand
+    for _item in _SHOP:
+        _shown = set()
+        for _st in sorted(map(int, _run)):
+            _shown |= {n for n in (_pool[p[0]] for p in _run[str(_st)]["pp"])
+                       if _by_to.get(n, ("", ""))[1] == _item}
+            _hand = (sum(s < _st for s, _ in _stone_at[_item])
+                     + sum(st <= _st and _by_to[n][1] == _item for n, st in _billed.items()))
+            if len(_shown) > _hand or any(_billed.get(n, 0) > _st for n in _shown):
+                _seat_bad.append((_k, _st, sorted(_shown)))
+check("a stone evolution's row is where its stone is bought, or after the pickup it names",
+      set(_packed) == set(secs) and not _row_bad, str(_row_bad[:4]))
+check("no seat in the party shows a stone evolution before its stone is in hand",
+      not _seat_bad, str(_seat_bad[:4]))
 # The rules on their own: evolving keeps a move, dropping it costs a copy to get it
 # back, and Dig is free once (Cerulean) and bought after that.
 def _toy(*rows):
@@ -2022,7 +2111,6 @@ _late_seen += [("party", k, st) for k, per in secs.items() for st, sec in per.it
                if sec and int(st) <= 32 and any(t["name"] in _late for t in sec["team"])]
 check("Porygon is an endgame purchase, suggested nowhere before the League",
       _late == {"Porygon"} == {p["what"] for p in _econ["endgame"]}
-      and not any(p["what"] in _late for p in _econ["fixed"])
       and all(p["stage"] > 32 for p in _econ["endgame"]) and not _late_seen, str(_late_seen[:4]))
 
 # ------------------------------------------------------------------ danger radar
