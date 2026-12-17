@@ -1357,7 +1357,7 @@ function catchLine(name){
   const b = bestBall(ci.opt), p = ci.opt[b];
   return `catch ~${oddsPct(p)}/throw (${oddsBalls(p)} balls) using ${b} Balls at 1 HP + asleep`;
 }
-/* The money model: prize-money income by stage vs the run's real purchases. */
+/* The money model: each starter's income by stage vs the run's real purchases. */
 let ECON = _vd().economy || {};
 /* Level targets: [leaderName idx, assumed level, stage] per gym + the League,
    in stage order. The run never grinds, so each is "be at least this by here". */
@@ -4981,8 +4981,9 @@ const stageName = id => (STAGE_BY_ID[id] || {}).name || ("stage " + id);
 
 function renderMoney(){
   const el = document.getElementById("moneyPanel");
-  if (!ECON.totalIncome){ el.innerHTML = `<p class="foot">No economy data.</p>`; return; }
-  const cum = ECON.incomeByStage || {};
+  const inc = (ECON.income || {})[starter];   // per starter: each meets its own rival
+  if (!inc){ el.innerHTML = `<p class="foot">No economy data.</p>`; return; }
+  const cum = inc.byStage;
   const affordAt = (cost, notBefore) => {
     for (const st of Object.keys(cum).map(Number).sort((a, b) => a - b))
       if (st >= (notBefore || 0) && cum[st] >= cost) return st;
@@ -4994,15 +4995,17 @@ function renderMoney(){
   const purchases = [...(ECON.fixed || []), ...tmBuys]
     .map(p => ({...p, at: affordAt(p.yen, p.stage)}))
     .sort((a, b) => b.yen - a.yen);
-  const gcOpen = ECON.incomeByGameCorner;
+  const gcOpen = cum[ECON.gcStage] || 0;   // absent when the route is capped before Celadon
+  const lastStage = Math.max(...Object.keys(cum).map(Number));
   const runBill = purchases.reduce((a, p) => a + p.yen, 0);
   const gcCoins = purchases.reduce((a, p) => a + (p.coins || 0), 0);
   const gcAll = affordAt(gcCoins * ECON.coinYen, ECON.gcStage);   // when all the coin buys are covered
   const verdict = gcOpen >= gcCoins * ECON.coinYen
     ? `Its coin buys total ${gcCoins.toLocaleString()} coins, and you have ${yen(gcOpen)} by Celadon — enough to buy them all outright.`
     : `Its coin buys total <b>${gcCoins.toLocaleString()} coins</b> (${yen(gcCoins * ECON.coinYen)} at the counter),
-       but you have only ${yen(gcOpen)} by Celadon — on battle money alone you couldn't buy that many coins
-       until <b>${esc(stageName(gcAll))}</b>. In practice you win coins on the slots; the ¥ figure is the
+       but you have only ${yen(gcOpen)} by Celadon. ${gcAll == null
+         ? "The whole run's income doesn't cover that many coins"
+         : `This income doesn't cover that many coins until <b>${esc(stageName(gcAll))}</b>`}. In practice you win coins on the slots; the ¥ figure is the
        counter's buy price (${yen(ECON.coinYen)}/coin), a ceiling.`;
   const rows = purchases.map(p => `<tr>
     <td><b>${esc(p.what)}</b>${p.count > 1 ? ` <span class="coins">×${p.count}</span>` : ""}</td>
@@ -5012,21 +5015,28 @@ function renderMoney(){
     <td>${p.at != null ? esc(stageName(p.at)) : "—"}</td></tr>`).join("");
   el.innerHTML = `
     <div class="money-h">
-      <div><span class="money-big">${yen(ECON.totalIncome)}</span>
-        <span class="money-sub">prize money across the whole run — no grinding, no Amulet Coin</span></div>
+      <div><span class="money-big">${yen(inc.total)}</span>
+        <span class="money-sub">income from the start through ${esc(stageName(lastStage))}, no grinding</span></div>
       <div class="money-stats">
-        <div class="mstat"><b>${yen(gcOpen)}</b><span>earned by Celadon</span></div>
+        <div class="mstat"><b>${yen(inc.coin)}</b><span>from the Amulet Coin</span></div>
+        <div class="mstat"><b>${yen(gcOpen)}</b><span>in hand by Celadon, before spending</span></div>
         <div class="mstat"><b>${yen(runBill)}</b><span>this run buys${gcCoins ? ` · ${gcCoins.toLocaleString()} coins` : ""}</span></div>
       </div>
     </div>
+    <div class="money-note"><b>The Amulet Coin only works if its holder fights.</b> Prizes double once you have it
+      from Oak's aide on Route 16. The total assumes it is held by a Pokémon you send out in each battle.
+      A battle its holder sits out pays the normal prize.</div>
     <div class="money-note"><b>The Game Corner is the one real money sink.</b> ${verdict}
       Porygon is the only Pokémon you must buy there — Pinsir and Dratini you catch free in the Safari
       Zone — but the coin-only TMs (Ice Beam, Thunderbolt, Shadow Ball…) add up.</div>
     <div class="ctab-wrap"><table class="ctab">
       <thead><tr><th>Buy</th><th>What / for</th><th class="r">Cost</th><th>Where</th><th>Affordable by</th></tr></thead>
       <tbody>${rows}</tbody></table></div>
-    <p class="foot">Income is Gen 3 prize money — 4 × the trainer's last Pokémon's level × its class
-      value (<code>gTrainerMoneyTable</code>) — over every trainer the route beats, each once. TMs are
+    <p class="foot">Income is the ${yen(inc.start)} you start with, ${yen(inc.prize)} in normal prizes,
+      ${yen(inc.coin)} more from the Amulet Coin, and ${yen(inc.sale)} from selling Nuggets, pearls and
+      other finds with no other use. A prize is 4 × the trainer's last Pokémon's level × its class
+      value (<code>gTrainerMoneyTable</code>), twice that in a double battle, over every trainer the
+      route beats, each once. TMs are
       the ones <b>${esc(starter)}${trading ? ", trading," : ""}</b> actually teaches; a Pokémon that
       learns a coin/Dept. TM costs one copy. Stones are the Celadon Dept. Store price; Game Corner
       costs are the LeafGreen coin prices at ${yen(ECON.coinYen)}/coin.</p>`;
