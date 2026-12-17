@@ -3685,9 +3685,16 @@ try {
   const pp = validPlay(JSON.parse(runGet("play") || "null"));
   if (pp) PLAY = pp;
 } catch (e) {}
+/* The two versions' routes differ by a step here and there. While the open version isn't
+   the saved one, a position past the end of a section is shown at its last step but kept
+   as it was, {play, shown}, until the player moves. */
+let heldPlay = null;
+const playPos = () => heldPlay && VER !== savedVer && PLAY.sec === heldPlay.play.sec
+  && PLAY.leg === heldPlay.play.leg && PLAY.node === heldPlay.shown ? heldPlay.play : PLAY;
 /* every render of the Play tab saves, so only a real move counts as a change to sync */
 const savePlay = () => {
-  const p = JSON.stringify(PLAY);
+  if (playPos() === PLAY) heldPlay = null;
+  const p = JSON.stringify(playPos());
   try { if (runGet("play") === p) return; runSet("play", p); } catch (e) {}
   syncTouch();
 };
@@ -3857,7 +3864,10 @@ function renderPlay(){
   const ctx = playCtx();
   if (!ctx){ el.innerHTML = "No data."; return; }
   const {L, nodes, node, label} = ctx;
-  PLAY.node = Math.min(PLAY.node, nodes.length - 1);
+  if (PLAY.node > nodes.length - 1){
+    heldPlay = {play: {...PLAY}, shown: nodes.length - 1};
+    PLAY.node = nodes.length - 1;
+  }
   const keys2 = (L.rt || []).map(stopKey);
   const {done: doneCount, total: totalCount} = legProgress(ctx.d, PLAY.leg, L);
 
@@ -4385,7 +4395,7 @@ const validKey = k => /^[A-Za-z0-9_-]{8,64}$/.test(k);
 
 /* The whole of a device's progress, as one portable bundle. */
 const syncBundle = () => ({
-  v: 1, done: [...DONE], play: {sec: PLAY.sec, leg: PLAY.leg, node: PLAY.node},
+  v: 1, done: [...DONE], play: {...playPos()},
   starter, trading, approach, version: savedVer, dex: DEXMANUAL, ts: PROGRESS_TS,
 });
 
@@ -4417,6 +4427,7 @@ function applyBundle(b){
     const play = validPlay(b.play);
     if (play){
       PLAY.sec = play.sec; PLAY.leg = play.leg; PLAY.node = play.node;
+      heldPlay = null;
       selectedSec = PLAY.sec; selectedLeg = PLAY.leg;
     }
     const run = [starter, trading].join(), picks = [run, approach].join();
@@ -4440,7 +4451,7 @@ function applyBundle(b){
   }
   if (changed) try {
     runSet("done", JSON.stringify([...DONE]));
-    runSet("play", JSON.stringify(PLAY));
+    runSet("play", JSON.stringify(playPos()));
     runSet("dex", JSON.stringify(DEXMANUAL));
     runSet("ui", JSON.stringify(
       {view, starter, trading, approach, version: savedVer, sec: selectedSec, leg: selectedLeg, enc: selected, grindTM, grindMode, pickSpecies}));
