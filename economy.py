@@ -208,6 +208,10 @@ def _tm_supply(tm_supply):
 
 
 UNUSED = 3         # the rank of a copy whose move no planned trainer battle uses
+# (line, move name) copies to buy before any other, while budget.py tries whether paying for
+# one first wins back a fight the money cost the run. Empty outside that try, so the
+# guide's own bills never see it.
+FIRST = set()
 
 
 def tm_ledger(run, supply, core=()):
@@ -250,16 +254,18 @@ def tm_ledger(run, supply, core=()):
                 if C.line_root(t["species"]) != line: continue
                 move = next((m for m in t["moves"] if m["name"] == nm), None)
                 if not move: return total      # dropped: teaching it again is another copy
-                # the League can show a winning replay that isn't the run `used` was counted in
+                # the League can show a winning replay that isn't the run `used` was counted
+                # in, and a backup counts by how many of the replays throw it
                 total += move.get("used") or sum(
                     x["move"] == nm and x.get("bySpecies") == t["species"]
-                    for fight in run[str(s)].get("log", []) for x in fight["steps"])
+                    for fight in run[str(s)].get("log", []) for x in fight["steps"]
+                    ) or move.get("replayUse", 0)
         return total
 
     def rank(sp, nm, st):
         line = C.line_root(sp)
         used = uses(line, nm, st)
-        return (UNUSED if not used else 1 if line in six else 2, -used)
+        return (UNUSED if not used else 0 if (line, nm) in FIRST else 1 if line in six else 2, -used)
     rows = []
     for (st, nm), species in buys.items():
         c, n = supply[nm], len(species)
@@ -338,6 +344,12 @@ def place_purchases(stones, tms, route, paid, run):
     return stones, tms
 
 
+def bills(graph, route, supply, starter, run, six=()):
+    """One run's stones and shop TMs, each with where it is bought (place_purchases)."""
+    return place_purchases(stone_ledger(run, route), tm_ledger(run, supply, six)[0],
+                           route, earned(graph, route, starter, run), run)
+
+
 def build(graph, route, avail, sections, core, tm_supply):
     """Income and shopping list per run. The Game-Corner-exclusive Pokémon are left
     until after the League: `endgame`, outside every bill. The TM copies a run
@@ -352,11 +364,9 @@ def build(graph, route, avail, sections, core, tm_supply):
                 "coins": coins, "yen": coins * COIN_YEN}
                for sp, coins in GC_MON_COINS.items() if sp in avail]
 
-    def bills(s, run, six=()):
-        return place_purchases(stone_ledger(run, route), tm_ledger(run, supply, six)[0],
-                               route, earned(graph, route, s, run), run)
-    bought = {m: {s: bills(s, run) for s, run in per.items()} for m, per in sections.items()}
-    core_bought = {m: {s: [bills(s, o["result"], o["team"]) for o in opts]
+    bought = {m: {s: bills(graph, route, supply, s, run) for s, run in per.items()}
+              for m, per in sections.items()}
+    core_bought = {m: {s: [bills(graph, route, supply, s, o["result"], o["team"]) for o in opts]
                        for s, opts in per.items()} for m, per in core.items()}
     return {
         "coinYen": COIN_YEN,

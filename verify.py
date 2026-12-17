@@ -2288,8 +2288,10 @@ def _uses(run, st, name, mv):
         for t in run[str(s)]["team"]:
             if C.line_root(t["species"]) != line: continue
             if mv not in [m["name"] for m in t["moves"]]: return line, total
+            # a League backup counts by how many replays throw it, as economy prices it
             total += sum(m["used"] or 0 for m in t["moves"] if m["name"] == mv) or sum(
-                x["move"] == mv and x.get("bySpecies") == t["species"] for f in run[str(s)]["log"] for x in f["steps"])
+                x["move"] == mv and x.get("bySpecies") == t["species"] for f in run[str(s)]["log"] for x in f["steps"]
+            ) or sum(m.get("replayUse", 0) for m in t["moves"] if m["name"] == mv)
     return line, total
 # (yen, coins) a copy costs: the prize counter's coins, else the item's price
 _price = {E.ITEMS[i]["name"]: (E.ITEMS[i]["price"], 0) for i in _SHOP}
@@ -2473,6 +2475,33 @@ for run, per in secs.items():
             _had[root] = {mv["name"] for mv in t["moves"]}
 check("no shop TM is bought for a Pokemon that never uses it in that section",
       not _idle_buys, f"{len(_idle_buys)}: {_idle_buys[:4]}")
+# The money reaches every copy (budget.py): what place_purchases skips, or lists as
+# optional, is a move the plan shows and the player can't have.
+_unpaid = [(run, b["what"], b["teaches"], b["stage"])
+           for keys in (("tmBuys", "coreBuys"), ("stoneBuys", "coreStoneBuys"))
+           for run, rows in _per_run(*keys).items() for b in rows if any(x[-1] != EC.BUY for x in b["at"])]
+check("every shop TM and stone a run uses is paid for by what it has earned by then",
+      not _unpaid, f"{len(_unpaid)}: {_unpaid[:4]}")
+# A fight the money costs a run (budget.py marks the section budgetLost) is one no copy
+# could have won back: each shop copy its unbudgeted solve fought that section with,
+# priced after everything the run does buy, is one the money doesn't reach.
+_eco_sup = EC._tm_supply(json.load(open(f"{OUT}/tmSupply.json")))
+_lost_buyable = []
+for _k, _run in secs.items():
+    _m = _k.split("/")
+    _six = _core_raw[_m[1]][_m[2]][int(_m[0][4:])]["team"] if _k.startswith("core") else ()
+    for _st, _sec in _run.items():
+        for _c in (_sec or {}).get("budgetLost", []):
+            _row = {"what": E.MOVES[_c["move"]]["name"], "stage": int(_st),
+                    "rank": [(EC.UNUSED - 1, 1)], "yen": _c["yen"]}
+            EC.place_purchases(EC.stone_ledger(_run, _routej), EC.tm_ledger(_run, _eco_sup, _six)[0] + [_row],
+                               _routej, EC.earned(graph, _routej, _m[-1], _run), _run)
+            _at = _row["at"][0]
+            if _at[-1] == EC.BUY:
+                _lost_buyable.append((_k, int(_st), f"{E.SPECIES[_c['line']]['name']} {_row['what']}",
+                                      f"¥{_at[4]:,} left after it at {tuple(_at[:2])}"))
+check("every fight the money costs a run is one no copy it skipped could have won back",
+      not _lost_buyable, f"{len(_lost_buyable)}: {_lost_buyable[:4]}")
 # The rules on their own: evolving keeps a move, dropping it costs a copy to get it
 # back, and Dig is free once (Cerulean) and bought after that.
 def _toy(*rows):

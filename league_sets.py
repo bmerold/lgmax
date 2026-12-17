@@ -365,7 +365,7 @@ def _clears(six, starter, lv, plan):
         forms = [K.core_form(t, STAGE, lv, avail) or t for t in six]
         res = S.solve_section(STAGE, S._SECTIONS_GRAPH.get(STAGE, []), starter, avail,
                               core=forms, specialists=False, level_override=lv,
-                              drop_idle=False)      # 200 replays a solve, and the tab has no bill
+                              idle_share=None)      # 200 replays a solve, and the tab has no bill
     finally:
         C.set_commitments({})
         O.set_tm_plan(S.SCARCE, _owners({}))

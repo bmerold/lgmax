@@ -912,6 +912,7 @@ def set_repeatable(supply):
                      if s.get("kind") in ("shop", "Game Corner")
                      and s.get("stage") is not None]
             REPEATABLE_TM[v["move"]] = (item, min(shops) if shops else 0)
+    O.SHOP_TM.clear(); O.SHOP_TM.update({mv: st for mv, (_item, st) in REPEATABLE_TM.items()})
 
 def move_recovery(species, move, level, stage):
     """If an HM takes this move's slot, can you ever get the move back?
@@ -2789,13 +2790,29 @@ def drop_idle_buys(team, stage, thrown):
     would have to buy for this section and never uses. choose_moveset fills four slots
     whether or not the fourth is thrown, and each copy is a Game Corner prize or a Dept.
     Store purchase. A move the Pokemon arrived with or learns itself costs nothing and
-    stays. `thrown` holds the (species, move) pairs the League's replays use."""
+    stays. `thrown` holds the (species, move) pairs enough of the League's replays use."""
     for m in team:
         known = O.KNOWN.get(C.line_root(m.species), ())
         m.moves = [mv for mv in m.moves
                    if mv in known or (m.species, mv) in thrown or round(m.used[mv], 1) > 0
                    or mv not in REPEATABLE_TM or stage < REPEATABLE_TM[mv][1]
                    or not specimen_origin(m, mv, stage).startswith("TM")]
+
+def hold_bought(m, stage, opponents, badges):
+    """Keep a shop TM move the run uses again later (optimize.LAST_USE, from the solve
+    before this one) in a slot this section has no use for, rather than buy it twice."""
+    line = C.line_root(m.species)
+    later = lambda mv: O.LAST_USE.get((line, mv), 0) > stage
+    for mv in O.KNOWN.get(line, ()):
+        if mv in m.moves or not O.sold(mv, stage) or not later(mv): continue
+        spare = [x for x in m.moves if round(m.used[x], 1) <= 0 and not later(x)
+                 and x not in HM.HM_MOVE.values() and x != TELE_MOVE]
+        if len(m.moves) < 4: m.teach(mv)
+        elif spare:
+            m.teach(mv, replacing=min(spare, key=lambda x: drop_key(m, x, m.level, stage, opponents, badges)))
+
+# A backup move is worth a shop TM at the League when this share of the replays throws it
+LEAGUE_THROW_SHARE = 0.05
 
 def league_throws():
     """(species, move) -> share of the League's real-roll replays that throw it. Faints and
@@ -2814,7 +2831,7 @@ LAST_SOLVE = {}
 def solve_section(stage, encs, starter, avail, tm_value=None, carry=None, moon_used=None,
                   level_override=None, heal_override=None, train_roster=None, plan=None,
                   bill_weight=1.0, core=None, specialists=True, skip_hms=frozenset(),
-                  hm_helpers=(), member_levels=None, replay_seed=None, drop_idle=True):
+                  hm_helpers=(), member_levels=None, replay_seed=None, idle_share=LEAGUE_THROW_SHARE):
     """One section's party. `core` (the core approach) is a list of species that
     are always fielded -- never pruned, swapped or evicted for an HM carrier --
     and `specialists` says whether anything else may join them for this section.
@@ -2823,7 +2840,8 @@ def solve_section(stage, encs, starter, avail, tm_value=None, carry=None, moon_u
     and a newcomer joins at the level it was caught, not ground to the team's.
     `replay_seed` reports that real-roll replay of the chosen party instead of its
     typical outcome (core.league_replays); the choice itself is unaffected.
-    `drop_idle` off leaves idle shop TMs on, for a League level only being tried out."""
+    `idle_share` is the share of the League's replays that must throw a shop TM for it to
+    be bought; None leaves every idle one on, for a League level only being tried out."""
     st = P.STAGE_BY_ID[stage]
     # level_override lets the recommended-level calculator try a candidate level
     # without touching the progression curve; badges stay stage-based.
@@ -3071,9 +3089,12 @@ def solve_section(stage, encs, starter, avail, tm_value=None, carry=None, moon_u
                       heal_idx=heal_idx, carry=carry, stage=stage)
     league_use = {}
     if O.TM_OWNER:      # the measuring passes keep no memory of the moves, and price every TM
-        if drop_idle:
+        if idle_share is not None:
             if stage == TAC.LEAGUE_STAGE: league_use = league_throws()
-            drop_idle_buys(final["team"], stage, league_use)
+            drop_idle_buys(final["team"], stage, {k for k, v in league_use.items() if v >= idle_share})
+            # what the replays have left to throw, for core.py to rate again
+            for kept, m in zip(LAST_SOLVE["team"], final["team"]): kept.moves = list(m.moves)
+            for m in final["team"]: hold_bought(m, stage, opponents, badges)
         for m in final["team"]: keep_known(m, stage, opponents, badges)
 
     # ---- bench: strong candidates that didn't make the cut
@@ -3660,7 +3681,11 @@ def _worker_pass2(args):
     O.set_tm_plan(SCARCE, owners)
     reset_hm_held()
     MEAS.reset()
-    result = _solve_all_stages(starter, None)
+    import budget
+    def solve():
+        reset_hm_held()
+        return _solve_all_stages(starter, None)
+    result = budget.settle(solve, f"{'trades' if trading else 'no trades'}/{starter}", starter)
     MEAS.dump(f"p2_{starter}_{'yes' if trading else 'no'}")
     build_party_plans(result, _AVAIL_TABLE)
     return trading, starter, result, plan
@@ -3686,6 +3711,28 @@ def _worker_core_pick(args):
     mine = [set(t) for t in picked]
     return trading, starter, [t for t in K.choose_cores(starter, _AVAIL_TABLE)
                               if set(t) not in mine] + picked
+
+def annotate(result, route, avail, core):
+    """What a solved run needs said about its walk. Pure annotation: it reads the parties
+    and battle logs and adds keys, and no fight changes."""
+    import amulet, field_moves, standin, stones
+    names = {v["name"]: k for k, v in E.SPECIES.items()}
+    # Whoever does a field move early needs a seat too, so that is settled first
+    field_moves.note(result, route, avail, names, pc_on_walk)
+    if core:
+        # Who flies while none of the six can (standin.py)
+        for stage, rec in standin.plan(result, route, avail, names, R.battle_key, pc_on_walk).items():
+            result[stage]["standIn"] = rec
+    else:
+        # A maximalist section has its own carrier, but may fly before it is handed over.
+        for stage, (bird, hops) in standin.early_flyers(result, route, avail, names).items():
+            result[stage]["earlyFly"] = {"by": bird, "hops": hops}
+    # Who holds the Amulet Coin (amulet.py). After the stand-in: a member in the PC for it
+    # can't be the holder. Waiting seats get the form really held first (stones.py), so the
+    # holder is named as the party shows it.
+    stones.seat_forms(result, route)
+    for stage, rec in amulet.plan(result, route, avail, names, R.battle_key).items():
+        result[stage]["amulet"] = rec
 
 def _league_log(result):
     """The League section's battle log of a solved run (stage keys may be ints or,
@@ -3715,7 +3762,11 @@ def _worker_core_solve(args):
     O.set_tm_plan(SCARCE, owners)
     reset_solve_caches()
     reset_hm_held()
-    result = K.solve_core_run(starter, team, _AVAIL_TABLE)
+    import budget
+    def solve():
+        reset_hm_held()
+        return K.solve_core_run(starter, team, _AVAIL_TABLE)
+    result = budget.settle(solve, f"{'trades' if trading else 'no trades'}/{starter} #{idx}", starter, team)
     build_party_plans(result, _AVAIL_TABLE)
     return trading, starter, idx, {"team": team, "picks": own, "result": result,
                                    "tmPlan": plan,
@@ -3831,6 +3882,10 @@ if __name__ == "__main__":
     MODES = (("no", False), ("yes", True))
     mode_of = {tr: m for m, tr in MODES}
     _set_solve_inputs(sections, avail)   # shared across modes -> set once, pre-fork
+    with open(f"{OUT}/route.json") as f:
+        route = json.load(f)
+    import budget
+    budget.bind(sys.modules[__name__], graph, route, avail, supply)
     O.set_tm_plan(SCARCE, None)
 
     # ---- pass 1 (both modes at once): options on even footing ----
@@ -3903,9 +3958,6 @@ if __name__ == "__main__":
         if mode == "no":
             with open(f"{OUT}/commitments.json", "w") as f:
                 json.dump({"picks": picks_by_mode["no"], "labels": all_commits["no"]}, f)
-    with open(f"{OUT}/route.json") as f:
-        route = json.load(f)
-    names = {v["name"]: k for k, v in E.SPECIES.items()}
     # ---- pass 3 (core approach): a few League-viable sixes per run, each solved ----
     core_options = {m: {} for m, _ in MODES}
     if "core" in os.environ.get("LGMAX_APPROACHES", "max core").split():
@@ -3963,31 +4015,10 @@ if __name__ == "__main__":
                 picked = [o for o in clean if o["picked"]]
                 core_options[mode][st] = ([o for o in clean if not o["picked"]][:K.CORE_OPTIONS]
                                           + picked)
-        # Who flies while none of the six can (standin.py). Pure annotation on the
-        # solved runs: it reads their parties and battle logs and adds one key. Whoever
-        # does a field move early needs a seat too, so that is settled first.
-        import field_moves, standin
-        for by in core_options.values():
-            for opt in (o for opts in by.values() for o in opts):
-                field_moves.note(opt["result"], route, avail, names, pc_on_walk)
-                part = standin.plan(opt["result"], route, avail, names, R.battle_key, pc_on_walk)
-                for stage, rec in part.items():
-                    opt["result"][stage]["standIn"] = rec
-    # A maximalist section has its own carrier, but may fly before it is handed over.
-    import field_moves, standin
-    for result in (r for by in all_sections.values() for r in by.values()):
-        field_moves.note(result, route, avail, names, pc_on_walk)
-        for stage, (bird, hops) in standin.early_flyers(result, route, avail, names).items():
-            result[stage]["earlyFly"] = {"by": bird, "hops": hops}
-    # Who holds the Amulet Coin (amulet.py), in both approaches. Annotation again, after
-    # the stand-in: a member in the PC for it can't be the holder. Waiting seats get the
-    # form really held first (stones.py), so the holder is named as the party shows it.
-    import amulet, stones
-    for result in ([r for by in all_sections.values() for r in by.values()]
-                   + [o["result"] for by in core_options.values() for opts in by.values() for o in opts]):
-        stones.seat_forms(result, route)
-        for stage, rec in amulet.plan(result, route, avail, names, R.battle_key).items():
-            result[stage]["amulet"] = rec
+    for core, results in ((False, [r for by in all_sections.values() for r in by.values()]),
+                          (True, [o["result"] for by in core_options.values()
+                                  for opts in by.values() for o in opts])):
+        for result in results: annotate(result, route, avail, core)
     O.set_allow_trade(False)
     C.load_commitments(f"{OUT}/commitments.json")
     with open(f"{OUT}/sections.json", "w") as f:
