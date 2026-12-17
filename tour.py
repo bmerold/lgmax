@@ -90,7 +90,7 @@ EVENTS = [
     ("Itemfinder from Oak's aide", "Route11_EastEntrance_2F", 12, "Aide"),
     ("HM05 Flash from Oak's aide (10 owned)", "Route2_EastBuilding", 12, "Aide"),
     ("Tea from the old lady (opens Saffron's gates)", "CeladonCity_Condominiums_1F", 15, "TeaWoman"),
-    ("Everstone from the collector", "Route10_PokemonCenter_1F", 13, "Gentleman"),
+    ("Everstone from Oak's aide (20 owned)", "Route10_PokemonCenter_1F", 13, "Aide"),
     ("Coin Case from the gambler", "CeladonCity_Restaurant", 15, "CoinCaseMan"),
     # the three prize clerks stand behind the counter (no tile beside them), so
     # this stays door-anchored like the other over-the-counter clerks
