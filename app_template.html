@@ -747,20 +747,16 @@ tr.loses{opacity:.62}
 #playDrawer{position:fixed;inset:0 auto 0 0;width:min(430px,92vw);z-index:70;
   background:var(--surface);border-right:1px solid var(--line);
   box-shadow:1px 0 0 var(--line-strong);display:flex;flex-direction:column}
-.drawer-h{display:flex;gap:8px;align-items:center;padding:12px 14px;
+/* the links need more than one line at any drawer width: the title and ✕ stay on
+   top, the links wrap below */
+.drawer-h{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:12px 14px;
   border-bottom:1px solid var(--line);flex-shrink:0}
-.drawer-links{display:flex;gap:6px;margin-left:auto}
+.drawer-links{display:flex;flex-wrap:wrap;gap:6px;order:1;flex:0 0 100%}
+#drawerClose{margin-left:auto}
 .drawer-links button,#drawerClose{border:1px solid var(--line);border-radius:0;
   background:var(--surface-2);color:var(--ink-2);font:600 11px/1 inherit;font-family:inherit;
   padding:6px 8px;cursor:pointer}
 .drawer-links button:hover,#drawerClose:hover{color:var(--accent);border-color:var(--accent)}
-@media (max-width:760px){
-  /* the one-line row is wider than the drawer, and a narrow screen has no room
-     beside it for the rest: the title and ✕ stay on top, the links wrap below */
-  .drawer-h{flex-wrap:wrap}
-  .drawer-links{order:1;flex:0 0 100%;flex-wrap:wrap}
-  #drawerClose{margin-left:auto}
-}
 #drawerBody{overflow-y:auto;flex:1}
 .dr-sec{width:100%;text-align:left;border:0;background:none;font:inherit;cursor:pointer;
   padding:8px 14px;border-bottom:1px solid var(--line);display:flex;gap:8px;align-items:baseline}
@@ -1035,6 +1031,7 @@ details.notes[open] summary::after{content:"−"}
           <button data-view="money">money</button>
           <button data-view="league">league</button>
           <button data-view="enc">encounters</button>
+          <button id="drawerSync" title="carry your progress between devices">⇄ sync</button>
         </span>
         <button id="drawerClose">✕</button></div>
       <div id="drawerBody"></div>
@@ -1155,7 +1152,7 @@ details.notes[open] summary::after{content:"−"}
           <li><b>Dex</b>: what you have registered and how to get the rest.</li>
           <li><b>Money</b>: what you earn, and when you can afford the big buys.</li>
           <li><b>League</b>: teams of six that beat the Elite Four and Champion.</li>
-          <li><b>Sync</b>: the button at the end of the tab row, on every screen except Play. It carries your progress to another device.</li>
+          <li><b>Sync</b>: the button at the end of the tab row. On Play, tap Journey to find it. It carries your progress to another device.</li>
         </ul>
       </div>
       <div class="sync-sec sync-adv">
@@ -4431,9 +4428,14 @@ function renderSyncPanel(){
     </div>`;
 }
 
-document.getElementById("syncBtn").addEventListener("click", () => {
+function openSync(){
   renderSyncPanel();
   document.getElementById("syncModal").hidden = false;
+}
+document.getElementById("syncBtn").addEventListener("click", openSync);
+document.getElementById("drawerSync").addEventListener("click", () => {
+  document.getElementById("playDrawer").hidden = true;
+  openSync();
 });
 document.getElementById("syncClose").addEventListener("click", () =>
   document.getElementById("syncModal").hidden = true);
