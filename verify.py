@@ -173,6 +173,19 @@ check("every grind the playtime estimate counts carries a time", not _untimed, s
 check("no post-National-Dex evolution (Crobat, Steelix, ...) before the League is beaten",
       not _natdex_early and not _natdex_core, str((_natdex_early + _natdex_core)[:5]))
 check("no party repeats an evolution line", dupe_party == 0, f"{dupe_party} parties")
+# An evolution can't be undone, so an earlier form fielded after its evolved one would be
+# a second catch, with its own levels and TM copies, which no run plans or bills.
+_devolved = []
+for run, per in secs.items():
+    _form = {}
+    for st in sorted(int(k) for k, sec in per.items() if sec):
+        for t in per[str(st)]["team"]:
+            was = _form.get(C.line_root(t["species"]))
+            if C.evolves_into(t["species"], was):
+                _devolved.append((run, st, t["name"], "after " + E.SPECIES[was]["name"]))
+            _form[C.line_root(t["species"])] = t["species"]
+check("no party fields an earlier form after the evolved one", not _devolved,
+      f"{len(_devolved)}: {_devolved[:4]}")
 check("every party member is obtainable by that section",
       not unavailable, str(sorted(set(unavailable))[:6]))
 

@@ -839,15 +839,16 @@ RELEARNER_STAGE = 28        # the Move Maniac, Two Island House
 
 HM_HELD = defaultdict(set)  # species -> HM moves it is stuck with, this run
 def reset_hm_held():
-    """Start a run: no HM stuck on anyone, no single-use TM taught."""
+    """Start a run: no HM stuck on anyone, no single-use TM taught, nothing
+    evolved."""
     HM_HELD.clear()
-    O.set_taught({})
+    O.set_memory()
 
 _MOVE_CONST = {m["name"]: k for k, m in E.MOVES.items()}
-def remember_movesets(res):
-    """Carry a section's final movesets forward (optimize.remember_tms)."""
-    O.remember_tms([(t["species"], t["level"], [_MOVE_CONST[m["name"]] for m in t["moves"]])
-                    for t in res["team"]], res["stage"])
+def remember_party(res):
+    """Carry a section's final party forward (optimize.remember_team)."""
+    O.remember_team([(t["species"], t["level"], [_MOVE_CONST[m["name"]] for m in t["moves"]])
+                     for t in res["team"]], res["stage"])
 
 REPEATABLE_TM = {}          # move const -> (item, stage the shop opens)
 def set_repeatable(supply):
@@ -3362,14 +3363,14 @@ def _solve_run(starter, tm_value, roster=None, plan=None):
     def snapshot():
         return (state["carry"], set(state["moon"]),
                 roster.copy() if roster is not None else None,
-                {k: set(v) for k, v in HM_HELD.items()}, dict(O.TAUGHT))
+                {k: set(v) for k, v in HM_HELD.items()}, O.memory())
 
     def restore(sn):
         state["carry"], state["moon"] = sn[0], set(sn[1])
         if roster is not None:
             roster.last, roster.kept = dict(sn[2].last), set(sn[2].kept)
         HM_HELD.clear(); HM_HELD.update({k: set(v) for k, v in sn[3].items()})
-        O.set_taught(sn[4])
+        O.set_memory(*sn[4])
 
     def run(stage, weight):
         res = solve_section(
@@ -3379,7 +3380,7 @@ def _solve_run(starter, tm_value, roster=None, plan=None):
         state["carry"] = (res or {}).get("carryOut") or state["carry"]
         team = [t["species"] for t in (res or {}).get("team", [])]
         state["moon"].update(sp for sp in team if sp in MOON_EVOS)
-        remember_movesets(res)
+        remember_party(res)
         if roster is not None and res:
             roster.field(team, res["level"])
         return res
