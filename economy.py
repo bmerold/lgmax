@@ -36,12 +36,11 @@ GC_STAGE = 15                       # Celadon City opens the Game Corner + Dept.
 
 # Game-Corner-exclusive Pokémon, the ones only money gets (not obtainable any other way).
 # Abra/Clefairy are wild earlier (Route 24 / Mt. Moon) and Dratini is wild (Safari
-# super rod), so those are caught free. Porygon is prize-only in both games. The
-# version split: LeafGreen's other exclusive (Pinsir) is wild in the Safari Zone,
-# but FireRed's (Scyther) is prize-only, so a FireRed run must also buy Scyther.
+# super rod), and the version's bug prize (Scyther in FireRed, Pinsir in LeafGreen)
+# is in that version's Safari Zone grass, so those are caught free. Porygon is
+# prize-only in both games.
 # Coin costs from data/maps/CeladonCity_GameCorner_PrizeRoom/scripts.inc per #ifdef.
-GC_MON_COINS = ({"SPECIES_PORYGON": 9999, "SPECIES_SCYTHER": 5500} if E.VERSION == "fr"
-                else {"SPECIES_PORYGON": 6500})
+GC_MON_COINS = {"SPECIES_PORYGON": 9999 if E.VERSION == "fr" else 6500}
 # Left until after the League by the player's choice: no party needs Porygon, and its
 # coins would come out of the TM money. {species: first section the guide may suggest
 # it in}. It is still obtainable from Celadon, so progression.py's table keeps that;

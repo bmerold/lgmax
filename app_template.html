@@ -5436,7 +5436,7 @@ function renderMoney(){
       A battle its holder sits out pays the normal prize.</div>
     <div class="money-note"><b>The Game Corner is the one real money sink.</b> ${verdict}
       The coin-only TMs (Ice Beam, Thunderbolt, Shadow Ball…) add up. Leave Porygon until after the
-      League: it isn't in this bill. Pinsir and Dratini you catch free in the Safari Zone.</div>
+      League: it isn't in this bill. ${VER === "fr" ? "Scyther" : "Pinsir"} and Dratini you catch free in the Safari Zone.</div>
     <div class="ctab-wrap"><table class="ctab">
       <thead><tr><th>Buy</th><th>What / for</th><th class="r">Cost</th><th>Where</th><th>Affordable by</th></tr></thead>
       <tbody>${rows}</tbody></table></div>
@@ -5448,7 +5448,7 @@ function renderMoney(){
       the copies the <b>${esc(starter)}${trading ? ", trading," : ""}</b> run buys with
       ${coreOn() ? "your six and their helpers" : "the Maximalist approach"}. A move kept through evolution is
       one copy, and a move dropped and taught again is another. Free copies are used first. Stones are the Celadon Dept. Store price; Game Corner
-      costs are the LeafGreen coin prices at ${yen(ECON.coinYen)}/coin.</p>`;
+      costs are the ${VER_NAME[VER]} coin prices at ${yen(ECON.coinYen)}/coin.</p>`;
 }
 
 /* ---------------- League: the sixes that clear the Elite Four ----------------
