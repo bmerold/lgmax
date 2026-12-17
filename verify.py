@@ -2034,6 +2034,34 @@ check("its holder is sent out in every later prize battle, or the plan lists tha
       not _coin_missed, f"{len(_coin_missed)}: {_coin_missed[:2]}")
 check("the Amulet Coin doubles the prizes of the battles its holder enters, and no others",
       not _coin_pay, str(_coin_pay[:3]))
+# No Pokémon leads the wild battles of a map the walk enters before its own stop, or makes
+# a flight before it: section 26 flies to Cinnabar to revive the Aerodactyl it lists for Fly.
+# A core run's stand-in makes the first flights (checked with its party changes above).
+_enters, _fly_at = {}, collections.defaultdict(list)
+for _st in _routej["stages"]:
+    for _i, _s in enumerate(_st["steps"]):
+        if _s.get("fly"): _fly_at[_st["stage"]].append((_st["stage"], _i))
+        for _p in _s.get("path") or []: _enters.setdefault((_st["stage"], _p[0]), (_st["stage"], _i))
+_held_by = lambda name, at: _got_at.get(C.line_root(_names[name]), (-1, 0)) < at
+_lead_early, _fly_early = [], []
+for run, per_stage in secs.items():
+    for stg, sec in ((int(k), x) for k, x in per_stage.items() if x):
+        _lead_early += [(run, stg, w["map"], w["lead"]) for w in sec["wildPlan"]
+                        if not _held_by(w["lead"], _enters[stg, w["map"]])]
+        _bird, _n = None, len((sec.get("standIn") or {}).get("hops", []))
+        if not run.startswith("core"):
+            _row = _pl["sections"][run.split("/")[0]][run.split("/")[1]][str(stg)]
+            _bird, _n = (_pool[_row["ef"][0]], _row["ef"][1]) if _row.get("ef") else (None, 0)
+        _own = next((h["by"] for h in sec.get("hms", []) if h["move"] == "MOVE_FLY"), None)
+        _knows = {t["name"] for t in sec["team"] if any(mv["name"] == "Fly" for mv in t["moves"])}
+        for _k, _at in enumerate(_fly_at[stg]):
+            _who = _bird if _k < _n else _own
+            if run.startswith("core") and _k < _n: continue
+            if _who not in _knows or not _held_by(_who, _at): _fly_early.append((run, _at, _who))
+check("no wild plan is led by a Pokémon the route has not handed over yet",
+      not _lead_early, f"{len(_lead_early)}: {_lead_early[:4]}")
+check("every flight names a Pokémon in hand that knows Fly, or a stand-in",
+      not _fly_early, f"{len(_fly_early)}: {_fly_early[:4]}")
 # Each of Oak's aides hands his item over only at a number of caught species (his
 # scripts.inc, compared with GetPokedexCount). Count what each run has by his stop: the
 # route's catch stops, gifts and trades, plus the evolutions of the parties fielded before.

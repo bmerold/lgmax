@@ -536,6 +536,10 @@ def main():
                       1 if x["leaves"] else 0] for x in coin["moves"]],
                     [at[i] for i, x in enumerate(stops) if x.get("enc") in coin["plain"]],
                     next((at[i] for i, x in enumerate(stops) if x["map"] == COIN_MAP), -1)]
+            if sec.get("earlyFly"):
+                # maximalist approach only: [who makes the section's first flights, how many],
+                # before the route hands the section's own Fly carrier over
+                rows[str(stage)]["ef"] = [S(sec["earlyFly"]["by"]), sec["earlyFly"]["hops"]]
             fly = sec.get("standIn")
             if fly:
                 # core approach only: who flies while none of the six can (standin.py).
