@@ -168,7 +168,9 @@ EVENTS = [
 ]
 
 # In-game trades (src/data/ingame_trades.h), each at the building it lives in.
-# (received, given, stage, map, give-instruction). The stage is the first at
+# (received, given, stage, map, give-instruction). The instruction always asks for a
+# spare: a traded Pokémon leaves with its held item (TradeMons, src/trade_scene.c),
+# so handing over the team's could lose the Amulet Coin too. The stage is the first at
 # which the building is open AND you can hold the requested Pokémon.
 # each trade's NPC (a substring of the trader's object script label), so the stop
 # pins on the trader, not the door. Keyed by the species you RECEIVE, because the
@@ -205,18 +207,18 @@ INGAME_TRADE_STOPS = [
       "Trade a Nidorina for a Nidorino. LEVEL a Nidoran♀ to 16 to evolve it first — "
       "catch a spare on Route 3 to raise, don't give your team's.")),
     ("Jynx", "Poliwhirl",      19, "CeruleanCity_House3",
-     "Trade a Poliwhirl for Jynx. Super-Rod a Poliwag on Route 6 and LEVEL it "
+     "Trade a spare Poliwhirl for Jynx, not your team's. Super-Rod a Poliwag on Route 6 and LEVEL it "
      "to 25 to evolve — or Super-Rod a Poliwhirl straight out of the water."),
     (("Lickitung", "Golduck",   21, "Route18_EastEntrance_2F",
-      "Trade a Golduck for Lickitung — the only Lickitung in the game. Catch a "
+      "Trade a spare Golduck for Lickitung, not your team's — the only Lickitung in the game. Catch a "
       "Psyduck (Routes near water) and LEVEL it to 33 to evolve, or Super-Rod a "
       "Golduck straight out of the water.") if _FR else
      ("Lickitung", "Slowbro",   21, "Route18_EastEntrance_2F",
-      "Trade a Slowbro for Lickitung — the only Lickitung in the game. LeafGreen "
-      "has no Psyduck, so you must LEVEL a Slowpoke to 37 (Slowpoke is on "
+      "Trade a spare Slowbro for Lickitung, not your team's — the only Lickitung in the game. LeafGreen "
+      "has no Psyduck, so you must LEVEL a spare Slowpoke to 37 (Slowpoke is on "
       "Route 10 / Seafoam).")),
     ("Electrode", "Raichu",    26, "CinnabarIsland_PokemonLab_Lounge",
-     "Trade a Raichu for Electrode. No wild Raichu exists — catch a Pikachu "
+     "Trade a spare Raichu for Electrode, not your team's. No wild Raichu exists — catch a Pikachu "
      "(Power Plant or Viridian Forest) and use a Thunder Stone on it."),
     ("Tangela", "Venonat",     26, "CinnabarIsland_PokemonLab_Lounge",
      "Trade a Venonat for Tangela (Norma, same room as the Raichu trade). Catch "

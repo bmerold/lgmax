@@ -1748,9 +1748,11 @@ const saveDone = () => { try { runSet("done", JSON.stringify([...DONE])); } catc
 /* a stop's identity survives re-solves: what it is + where it stands */
 const stopKey = s => [str(s[0]), str(s[1]), s[2], s[3], s[4]].join("|");
 /* A stop's name as shown. One route serves all three starters, so its rival and
-   Champion stops are named for the first (tour.py); say the chosen one.
+   Champion stops are named for the first (tour.py); say the chosen one. A trade
+   takes a spare, never the one in the party, which would leave with its held item.
    stopKey keeps the stored name: ticks saved under it must still match. */
-const stopName = s => (str(s[1]) || "").replace(/(— you chose ).+$/, "$1" + starter);
+const stopName = s => (str(s[1]) || "").replace(/(— you chose ).+$/, "$1" + starter)
+  .replace(/^(Trade for .+ \(give )/, "$1a spare ");
 /* A catch stop bundles several wild species; each gets its OWN checkbox, keyed
    stopKey|SpeciesName (reusing the DONE set, so sync/persistence come free). The
    name is the species string with its "(NN%)" odds suffix stripped. */
@@ -3300,15 +3302,20 @@ function coinStop(d, at){
   const k = legs.findIndex(L => (L.rt || []).includes(all[at]));
   return `${esc(name)} (${legs.length > 1 ? `part ${k + 1}, ` : ""}stop ${legs[k].rt.indexOf(all[at]) + 1})`;
 }
+/* is this Pokémon taken out of the PC on the way to that stop? */
+const takenOut = (d, st, who) => partyMoves(d, st).some(e => !e[1] && e[3].some(x => x[0] === who));
 /* one hand-over as a sentence; `where` adds the stop it comes before */
 function coinMoveText(d, [at, to, from, leaves], where){
   const mon = x => `<b>${esc(str(x))}</b>`, fight = at >= 0 && str(secStops(d)[at][0]) === "trainer";
   const when = !where ? (fight ? "Before this fight, " : "") : at < 0 ? "As this section starts, "
     : at === d.ac[3] ? "" : `${fight ? "Before" : "On the way to"} <b>${coinStop(d, at)}</b>, `;
+  // the party changes first: nobody can give the coin to a Pokémon in the PC
+  const late = at < 0 ? " once your party is set"
+    : where && takenOut(d, secStops(d)[at], to) ? ` once you have taken ${mon(to)} out` : "";
   const what = leaves ? `take the Amulet Coin off ${mon(from)} before you put ${mon(from)} in the PC, and ${
-      to === -1 ? "keep it in your bag" : `give it to ${mon(to)}`}.`
+      to === -1 ? "keep it in your bag" : `give it to ${mon(to)}${late}`}.`
     : from === -1 ? `give the Amulet Coin ${at === d.ac[3] ? "" : "from your bag "}to ${mon(to)}.`
-    : `move the Amulet Coin from ${mon(from)} to ${mon(to)}.`;
+    : `move the Amulet Coin from ${mon(from)} to ${mon(to)}${late}.`;
   return when + (when ? what : what[0].toUpperCase() + what.slice(1));
 }
 const COIN_NAMED = 3;      // normal-prize fights the card names; more than that, it counts them
@@ -3331,10 +3338,13 @@ function coinNote(d){
 }
 const coinList = d => `<ul class="movelist">${coinNote(d).map(x => `<li>${x}</li>`).join("")}</ul>`;
 /* the hand-overs made on the way to one stop; the section's first stop also shows the one
-   made as the section starts. `leaves` picks those where the old holder goes in the PC */
+   made as the section starts. `leaves` picks those where the old holder goes in the PC.
+   Where the next holder comes out at that same PC, the coin waits in the bag between. */
 function coinMoves(d, st, leaves){
   const at = d && d.ac ? secStops(d).indexOf(st) : -1;
-  return at < 0 ? [] : d.ac[1].filter(m => (m[0] === at || (at === 0 && m[0] === -1)) && !!m[3] === leaves);
+  return at < 0 ? [] : d.ac[1].filter(m => m[0] === at || (at === 0 && m[0] === -1))
+    .flatMap(m => m[3] && m[0] >= 0 && takenOut(d, st, m[1]) ? [[at, -1, m[2], 1], [at, m[1], -1, 0]] : [m])
+    .filter(m => !!m[3] === leaves);
 }
 /* what the prize is in one fight, and why */
 function coinPrize(d, st){
@@ -4021,7 +4031,7 @@ function playDesc(ctx, row){
     else if (l.startsWith("Exit")) how = `Head back out through the door.`;
     return how + nextBit;
   }
-  const st = node.stop, kind = str(st[0]), what = str(st[1]) || "",
+  const st = node.stop, kind = str(st[0]), what = stopName(st),
         walk = st[5], species = (st[8] || []).map(x => esc(str(x))),
         hunt = st[11] || 0;
   if (kind === "trainer"){
@@ -4142,12 +4152,16 @@ function renderPlay(){
         atStart ? standInList(ctx.d, PLAY.sec) : moves.join(" ")}</div></div>`) : "";
   // who holds the Amulet Coin: the whole section's plan at its start, then each fight's
   // hand-over and prize (the plan covers the one made as the section starts)
-  const coin = node ? node.coin.map(m => coinMoveText(ctx.d, m, false)) : [];
-  if (node && node.stop) coin.push(coinPrize(ctx.d, node.stop));
-  const coinText = coin.filter(Boolean).join(" ") + (ctx.d.ac && atStart ? coinList(ctx.d) : "");
-  const coinHtml = coinText ? railSection("Amulet Coin", `<div class="po-desc"><div class="po-body">${coinText}</div></div>`) : "";
-  railEl.hidden = !(prepHtml || railHtml || flyHtml || coinHtml);
-  railEl.innerHTML = prepHtml + railHtml + coinHtml + flyHtml;
+  const coinRail = x => x ? railSection("Amulet Coin", `<div class="po-desc"><div class="po-body">${x}</div></div>`) : "";
+  const coinSay = leaves => node ? node.coin.filter(m => !!m[3] === leaves).map(m => coinMoveText(ctx.d, m, false)) : [];
+  const off = coinSay(true).join(" "), plan = ctx.d.ac && atStart ? coinList(ctx.d) : "";
+  const then = [...coinSay(false), node && node.stop ? coinPrize(ctx.d, node.stop) : ""].filter(Boolean).join(" ");
+  // at a PC visit the new holder may only just have come out: its line goes after the swap
+  const swaps = !!node && node.moves.some(e => !e[1]);
+  const coinHtml = swaps ? coinRail(off + plan) : coinRail([off, then].filter(Boolean).join(" ") + plan);
+  const coinAfter = swaps ? coinRail(then) : "";
+  railEl.hidden = !(prepHtml || railHtml || flyHtml || coinHtml || coinAfter);
+  railEl.innerHTML = prepHtml + railHtml + coinHtml + flyHtml + coinAfter;
 
   ctx._fightLead = ""; ctx._wildLead = ""; ctx._wildMap = "";
   if (row){
