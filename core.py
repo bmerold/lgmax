@@ -20,7 +20,7 @@ This module:
                      level -- whichever costs fewer turns (battle + training).
 
 Fly answers no obstacle (hms.ALWAYS), so it is required only once a core
-member can carry it; until then the run walks.
+member can carry it; until then a stand-in flies (standin.py).
 """
 import itertools
 import math
@@ -73,7 +73,7 @@ LEAGUE_TRIALS = 200
 # Sixes the player chose from the League tab, offered beside the solver's own:
 # (version, trades on, starter) -> final forms, starter first. They need not learn
 # every HM among themselves -- a helper carries what they can't, and a six with no
-# flyer walks -- so they skip choose_cores' HM rule, but are solved and guarded
+# flyer borrows one (standin.py) -- so they skip choose_cores' HM rule, but are solved and guarded
 # like any other core.
 PICKED_SIXES = {
     ("lg", True, "Squirtle"): [

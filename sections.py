@@ -386,6 +386,18 @@ def _step_heal(step, doors, zones):
         prev = (m, x, y)
     return None
 
+_PC_DOORS = None
+def reaches_pc(step):
+    """Can the party be changed at a PC on this step's walk? On landing from a flight,
+    where it passes a Pokémon Center (the in-dungeon heals have no PC), or anywhere in
+    a town that has one: a few steps out of the way. A route's Center has to be passed,
+    because Rock Tunnel and the ledges cut Route 10 and Route 4 in two."""
+    global _PC_DOORS
+    if _PC_DOORS is None: _PC_DOORS = (_center_doors(), _heal_zones())
+    doors, zones = _PC_DOORS
+    return ((_step_heal(step, doors, zones) or "").endswith("Pokémon Center")
+            or any(m in doors and not m.startswith("Route") for m, _x, _y in step["path"]))
+
 _ROUTE_POS = None
 
 _CATCH_JOINS = None
@@ -887,7 +899,7 @@ def assign_hms(team, stage, level, badges, avail, opponents, starter,
          afterwards, so the turn count reflects the move that is gone.
 
     `skip` drops field moves the run has chosen to do without here (the core
-    approach walks instead of flying until a core member can carry Fly);
+    approach flies on a stand-in, standin.py, until a core member can carry Fly);
     `protected` species are never traded away for a carrier; `helpers` are line
     roots a core run already brought in to carry an HM, tried first so one
     helper keeps the job instead of a new one joining every section.
@@ -3775,6 +3787,17 @@ if __name__ == "__main__":
                 picked = [o for o in clean if o["picked"]]
                 core_options[mode][st] = ([o for o in clean if not o["picked"]][:K.CORE_OPTIONS]
                                           + picked)
+        # Who flies while none of the six can (standin.py). Pure annotation on the
+        # solved runs: it reads their parties and battle logs and adds one key.
+        import standin
+        with open(f"{OUT}/route.json") as f:
+            route = json.load(f)
+        names = {v["name"]: k for k, v in E.SPECIES.items()}
+        for by in core_options.values():
+            for opt in (o for opts in by.values() for o in opts):
+                part = standin.plan(opt["result"], route, avail, names, R.battle_key, reaches_pc)
+                for stage, rec in part.items():
+                    opt["result"][stage]["standIn"] = rec
     O.set_allow_trade(False)
     C.load_commitments(f"{OUT}/commitments.json")
     with open(f"{OUT}/sections.json", "w") as f:

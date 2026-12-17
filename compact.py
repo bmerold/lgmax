@@ -491,6 +491,22 @@ def main():
                 #                      [specialist names]] (core.solve_core_run)
                 rows[str(stage)]["ap"] = [ap["ledgerLevel"], ap["levelAfter"],
                                           [S(engine.SPECIES[sp]["name"]) for sp in ap["specialists"]]]
+            fly = sec.get("standIn")
+            if fly:
+                # core approach only: who flies while none of the six can (standin.py).
+                # [bird or -1, caughtAt, how, encounterShare, caughtStage, lastStage,
+                #  takeover 0 | [stage, name], rest, hops, tail 0 | hop]
+                # hop = [landingMap, 1 fly / 0 walk, bench]: one per ✈ stop of the
+                # section, in route order, up to the one a member of the six makes;
+                # bench/rest = who gives up the slot (-1: one is free).
+                def hop(h): return [h["to"], 1 if h["ok"] else 0, S(h["bench"])]
+                bird = fly["bird"] or {}
+                rows[str(stage)]["si"] = [
+                    S(bird.get("name")), S(_BG.pretty_location(bird["map"])) if bird else -1,
+                    S(bird.get("how")), bird.get("share", 0), bird.get("caught", 0), fly["last"],
+                    [fly["then"][0], S(fly["then"][1])] if fly["then"] else 0,
+                    S(fly["rest"]), [hop(h) for h in fly["hops"]],
+                    hop(fly["tail"]) if fly["tail"] else 0]
         return rows
 
     out_sections = {m: {st: pack_run(per) for st, per in by.items()}

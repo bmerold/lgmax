@@ -494,9 +494,10 @@ for starter, per_stage in raw["sections"].items():
     for st, sec in per_stage.items():
         if not sec: continue
         want = set(HM.moves_here(int(st)))
-        # the core approach walks until one of its six can carry Fly (the
-        # approved rule; core.solve_core_run's skip_hms), so Fly is demanded of
-        # a core section only once a core member on it can learn it
+        # a core run borrows a bird until one of its six can carry Fly (it fights
+        # nothing, so it is not on the party: core.solve_core_run's skip_hms,
+        # standin.py), so Fly is demanded of the party only once a core member on
+        # it can learn it; the stand-in guard below covers the flights before that
         if starter in CORE_RUNS:
             _croots = {C.line_root(t) for t in CORE_TEAMS[starter]}
             if not any(HM.can_learn(t["species"], "MOVE_FLY") for t in sec["team"]
@@ -655,6 +656,87 @@ for _sk, _team in CORE_TEAMS.items():
         _core_rot.append((_sk, len(helper_lines), sorted(helped)))
 check("a core run keeps one HM helper per field move it can't carry, not a new one each section",
       not _core_rot, str(_core_rot[:3]))
+
+# Every flight of a core run is somebody's: a member its section's plan has carrying
+# Fly (and already in hand), or the stand-in (standin.py) -- a bird that can learn it,
+# caught on the route before HM02's first flight, with a party seat nobody needs since
+# the last Pokemon Center -- or it is marked to be walked, and only where no seat is free.
+_fly_uncovered, _fly_bird, _fly_seat = [], [], []
+_fly_avail = P.full_availability()
+_fly_route = json.load(open(f"{OUT}/route.json"))["stages"]
+_fly_pc = {(st["stage"], i): _SEC.reaches_pc(s)
+           for st in _fly_route for i, s in enumerate(st["steps"])}
+_fly_hm02 = next((st["stage"], i) for st in _fly_route for i, s in enumerate(st["steps"])
+                 if s["what"].startswith("HM02"))
+def _fly_caught(step):
+    if step["kind"] != "catch": return set()
+    return {C.line_root(NAME_TO_SPECIES[str(x).split(" (")[0]]) for x in step.get("species") or []}
+for _sk, _run in CORE_RUNS.items():
+    _run = {int(s): x for s, x in _run.items() if x}
+    _avail_kind = lambda r: (_fly_avail.get(r) or {}).get("kind")
+    _since, _caught = {}, {}          # section -> lines that fought since the last Center
+    for _rst in _fly_route:
+        _s, _sec = _rst["stage"], _run.get(_rst["stage"])
+        if not _sec: continue
+        _team = {C.line_root(t["species"]): t["name"] for t in _sec["team"]}
+        _before = {C.line_root(t["species"]) for t in (_run.get(_s - 1) or {"team": []})["team"]}
+        _hm_by = {C.line_root(h["species"]): h["move"] for h in _sec.get("hms", []) if h.get("species")}
+        _flyer = next((C.line_root(h["species"]) for h in _sec.get("hms", [])
+                       if h["move"] == "MOVE_FLY" and h.get("species")), None)
+        _log = {_SEC.R.battle_key(e["id"].split(":")[-1]):
+                {C.line_root(x["bySpecies"]) for x in e["steps"] if x.get("bySpecies")}
+                for e in _sec["log"]}
+        _plan, _n = _sec.get("standIn") or {}, 0
+        _hand, _since[_s] = set(_team) & _before, set()
+        for _i, _x in enumerate(_rst["steps"]):
+            if _x.get("fly"):
+                # a fossil is in hand only once the lab has revived it
+                _own = _flyer and (_flyer in _before or _flyer in _hand
+                                   or _avail_kind(_flyer) != "fossil")
+                _hop = None if _own else (_plan.get("hops") or [])[_n:_n + 1]
+                if _hop is not None: _n += 1
+                if _hop is not None and (not _hop or _hop[0]["to"] != _x["fly"]):
+                    _fly_uncovered.append((_sk, _s, _x["fly"]))
+                elif _hop:
+                    _h, _bird = _hop[0], _plan.get("bird")
+                    _used = set().union(*_since.values())
+                    _busy = set()     # lines holding a seat they can't give up
+                    _full = False
+                    for _w in _since:
+                        _p = _hand if _w == _s else {C.line_root(t["species"]) for t in _run[_w]["team"]}
+                        if len(_p) < 6: continue
+                        _full = True
+                        _c = {C.line_root(h["species"]) for h in _run[_w].get("hms", []) if h.get("species")}
+                        _busy |= {r for r in _p if r in _used or r in _c}
+                    _b = C.line_root(NAME_TO_SPECIES[_h["bench"]]) if _h["bench"] else None
+                    if _h["ok"]:
+                        if not (_bird and HMG.can_learn(_bird["species"], "MOVE_FLY")
+                                and C.line_root(_bird["species"]) in _caught
+                                and (_s, _i) > _fly_hm02
+                                and C.line_root(_bird["species"]) not in _team):
+                            _fly_bird.append((_sk, _s, _bird and _bird["name"]))
+                        if (_full and not _b) or (_b and (_b in _used or _b in _busy)):
+                            _fly_seat.append((_sk, _s, _x["fly"], _h["bench"]))
+                    elif _bird and (not _full or any(
+                            len(_run[_w]["team"]) >= 6 and
+                            {C.line_root(t["species"]) for t in _run[_w]["team"]} - _busy for _w in _since)):
+                        _fly_seat.append((_sk, _s, _x["fly"], "walked with a seat free"))
+            if _fly_pc[_s, _i]: _since = {_s: set()}
+            _who = _log.get(_SEC.R.battle_key(_x["enc"].split(":")[-1]), set()) if _x.get("enc") else set()
+            _since[_s] |= _who; _hand |= _who
+            for _r in _fly_caught(_x):
+                _caught.setdefault(_r, (_s, _i))
+                if _r in _team: _hand.add(_r)
+            if _x["map"] == "CinnabarIsland_PokemonLab_ExperimentRoom":
+                _hand |= {r for r in _team if _avail_kind(r) == "fossil"}
+        if _plan and len(_plan["hops"]) != _n:
+            _fly_uncovered.append((_sk, _s, f"{len(_plan['hops'])} planned, {_n} flown"))
+check("every flight of a core run has a carrier (one of the party or the stand-in) or says to walk",
+      not _fly_uncovered, f"{len(_fly_uncovered)}: {_fly_uncovered[:4]}")
+check("a stand-in flyer can learn Fly and is caught on the route before it flies",
+      not _fly_bird, str(_fly_bird[:4]))
+check("a stand-in flies in a free seat, or one whose holder has no fight or field move on the way",
+      not _fly_seat, str(_fly_seat[:4]))
 
 # The League level is the one the real-roll replays accept (core.league_replays):
 # set from the typical run alone, most offered sixes won under 90% of replays.
