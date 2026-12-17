@@ -2153,10 +2153,8 @@ _won = {s["what"].removeprefix("Leader "): (st["stage"], i) for st in _routej["s
         for i, s in enumerate(st["steps"]) if s["what"].startswith("Leader ")}
 _hm_early = [(a, E.MOVES[mv]["name"]) for a, ms in _moves_at.items() for mv in ms
              if max(_hm_got.get(mv, (99, 0)), _won.get(_gym_of.get(HM.HM_BADGE[HM._hm_of(mv)]), (99, 0))) >= a]
-# Two walks on Kindle Road wait for the next solve (world.KEEP_SOLVED_WALKS)
-_hm_known = [((28, i), "Rock Smash") for i in (2, 3)] if WORLD.KEEP_SOLVED_WALKS else []
 check("the walk uses a field move only once its HM and badge are in hand",
-      len(_won) == 8 and len(_hm_got) == 6 and _hm_early == _hm_known, f"{len(_won)} {len(_hm_got)} {_hm_early[:6]}")
+      len(_won) == 8 and len(_hm_got) == 6 and not _hm_early, f"{len(_won)} {len(_hm_got)} {_hm_early[:6]}")
 check("a helper brought along for a field move has a seat, and stays until its last use",
       not _no_seat, str(_no_seat[:4]))
 # Each of Oak's aides hands his item over only at a number of caught species (his
