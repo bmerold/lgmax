@@ -35,24 +35,33 @@ def set_tm_plan(scarce, owners):
 
 # line root -> {one-copy TM move taught this run: is it still in the moveset?}
 TAUGHT = {}
+# line root -> the form the run last fielded
+FORM = {}
 
-def remember_tms(team, stage):
-    """Record a solved section's movesets, [(species, level, moves)], so later
-    sections know which spent TMs are still with their Pokemon. Teaching one uses up
-    the item (ItemUseCB_TMHM, src/party_menu.c), so a move that leaves the moveset is
-    gone, for the line's evolved forms too. The measuring
-    passes have no owner plan and leave every TM open, so they record nothing."""
+def remember_team(team, stage):
+    """Record a solved section's party, [(species, level, moves)], for the sections
+    after it: the form each line has reached, and which spent TMs are still with their
+    Pokemon. Teaching one uses up the item (ItemUseCB_TMHM, src/party_menu.c), so a
+    move that leaves the moveset is gone, for the line's evolved forms too. The
+    measuring passes have no owner plan and leave every TM open, so they record
+    nothing."""
     if not TM_OWNER: return
     for species, level, moves in team:
         line, own = C.line_root(species), own_moves(species, level, stage)
         rec = {mv: mv in moves for mv in TAUGHT.get(line, {})}
         rec.update({mv: True for mv in moves if mv in SCARCE_TM and mv not in own})
         TAUGHT[line] = rec
+        FORM[line] = species
     _pool_cache.clear()
 
-def set_taught(rec):
-    """Put the record back to an earlier point of the run ({} starts a new one)."""
-    TAUGHT.clear(); TAUGHT.update(rec)
+def memory():
+    """The record so far, to hand back to set_memory."""
+    return dict(TAUGHT), dict(FORM)
+
+def set_memory(taught=(), form=()):
+    """Put the record back to an earlier point of the run (none starts a new one)."""
+    TAUGHT.clear(); TAUGHT.update(taught)
+    FORM.clear(); FORM.update(form)
     _pool_cache.clear()
 
 def tm_allowed(move, species, stage=None):
@@ -464,6 +473,8 @@ def candidates(stage, allow_trade=None):
         if sp not in E.SPECIES: continue
         if not allow_trade and rec.get("requiresTrade"): continue
         if not C.allowed(sp): continue        # contradicts a one-time choice
+        # the run's own one has evolved: this form could only be a second catch
+        if C.evolves_into(sp, FORM.get(C.line_root(sp))): continue
         if sp in UNCATCHABLE and rec["kind"] == "static": continue
         out.append(sp)
     return out
