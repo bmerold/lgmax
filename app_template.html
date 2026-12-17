@@ -4173,8 +4173,9 @@ const syncBundle = () => ({
   starter, trading, approach, version: savedVer, dex: DEXMANUAL, ts: PROGRESS_TS,
 });
 
-/* set when a merge changes the starter or trading, until syncRerender has redrawn what depends on it */
-let syncPicksMoved = false;
+/* set when a merge changes a pick, until syncRerender has redrawn what depends on it;
+   the second only for the starter or trading, all that Choices and League read */
+let syncPicksMoved = false, syncRunMoved = false;
 /* Fold a bundle (from the server or a pasted code) into this device: never drop
    a checked stop, and take the play position + choices only if they are newer.
    Writes straight to localStorage so it doesn't re-trigger a sync of its own.
@@ -4202,11 +4203,12 @@ function applyBundle(b){
       PLAY.sec = play.sec; PLAY.leg = play.leg; PLAY.node = play.node;
       selectedSec = PLAY.sec; selectedLeg = PLAY.leg;
     }
-    const picks = [starter, trading].join();
+    const run = [starter, trading].join(), picks = [run, approach].join();
     if (STARTERS.includes(b.starter)) starter = b.starter;
     if (typeof b.trading === "boolean") trading = b.trading;
     if (typeof b.approach === "string" && (b.approach === "max" || /^core:.+$/.test(b.approach))) approach = b.approach;
-    if ([starter, trading].join() !== picks){ syncPicksMoved = true; reselectForStarter(); }
+    if ([starter, trading].join() !== run){ syncRunMoved = true; reselectForStarter(); }
+    if ([starter, trading, approach].join() !== picks) syncPicksMoved = true;
     // version switching needs a reload, so don't flip it under the user mid-session:
     // just remember a newer device's choice so the next load honours it.
     if (VERSIONS.includes(b.version)) savedVer = b.version;
@@ -4239,15 +4241,14 @@ function syncRerender(){
   redrawPanel();
   renderSecPanel(selectedSec, selectedLeg);
   renderPlay(); renderDex();
-  /* Only when the starter or trading moved: these show neither progress nor the
-     approach, and a redraw would drop a half-typed League search. Off screen, Money
-     and League redraw when opened. */
-  if (syncPicksMoved){
-    syncPicksMoved = false;
+  /* Only when a pick they read moved: none shows progress, and a redraw would drop
+     a half-typed League search. Off screen, Money and League redraw when opened. */
+  if (syncPicksMoved && view === "money") renderMoney();
+  if (syncRunMoved){
     renderChoices();
-    if (view === "money") renderMoney();
     if (view === "league") renderLeague();
   }
+  syncPicksMoved = syncRunMoved = false;
   if (!document.getElementById("playDrawer").hidden){   // otherwise drawn when opened
     const body = document.getElementById("drawerBody"), at = body.scrollTop;
     renderDrawer();
