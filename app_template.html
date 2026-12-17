@@ -1168,8 +1168,8 @@ details.notes[open] summary::after{content:"−"}
     <div class="sync-h"><b id="runTitle">Playthroughs</b><button class="modal-x" id="runClose" aria-label="Close">✕</button></div>
     <div class="modal-body" id="runBody"></div>
   </div></div>
-  <div id="syncModal" class="modal-bg" hidden><div id="syncBox" class="modal-box">
-    <div class="sync-h"><b>Cross-device sync</b><button class="modal-x" id="syncClose">✕</button></div>
+  <div id="syncModal" class="modal-bg" hidden><div id="syncBox" class="modal-box" role="dialog" aria-modal="true" aria-labelledby="syncTitle">
+    <div class="sync-h"><b id="syncTitle">Cross-device sync</b><button class="modal-x" id="syncClose" aria-label="Close">✕</button></div>
     <div class="modal-body" id="syncBody"></div>
   </div></div>
 </div>
@@ -1868,8 +1868,8 @@ const introDue = (() => {
   } catch (e) { return false; }
 })();
 /* keeps Tab inside the panel: nothing behind it can take focus while it is up */
-const introInert = on => {
-  const m = document.getElementById("introModal");
+const modalInert = (id, on) => {
+  const m = document.getElementById(id);
   for (const el of m.parentElement.children) if (el !== m) el.inert = on;
 };
 function openIntro(){
@@ -1880,24 +1880,30 @@ function openIntro(){
     el.innerHTML = src.innerHTML;
     el.parentElement.hidden = src.parentElement.hidden;
   });
-  introInert(true);
+  modalInert("introModal", true);
   document.getElementById("introModal").hidden = false;
   document.getElementById("introClose").focus();
 }
 function closeIntro(){
   setIntroSeen("1");
   document.getElementById("introModal").hidden = true;
-  introInert(false);
+  modalInert("introModal", false);
   /* Play covers the header */
   document.getElementById(view === "play" ? "playNext" : "introBtn").focus();
 }
 document.getElementById("introBtn").addEventListener("click", openIntro);
 ["introClose", "introStart"].forEach(id => document.getElementById(id).addEventListener("click", closeIntro));
-/* a text selection dragged out of the panel also ends in a click on the backdrop,
-   so the press has to have started there too */
-let introPressed = false;
-document.getElementById("introModal").addEventListener("pointerdown", ev => { introPressed = ev.target.id === "introModal"; });
-document.getElementById("introModal").addEventListener("click", ev => { if (introPressed && ev.target.id === "introModal") closeIntro(); });
+/* A click on a panel's backdrop closes it. A text selection dragged out of the panel
+   also ends in a click there, so the press has to have started there too. It is the
+   backdrop itself, not "outside the box": a button that redraws its panel is already
+   out of the page when its own click gets here. */
+function closeOnBackdrop(id, close){
+  const m = document.getElementById(id);
+  let pressed = false;
+  m.addEventListener("pointerdown", ev => { pressed = ev.target === m; });
+  m.addEventListener("click", ev => { if (pressed && ev.target === m) close(); });
+}
+closeOnBackdrop("introModal", closeIntro);
 document.addEventListener("keydown", ev => {
   if (ev.key === "Escape" && !document.getElementById("introModal").hidden) closeIntro();
 });
@@ -4459,21 +4465,32 @@ function renderSyncPanel(){
         <button class="sync-btn" data-act="saveurl">Save</button>
       </div>
     </div>`;
+  /* the redraw removed the button just used, and focus fell to the page; scrolling
+     up to the ✕ would hide the result shown beside that button */
+  if (document.activeElement === document.body) document.getElementById("syncClose").focus({preventScroll: true});
 }
 
 function openSync(){
   renderSyncPanel();
+  modalInert("syncModal", true);
   document.getElementById("syncModal").hidden = false;
+  document.getElementById("syncClose").focus();
+}
+function closeSync(){
+  document.getElementById("syncModal").hidden = true;
+  modalInert("syncModal", false);
+  /* Play covers the tab row, and the drawer's own Sync button closed with it */
+  document.getElementById(view === "play" ? "playOutlineBtn" : "syncBtn").focus();
 }
 document.getElementById("syncBtn").addEventListener("click", openSync);
 document.getElementById("drawerSync").addEventListener("click", () => {
   document.getElementById("playDrawer").hidden = true;
   openSync();
 });
-document.getElementById("syncClose").addEventListener("click", () =>
-  document.getElementById("syncModal").hidden = true);
-document.getElementById("syncModal").addEventListener("click", ev => {
-  if (!ev.target.closest("#syncBox")) document.getElementById("syncModal").hidden = true;
+document.getElementById("syncClose").addEventListener("click", closeSync);
+closeOnBackdrop("syncModal", closeSync);
+document.addEventListener("keydown", ev => {
+  if (ev.key === "Escape" && !document.getElementById("syncModal").hidden) closeSync();
 });
 document.getElementById("syncBody").addEventListener("click", ev => {
   const b = ev.target.closest("[data-act]"); if (!b) return;
@@ -4591,7 +4608,7 @@ function renderRunList(){
         </div>
       </div>`).join("");
   document.getElementById("runNew").placeholder = nextRunName();
-  if (document.activeElement === document.body) document.getElementById("runClose").focus();
+  if (document.activeElement === document.body) document.getElementById("runClose").focus({preventScroll: true});
 }
 function renderRuns(){
   const opts = (xs, sel) => xs.map(([v, t]) => `<option value="${v}"${v === sel ? " selected" : ""}>${t}</option>`).join("");
@@ -4655,14 +4672,19 @@ async function openRunFromKey(k, name){
 }
 
 document.getElementById("runBtn").textContent = runName() + " ▾";
-const closeRuns = () => { document.getElementById("runModal").hidden = true; document.getElementById("runBtn").focus(); };
+const closeRuns = () => {
+  document.getElementById("runModal").hidden = true;
+  modalInert("runModal", false);
+  document.getElementById("runBtn").focus();
+};
 document.getElementById("runBtn").addEventListener("click", () => {
   renderRuns();
+  modalInert("runModal", true);
   document.getElementById("runModal").hidden = false;
   document.getElementById("runClose").focus();
 });
 document.getElementById("runClose").addEventListener("click", closeRuns);
-document.getElementById("runModal").addEventListener("click", ev => { if (ev.target.id === "runModal") closeRuns(); });
+closeOnBackdrop("runModal", closeRuns);
 document.addEventListener("keydown", ev => {
   if (ev.key === "Escape" && !document.getElementById("runModal").hidden) closeRuns();
 });
