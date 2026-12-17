@@ -1,10 +1,14 @@
 #!/usr/bin/env python3
 """Money/economy model: what a LeafGreen run earns, and what it can buy.
 
-Income is prize money from the trainers the route beats. Gen 3's formula
-(src/battle_script_commands.c) is 4 * lastMonLevel * classValue, with classValue
-from gTrainerMoneyTable (src/battle_main.c); the Amulet Coin doubler is off. Each
-base trainer counts once — VS Seeker rematches aren't part of the route.
+Income is what the route brings in, per starter, up to the last routed section:
+  - The starting ¥3000 (src/new_game.c).
+  - Prize money from every trainer the route beats, each once: 4 * lastMonLevel *
+    classValue (Cmd_getmoneyreward, src/battle_script_commands.c), with classValue
+    from gTrainerMoneyTable (src/battle_main.c). A double battle pays twice, and
+    so does any battle the Amulet Coin's holder enters after the route's pickup.
+    VS Seeker rematches and Pay Day aren't part of the route.
+  - Finds whose only use is being sold (Nuggets, pearls), at half price.
 
 Spend is the run's real purchases:
   - Celadon Dept. Store evolution stones, ¥2100 each (ITEM price in items.json;
@@ -17,7 +21,7 @@ Together these give a money-by-stage curve and, for each purchase, the earliest
 stage the run can afford it — the Game Corner is the one real money sink, so
 "can you afford Dratini/Porygon by Celadon?" is the question this answers.
 """
-import json, os, re
+import glob, json, os, re
 import engine as E
 import progression as P
 P.use_evo_timing()     # the evolution-timing plan sections.py solved under
@@ -47,29 +51,93 @@ MONEY = _money_table()
 
 
 def prize(trainer_const):
-    """Prize money for beating one trainer: 4 * last mon's level * class value."""
+    """Prize money for beating one trainer without the Amulet Coin: 4 * last mon's
+    level * class value, twice that in a double battle (Cmd_getmoneyreward,
+    src/battle_script_commands.c)."""
     t = E.TRAINERS.get(trainer_const)
     if not t or not t.get("party"):
         return 0
-    return 4 * t["party"][-1]["lvl"] * MONEY.get(t.get("classConst"), 0)
+    return (4 * t["party"][-1]["lvl"] * MONEY.get(t.get("classConst"), 0)
+            * (2 if t.get("doubleBattle") else 1))
 
 
-TRAINER_KINDS = {"trainer", "gym", "rival", "boss", "elite4", "champion"}
+STARTERS = ("Bulbasaur", "Charmander", "Squirtle")
+# ITEMEFFECT_ON_SWITCH_IN sets moneyMultiplier to 2 (src/battle_util.c), at the
+# start of a battle or on a later switch, so the holder only has to be sent out
+# once. It multiplies the double-battle factor, so a double then pays 4x, but it is
+# set rather than added to: a second coin or a second entry changes nothing.
+COIN_MULT = 2
+COIN_MAP = "Route16_NorthEntrance_2F"   # Oak's aide, 40 caught (its scripts.inc)
+# The Rocket past Nugget Bridge hands the prize over before his battle
+# (data/maps/Route24/scripts.inc); the route has the battle but no item stop.
+SCRIPTED_FINDS = {"TRAINER_TEAM_ROCKET_GRUNT_6": "ITEM_NUGGET"}
 
-def income_by_stage(graph):
-    """Cumulative prize money earned by the end of each stage (each base trainer
-    once). Returns {stage: cumulative yen}."""
-    per, seen = {}, set()
-    for e in graph:
-        tc = e.get("trainerConst")
-        if tc and e["kind"] in TRAINER_KINDS and tc not in seen:
-            seen.add(tc)
-            per[e["stage"]] = per.get(e["stage"], 0) + prize(tc)
-    cum, run = {}, 0
-    for st in sorted(s["id"] for s in P.STAGES):
-        run += per.get(st, 0)
-        cum[st] = run
-    return cum
+
+def _starting_money():
+    txt = open(f"{E.REPO}/src/new_game.c").read()
+    return int(re.search(r"SetMoney\(&gSaveBlock1Ptr->money, (\d+)\)", txt).group(1))
+
+
+def _sale_values():
+    """Item constant -> sale price, for items with no use but being sold: nothing
+    to do in the field or in battle, no held effect (src/data/items.json), and no
+    map script that takes one. That last rule leaves out the mushrooms, which are
+    the Move Maniac's fee (data/maps/TwoIsland_House/scripts.inc). A Mart pays half
+    the price (Task_SellItem_Yes, src/item_menu.c)."""
+    wanted = set()
+    for f in glob.glob(f"{E.REPO}/data/maps/*/scripts.inc"):
+        wanted.update(re.findall(r"removeitem (ITEM_\w+)", open(f).read()))
+    return {i["itemId"]: i["price"] // 2
+            for i in json.load(open(f"{E.REPO}/src/data/items.json"))["items"]
+            if i["price"] and i["pocket"] == "POCKET_ITEMS"
+            and i["holdEffect"] == "HOLD_EFFECT_NONE"
+            and i["fieldUseFunc"] == "FieldUseFunc_OakStopsYou"
+            and i["battleUseFunc"] == "NULL" and i["itemId"] not in wanted}
+
+
+def route_income(graph, route, starter):
+    """Every payment on the route, in walking order: [(stage, kind, source, yen)].
+    `kind` is "prize", "coin" (the extra the Amulet Coin adds to that prize) or
+    "sale". The route walks one rival variant; this starter's takes its place."""
+    by_id = {e["id"]: e for e in graph if e.get("trainerConst")}
+    variant = {(e["kind"], e["stage"], e["locationRaw"], e["starterVariant"]): e["trainerConst"]
+               for e in by_id.values() if e.get("starterVariant")}
+    sale = _sale_values()
+    by_name = {E.ITEMS[c]["name"]: c for c in sale}
+    out, coin = [], False
+    for st in route["stages"]:
+        for step in st["steps"]:
+            found = None
+            if step["kind"] == "trainer":
+                e = by_id[step["enc"]]
+                tc = e["trainerConst"]
+                if e.get("starterVariant"):
+                    tc = variant[(e["kind"], e["stage"], e["locationRaw"], starter)]
+                out.append((st["stage"], "prize", tc, prize(tc)))
+                if coin:
+                    out.append((st["stage"], "coin", tc, prize(tc) * (COIN_MULT - 1)))
+                found = SCRIPTED_FINDS.get(tc)
+            elif step["kind"] in ("item", "hidden"):
+                found = by_name.get(step["what"])
+            elif step["kind"] == "event" and step["map"] == COIN_MAP:
+                coin = True
+            if found:
+                out.append((st["stage"], "sale", found, sale[found]))
+    return out
+
+
+def income(graph, route, starter):
+    """One starter's income: the cumulative total by the end of each routed stage,
+    and what each kind of payment adds over the whole route."""
+    start = _starting_money()
+    paid = route_income(graph, route, starter)
+    cum, run = {}, start
+    for st in route["stages"]:
+        run += sum(yen for stage, _, _, yen in paid if stage == st["stage"])
+        cum[st["stage"]] = run
+    by_kind = {k: sum(yen for _, kind, _, yen in paid if kind == k)
+               for k in ("prize", "coin", "sale")}
+    return {"total": run, "byStage": cum, "start": start, **by_kind}
 
 
 def _afford_stage(cum, cost, not_before=0):
@@ -135,13 +203,11 @@ def tm_purchases(sections, tm_supply):
     return out
 
 
-def build(graph, avail, sections, tm_supply):
-    """Income curve + the run's shopping list. Run-agnostic purchases (the
+def build(graph, route, avail, sections, tm_supply):
+    """Income per starter + the run's shopping list. Run-agnostic purchases (the
     Game-Corner-exclusive Porygon and the Celadon stones) are `fixed`; the
     purchasable TMs a run buys are per (mode, starter) in `tmBuys`. Affordability
-    and per-run totals are computed in the app off `incomeByStage`."""
-    cum = income_by_stage(graph)
-
+    and per-run totals are computed in the app off each starter's `byStage`."""
     fixed = []
     for sp, coins in GC_MON_COINS.items():        # Porygon — Game-Corner-only
         if sp in avail:
@@ -156,9 +222,7 @@ def build(graph, avail, sections, tm_supply):
 
     return {
         "coinYen": COIN_YEN,
-        "totalIncome": cum[max(cum)],
-        "incomeByStage": cum,
-        "incomeByGameCorner": cum.get(GC_STAGE, 0),
+        "income": {s: income(graph, route, s) for s in STARTERS},
         "gcStage": GC_STAGE,
         "fixed": sorted(fixed, key=lambda p: -p["yen"]),
         "tmBuys": tm_purchases(sections, tm_supply),
@@ -167,15 +231,18 @@ def build(graph, avail, sections, tm_supply):
 
 if __name__ == "__main__":
     graph = json.load(open(f"{OUT}/encounters.json"))
+    route = json.load(open(f"{OUT}/route.json"))
     avail = P.full_availability()
     secs = json.load(open(f"{OUT}/sections.json"))
     tm_supply = json.load(open(f"{OUT}/tmSupply.json")) if os.path.exists(f"{OUT}/tmSupply.json") \
         else secs.get("tmSupply", {})
-    econ = build(graph, avail, secs["sections"], tm_supply)
+    econ = build(graph, route, avail, secs["sections"], tm_supply)
     with open(f"{OUT}/economy.json", "w") as f:
         json.dump(econ, f, separators=(",", ":"))
-    print(f"total prize income: ¥{econ['totalIncome']:,}")
-    print(f"income by Celadon (stage {GC_STAGE}): ¥{econ['incomeByGameCorner']:,}")
+    for starter, inc in econ["income"].items():
+        print(f"income, {starter}: ¥{inc['total']:,} = ¥{inc['start']:,} start + ¥{inc['prize']:,} prizes"
+              f" + ¥{inc['coin']:,} Amulet Coin + ¥{inc['sale']:,} sales;"
+              f" ¥{inc['byStage'][GC_STAGE]:,} by Celadon (stage {GC_STAGE})")
     # summarize a representative run (best no-trade starter)
     tot = {k: sum((v[s] or {}).get("turns", 0) or 0 for s in v)
            for k, v in secs["sections"]["no"].items()}

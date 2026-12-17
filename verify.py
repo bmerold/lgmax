@@ -1620,19 +1620,59 @@ check("every dex evolves-from link resolves to another dex species",
       str([_pool[d[1]] for d in _dex if d[7] != -1 and _pool[d[7]] not in _dex_names][:6]))
 
 # ------------------------------------------------------------------ money
-# Prize money follows the ROM: 4 * last-mon level * class value. Two known
-# leaders anchor the formula; the rest of the model builds on it.
+# Prize money follows the ROM: 4 * last-mon level * class value, twice that in a
+# double battle (Cmd_getmoneyreward, src/battle_script_commands.c). Known trainers
+# anchor the formula: two leaders, and Twins Eli & Anne (L22, class value 3).
 import economy as EC
 check("prize money matches the ROM for known trainers",
       EC.prize("TRAINER_LEADER_BROCK") == 1400 and EC.prize("TRAINER_LEADER_MISTY") == 2100,
       f"Brock={EC.prize('TRAINER_LEADER_BROCK')} Misty={EC.prize('TRAINER_LEADER_MISTY')}")
+check("a double battle pays double", EC.prize("TRAINER_TWINS_ELI_ANNE") == 4 * 22 * 3 * 2,
+      f"Eli & Anne={EC.prize('TRAINER_TWINS_ELI_ANNE')}")
 _econ = _pl.get("economy", {})
 _tmbuys = [b for per in _econ.get("tmBuys", {}).values() for buys in per.values() for b in buys]
-check("the money model ships an income curve and a shopping list",
-      _econ.get("totalIncome", 0) > 0 and len(_econ.get("fixed", [])) > 0 and len(_tmbuys) > 0)
-_seq = [_econ["incomeByStage"][k] for k in sorted(_econ.get("incomeByStage", {}), key=int)]
+_income = _econ.get("income", {})
+check("the money model ships an income curve per starter and a shopping list",
+      set(_income) == set(_econ.get("tmBuys", {}).get("no", {})) == set(EC.STARTERS)
+      and all(i["total"] > 0 for i in _income.values())
+      and len(_econ.get("fixed", [])) > 0 and len(_tmbuys) > 0)
 check("cumulative income never decreases across stages",
-      all(b >= a for a, b in zip(_seq, _seq[1:])))
+      all(i["byStage"][a] <= i["byStage"][b] for i in _income.values()
+          for _ks in [sorted(i["byStage"], key=int)] for a, b in zip(_ks, _ks[1:])))
+_inc_bad = [s for s, i in _income.items()
+            if i["start"] != 3000 or i["total"] != i["start"] + i["prize"] + i["coin"] + i["sale"]
+            or max(map(int, i["byStage"])) != P.ROUTE_MAX_STAGE
+            or i["total"] != i["byStage"][str(P.ROUTE_MAX_STAGE)]]
+check("income starts at 3000, adds up, and stops at the last routed section",
+      bool(_income) and not _inc_bad, str(_inc_bad))
+_paid = {s: EC.route_income(graph, _routej, s) for s in EC.STARTERS}
+_prizes = {s: [(src, y) for _, kind, src, y in p if kind == "prize"] for s, p in _paid.items()}
+# At each rival stop you meet one of three trainers, named for HIS starter: the one
+# that beats yours (src/data/trainers.h).
+_RIVAL_HAS = {"Bulbasaur": "_CHARMANDER", "Charmander": "_SQUIRTLE", "Squirtle": "_BULBASAUR"}
+_is_rival = lambda c: "_RIVAL_" in c or "_CHAMPION_" in c
+_walk = [x for st in _routej["stages"] for x in st["steps"]]
+_rival_stops = sum(_is_rival(x.get("enc", "")) for x in _walk)
+_rival_bad = [s for s, p in _prizes.items()
+              for r in [[c for c, _ in p if _is_rival(c)]]
+              if not (len(r) == len(set(r)) == _rival_stops
+                      and all(c.endswith(_RIVAL_HAS[s]) for c in r))]
+check("income counts one rival fight per stop, the chosen starter's",
+      _rival_stops == 8 and not _rival_bad, f"{_rival_stops} stops, {_rival_bad}")
+# The Amulet Coin doubles every prize walked after its pickup and none before it.
+_coin_at = [i for i, x in enumerate(_walk) if "Amulet Coin" in x["what"]]
+_n_after = sum(x["kind"] == "trainer" for x in _walk[(_coin_at or [len(_walk)])[0]:])
+_coin_bad = [s for s, p in _paid.items()
+             if [(src, y) for _, kind, src, y in p if kind == "coin"] != _prizes[s][-_n_after:]]
+check("the Amulet Coin doubles the prizes after its pickup and none before",
+      len(_coin_at) == 1 and _n_after > 0 and not _coin_bad, f"{_coin_at} {_coin_bad}")
+# Sold finds are the Nuggets, pearls and the like, never the mushrooms (a fee on
+# Two Island). The Nugget Bridge Rocket's Nugget has no item stop of its own.
+_sold = [src for _, kind, src, _ in _paid["Bulbasaur"] if kind == "sale"]
+_nuggets = sum(x["kind"] in ("item", "hidden") and x["what"] == "Nugget" for x in _walk)
+check("sale-only finds are sold once each, Nugget Bridge's included",
+      _sold.count("ITEM_NUGGET") == _nuggets + 1 and not any("MUSHROOM" in i for i in _sold),
+      f"{_sold.count('ITEM_NUGGET')} sold, {_nuggets} picked up")
 # every purchase is a Celadon shop (Game Corner / Dept. Store), so nothing is
 # buyable before that city opens.
 _buys = _econ.get("fixed", []) + _tmbuys

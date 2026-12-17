@@ -81,7 +81,7 @@ anonymous key, a conflict-resolving merge, no account and no tracking.
 | **The route** | one continuous ~33,000-step walk through the whole game — every item ball, hidden item, trainer, one-off and first-catch, ordered by a travelling-salesman pass over the real tile graph and drawn onto the maps |
 | **Catching & Dex** | the GBA's own capture math per target (catch rate, ball, HP, status) and legendary playbooks, plus a National Dex that registers each species only when you check its own obtain step — catch, evolve or gift — so completion reflects what you've actually done, not an auto-chain |
 | **Cross-device sync** | check-off progress and play position follow you between devices via an anonymous **sync key** — no account, no personal data. Backed by a free Cloudflare Worker (see [`sync/`](sync/README.md)); an offline copy-paste **sync code** works with no backend at all |
-| **Money** | prize-money income over the whole run (Gen 3's `4 × last-mon level × class value`) vs what it can buy — Celadon stones and the Game Corner's coin-only Pokémon — each with the earliest stage the run can afford it |
+| **Money** | income over the whole run (prize money at Gen 3's `4 × last-mon level × class value`, the Amulet Coin, sold finds) vs what it can buy — Celadon stones and the Game Corner's coin-only Pokémon — each with the earliest stage the run can afford it |
 
 Toggles for **starter** and **trading on/off** re-solve the recommendations rather than
 filtering them.
@@ -139,7 +139,7 @@ amended commit so the page never piles up in history).
 | `hms.py` | field obstacles per map → which HMs each section demands |
 | `constraints.py` | evolution lines, one-of groups, run-wide commitments, outgrown forms |
 | `optimize.py` | per-encounter optimizer (scalar screen → exact turn DP), double-battle model |
-| `economy.py` | prize-money income by stage vs the run's purchases and their affordability |
+| `economy.py` | income by stage, per starter, vs the run's purchases and their affordability |
 | `world.py` | the game as one walkable graph: every tile, ledge, spin floor, warp, ferry and elevator, stage-gated |
 | `tour.py` | the completionist route: a gated travelling-salesman pass that collects every item, fights every trainer, catches every new species |
 | `wild_matchups.py` | every fight against a wild Pokémon, version-free (with and without badge boosts) |
