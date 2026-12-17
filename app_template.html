@@ -871,6 +871,11 @@ textarea.sync-code{width:100%;height:60px;resize:vertical;font-family:var(--mono
 .money-stats .mstat b{font-family:var(--display);font-size:18px}
 .money-note{font-size:13.5px;color:var(--ink-2);line-height:1.55;padding:14px 0;max-width:72ch}
 .money-note b{color:var(--ink)}
+.money-neg,.money-note b.money-neg{color:var(--bad)}
+.money-sec th,.money-sec td{background:var(--surface-2)}
+.ctab .money-sec th{font-size:13px;letter-spacing:0;text-transform:none;color:var(--ink)}
+.money-tab .r{white-space:nowrap}
+.ctab.money-tab th,.ctab.money-tab td{padding-inline:10px}
 .ctab .coins{display:block;font-size:10.5px;color:var(--ink-3);letter-spacing:.02em}
 .money-note code,#moneyPanel .foot code{font-family:var(--mono);font-size:.92em}
 
@@ -5475,58 +5480,65 @@ function renderMoney(){
   const runOf = k => ((ECON[k] || {})[tradeKey()] || {})[starter];
   const inc = coreOn() ? (runOf("coreIncome") || [])[Math.min(coreIdx(), coreList().length - 1)] : runOf("income");
   if (!inc){ el.innerHTML = `<p class="foot">No economy data.</p>`; return; }
-  const cum = inc.byStage;
-  const affordAt = (cost, notBefore) => {
-    for (const st of Object.keys(cum).map(Number).sort((a, b) => a - b))
-      if (st >= (notBefore || 0) && cum[st] >= cost) return st;
-    return null;
-  };
+  const cum = inc.byStage, routed = Object.keys(cum).map(Number).sort((a, b) => a - b);
+  // A section's buys are for its own fights, so only money earned before it counts:
+  // the League's prizes can't pay for the TMs you beat it with.
+  const earnedBefore = st => cum[routed.filter(x => x < st).pop()] ?? inc.start;
   // this run's purchases: the fixed ones (stones) plus the TM copies this
   // starter/trade/approach combination buys, each in the section that needs it
   const tmBuys = (coreOn() ? (runOf("coreBuys") || [])[Math.min(coreIdx(), coreList().length - 1)]
                            : runOf("tmBuys")) || [];
+  // in section order, cheapest first inside one, so the money goes as far as it can
+  let spent = 0;
   const purchases = [...(ECON.fixed || []), ...tmBuys]
-    .map(p => ({...p, at: affordAt(p.yen, p.stage)}))
-    .sort((a, b) => b.yen - a.yen);
-  const gcOpen = cum[ECON.gcStage] || 0;   // absent when the route is capped before Celadon
-  const lastStage = Math.max(...Object.keys(cum).map(Number));
-  const runBill = purchases.reduce((a, p) => a + p.yen, 0);
+    .sort((a, b) => a.stage - b.stage || a.yen - b.yen)
+    .map(p => ({...p, left: earnedBefore(p.stage) - (spent += p.yen)}));
+  const gcOpen = earnedBefore(ECON.gcStage), lastStage = routed[routed.length - 1];
   const gcCoins = purchases.reduce((a, p) => a + (p.coins || 0), 0);
-  const gcAll = affordAt(gcCoins * ECON.coinYen, ECON.gcStage);   // when all the coin buys are covered
-  const verdict = gcOpen >= gcCoins * ECON.coinYen
-    ? `Its coin buys total ${gcCoins.toLocaleString()} coins, and you have ${yen(gcOpen)} by Celadon — enough to buy them all outright.`
-    : `Its coin buys total <b>${gcCoins.toLocaleString()} coins</b> (${yen(gcCoins * ECON.coinYen)} at the counter),
-       but you have only ${yen(gcOpen)} by Celadon. ${gcAll == null
-         ? "The whole run's income doesn't cover that many coins"
-         : `This income doesn't cover that many coins until <b>${esc(stageName(gcAll))}</b>`}. In practice you win coins on the slots; the ¥ figure is the
-       counter's buy price (${yen(ECON.coinYen)}/coin), a ceiling.`;
-  // listed last, and in no total: bought after the League
-  const late = (ECON.endgame || []).map(p => ({...p, late: true}));
-  const rows = [...purchases, ...late].map(p => `<tr>
-    <td><b>${esc(p.what)}</b>${p.count > 1 ? ` <span class="coins">×${p.count}</span>` : ""}</td>
-    <td>${esc(p.kind)}${p.teaches ? ` · ${esc(p.teaches.join(", "))} · for ${esc(stageName(p.stage))}` : ""}</td>
+  const broke = purchases.find(p => p.left < 0);
+  const low = purchases.reduce((a, p) => !a || p.left < a.left ? p : a, null);
+  const verdict = !low ? "This plan buys nothing."
+    : broke ? `<b>You can't afford this plan.</b> Its purchases cost ${yen(spent)}. The money runs out in
+        <b>${esc(stageName(broke.stage))}</b>, at ${esc(broke.what)}, and by ${esc(stageName(low.stage))} you would be
+        <b class="money-neg">${yen(-low.left)} short</b>. The guide picks moves without looking at their price, so
+        buy what you can while the balance is above zero. A party missing a TM will do worse than the guide says.`
+    : `<b>You can afford this plan.</b> Its purchases cost ${yen(spent)}, and each one is covered before the section
+        that needs it. The tightest point is ${esc(stageName(low.stage))}, with ${yen(low.left)} left.`;
+  const balance = n => n < 0 ? `<b class="money-neg">−${yen(-n)}</b><span class="coins">short</span>` : yen(n);
+  const buyRow = (p, left) => `<tr>
+    <td><b>${esc(p.what)}</b>${p.count > 1 ? ` <span class="num">×${p.count}</span>` : ""}
+      <span class="coins">${esc(p.kind)} · ${esc(p.teaches ? p.teaches.join(", ") : p.where || "")}</span></td>
     <td class="r">${yen(p.yen)}${p.coins ? `<span class="coins">${p.coins.toLocaleString()} coins</span>` : ""}</td>
-    <td>${esc(p.where || "")}</td>
-    <td>${p.late ? "After the League, not in the bill" : p.at != null ? esc(stageName(p.at)) : "—"}</td></tr>`).join("");
+    <td class="r">${left}</td></tr>`;
+  // each section opens with the balance you reach it with, so the rows add up by eye
+  const rows = purchases.map((p, i) => (i && purchases[i - 1].stage === p.stage ? "" : `<tr class="money-sec">
+    <th scope="rowgroup" colspan="2">${esc(stageName(p.stage))}<span class="coins">you arrive with</span></th>
+    <td class="r">${balance(p.left + p.yen)}</td></tr>`) + buyRow(p, balance(p.left))).join("")
+    // bought after the League, so in no total
+    + ((ECON.endgame || []).length ? `<tr class="money-sec"><th scope="rowgroup" colspan="3">After the League
+      <span class="coins">not in the bill</span></th></tr>` + ECON.endgame.map(p => buyRow(p, "—")).join("") : "");
   el.innerHTML = `
     <div class="money-h">
       <div><span class="money-big">${yen(inc.total)}</span>
         <span class="money-sub">income from the start through ${esc(stageName(lastStage))}, no grinding</span></div>
       <div class="money-stats">
         <div class="mstat"><b>${yen(inc.coin)}</b><span>from the Amulet Coin</span></div>
-        <div class="mstat"><b>${yen(gcOpen)}</b><span>in hand by Celadon, before spending</span></div>
-        <div class="mstat"><b>${yen(runBill)}</b><span>this run buys${gcCoins ? ` · ${gcCoins.toLocaleString()} coins` : ""}</span></div>
+        <div class="mstat"><b>${yen(gcOpen)}</b><span>in hand when you reach Celadon</span></div>
+        <div class="mstat"><b>${yen(spent)}</b><span>this run buys${gcCoins ? ` · ${gcCoins.toLocaleString()} coins` : ""}</span></div>
       </div>
     </div>
+    <div class="money-note">${verdict}</div>
     <div class="money-note"><b>The Amulet Coin only works if its holder fights.</b> Prizes double once you have it
       from Oak's aide on Route 16. The total follows the guide: each section says who holds it and when to
       move it. The ${inc.plain} fights its holder sits out pay the normal prize, ${yen(inc.missed)} less in all.</div>
-    <div class="money-note"><b>The Game Corner is the one real money sink.</b> ${verdict}
-      The coin-only TMs (Ice Beam, Thunderbolt, Shadow Ball…) add up. Leave Porygon until after the
-      League: it isn't in this bill. ${VER === "fr" ? "Scyther" : "Pinsir"} and Dratini you catch free in the Safari Zone.</div>
-    <div class="ctab-wrap"><table class="ctab">
-      <thead><tr><th>Buy</th><th>What / for</th><th class="r">Cost</th><th>Where</th><th>Affordable by</th></tr></thead>
+    <div class="money-note"><b>The Game Corner is the one real money sink.</b> Costs use the counter's
+      price, ${yen(ECON.coinYen)} a coin. Coins you win on the slots bring that down. Leave Porygon until
+      after the League: it isn't in this bill. ${VER === "fr" ? "Scyther" : "Pinsir"} and Dratini you catch free in the Safari Zone.</div>
+    <div class="ctab-wrap"><table class="ctab money-tab">
+      <thead><tr><th>Buy</th><th class="r">Cost</th><th class="r">Balance after</th></tr></thead>
       <tbody>${rows}</tbody></table></div>
+    <p class="foot">The balance is what you have earned before a section, less everything bought so far. Poké Balls,
+      medicine and small fees aren't counted, so yours will be lower. Stones are listed in Celadon, where they go on sale.</p>
     <p class="foot">Income is the ${yen(inc.start)} you start with, ${yen(inc.prize)} in normal prizes,
       ${yen(inc.coin)} more from the Amulet Coin, and ${yen(inc.sale)} from selling Nuggets, pearls and
       other finds with no other use. A prize is 4 × the trainer's last Pokémon's level × its class
