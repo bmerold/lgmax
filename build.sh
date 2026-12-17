@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Full pipeline: decomp -> analysis -> a single self-contained page.
+# Full pipeline: decomp -> analysis -> one page plus the data files it fetches.
 # Takes 10-15 minutes (less when the wild tables and grind are unchanged). Run it detached if your shell has a timeout.
 #
 #   ./build.sh            fresh build (clears checkpoints, runs every step)
@@ -129,4 +129,4 @@ unset LGMAX_VERSION
 
 python3 merge_versions.py  # data/payload_*.json -> one data/payload.json
 
-python3 inject.py  # template + payload -> app.html, with the CSP's script hashes
+python3 inject.py  # template -> app.html (with the CSP's script hashes); payload -> app-data/*.json

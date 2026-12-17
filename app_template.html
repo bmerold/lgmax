@@ -4,13 +4,13 @@
      cannot carry frame-ancestors, report-uri or sandbox (browsers ignore them here).
      script-src: only the inline scripts the build hashed (inject.py fills
        them in at build time); an injected script element or javascript: URL won't run. The
-       application/json payload is data, never executed, so it needs no hash.
+       application/json manifest is data, never executed, so it needs no hash.
      worker-src 'self': sw.js (without it the SW would fall back to script-src).
      style-src 'unsafe-inline': the rendered HTML uses style="" attributes, which
        hashes can't cover; style injection can't run script.
-     connect-src: the deployed sync Worker only (SYNC_ENDPOINT_DEFAULT; inject.py
-       fails the build if the two disagree). A custom sync server needs its origin
-       added here and a rebuild.
+     connect-src: the page's own data files ('self') and the deployed sync Worker
+       (SYNC_ENDPOINT_DEFAULT; inject.py fails the build if the two disagree). A
+       custom sync server needs its origin added here and a rebuild.
      img-src: sprites and map art are data: URIs; icons are same-origin. -->
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src __CSP_SCRIPT_HASHES__; worker-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self' https://lgmax-sync.bmerold.workers.dev; manifest-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -76,6 +76,12 @@ button{font:inherit;color:inherit}
 :focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:0}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 [hidden]{display:none!important}
+
+/* what shows until the guide's data has loaded, and when it can't be */
+.boot{max-width:420px;margin:0 auto;padding:30vh 20px 0;text-align:center}
+.boot h1{font-size:22px}
+.boot p{margin:8px 0 0;color:var(--ink-2)}
+.boot .sync-btn{margin-top:16px}
 
 .wrap{max-width:1440px;margin:0 auto;padding-inline:20px;padding-block:0 48px}
 
@@ -951,7 +957,12 @@ details.notes[open] summary::after{content:"−"}
 .foot a{color:var(--accent)}
 </style>
 
-<div class="wrap">
+<div class="boot" id="boot" role="status">
+  <h1>LeafGreen Maximizer</h1>
+  <p id="bootMsg">Loading the guide… The first visit downloads a few megabytes.</p>
+  <button class="sync-btn pri" id="bootBtn" hidden></button>
+</div>
+<div class="wrap" id="app" hidden>
   <header class="masthead">
     <div class="mast-row">
       <div>
@@ -1164,15 +1175,18 @@ details.notes[open] summary::after{content:"−"}
   </div></div>
 </div>
 
-<script type="application/json" id="payload">__PAYLOAD__</script>
+<script type="application/json" id="manifest">__MANIFEST__</script>
 <script>
-(() => {
+(async () => {
 "use strict";
-const DATA = JSON.parse(document.getElementById("payload").textContent);
-// Game version (FireRed / LeafGreen). The payload nests every solve-derived,
-// pool-indexed table under byVersion[ver]; shared map art/sprites stay at the top.
-const VERSIONS = DATA.versions || ["lg"];
-let VER = (DATA.defaultVersion && VERSIONS.includes(DATA.defaultVersion)) ? DATA.defaultVersion : VERSIONS[0];
+/* The data files this page was built with, {versions, defaultVersion, files: {part:
+   path}} (split_payload.py lists the parts). The names carry content hashes, so this
+   page can only ever read its own build's positional arrays. */
+const MANIFEST = JSON.parse(document.getElementById("manifest").textContent);
+// Game version (FireRed / LeafGreen): each has its own data file; map art and
+// sprites are in the shared one.
+const VERSIONS = MANIFEST.versions;
+let VER = MANIFEST.defaultVersion;
 /* ---- playthroughs ----
    Each one owns a full set of RUN_FIELDS in localStorage, its sync key included,
    so nothing about one run can reach another. The first keeps the plain
@@ -1221,7 +1235,59 @@ try { const _u = JSON.parse(runGet("ui") || "{}");
    device's newer choice, which the next load then honours */
 let savedVer = VER;
 const VER_NAME = {lg: "LeafGreen", fr: "FireRed"};
-const _vd = () => (DATA.byVersion && DATA.byVersion[VER]) || DATA;
+/* ---- data files ---- */
+const partsUsed = new Set();   /* what this visit needs; the service worker stores it first */
+async function loadPart(name){
+  const res = await fetch(MANIFEST.files[name]);
+  if (!res.ok) throw Object.assign(new Error("HTTP " + res.status), {status: res.status});
+  const data = await res.json();
+  partsUsed.add(name);
+  return data;
+}
+/* A deploy removes the last build's files, so 404 means this page is the old one. */
+const isStale = e => e.status === 404;
+const loadErrorText = e => isStale(e)
+  ? "The guide has been updated since this page opened. Reload to get the new one. Your progress is saved."
+  : "Couldn't load the guide's data. Check your connection and try again.";
+const loadErrorBtn = e => isStale(e) ? "Reload" : "Try again";
+/* The core approach's sixes for one trading choice: their part, or "" when this
+   build has none. */
+const corePart = mode => { const p = VER + "-core-" + mode; return MANIFEST.files[p] ? p : ""; };
+/* Nothing below works without the data, so the boot stops here until it has loaded.
+   A run on the core approach waits for its sixes too, or it would open on the
+   maximalist parties and then swap. */
+async function loadBootData(){
+  let core = "", mode = "no";
+  try { const u = JSON.parse(runGet("ui") || "{}");
+        mode = u.trading ? "yes" : "no";
+        if (/^core:.+$/.test(u.approach || "")) core = corePart(mode); } catch (e) {}
+  const [shared, guide, sixes] = await Promise.all(
+    [loadPart("shared"), loadPart(VER), core ? loadPart(core) : null]);
+  return {...shared, guide: {...guide, coreOptions: sixes ? {[mode]: sixes} : {}}};
+}
+/* Say what went wrong and resolve when the player asks to try again. */
+function bootFailed(e){
+  const msg = document.getElementById("bootMsg"), btn = document.getElementById("bootBtn"), was = msg.textContent;
+  msg.textContent = location.protocol === "file:"
+    ? "This page can't load its data straight from disk. Run “python3 -m http.server” in its folder and open http://localhost:8000/app.html."
+    : loadErrorText(e);
+  btn.textContent = loadErrorBtn(e);
+  btn.hidden = false;
+  return new Promise(again => { btn.onclick = () => {
+    if (isStale(e)) return location.reload();
+    msg.textContent = was; btn.hidden = true; again();
+  }; });
+}
+let DATA = null;
+while (!DATA){
+  try { DATA = await loadBootData(); } catch (e){ await bootFailed(e); }
+}
+/* another tab may have deleted this playthrough while the data loaded: a save from
+   here would bring it back */
+if (!loadRuns().list.some(r => r.id === RUN)) return location.reload();
+document.getElementById("boot").hidden = true;
+document.getElementById("app").hidden = false;   /* before the renders: the map is fitted to its box */
+const _vd = () => DATA.guide;
 function setVersion(v){
   if (!VERSIONS.includes(v)) return;
   if (v === VER){
@@ -1253,7 +1319,7 @@ let SECTIONS_BY = _vd().sections, CHOICES_BY = _vd().choices;
 // rebuild that reorders or drops offered sixes never silently swaps your team;
 // a legacy "core:<index>" still reads as a position
 let approach = "max";
-let CORE_OPTS = _vd().coreOptions || {};
+let CORE_OPTS = _vd().coreOptions;   /* a trading choice appears once its part has loaded (ensureCore) */
 /* coreOptions[mode][starter][i] = {s: section rows, team: [name idx], tm: TM plan,
    c: {group: option name}, sum: [lines, training, battle, faints, unanswered, leagueLv,
    sectionsNeedingAnHmHelper, leagueWinPercent, handPicked]}
@@ -1270,6 +1336,26 @@ const coreIdx = () => {
 const coreApproach = i => { const L = coreList(); return L.length ? "core:" + coreSig(L[Math.min(i, L.length - 1)]) : "core:0"; };
 const coreOpt = () => { const i = coreIdx(), L = coreList(); return i >= 0 && L.length ? L[Math.min(i, L.length - 1)] : null; };
 const coreOn = () => !!coreOpt();
+/* the player is on the core approach but its sixes haven't loaded: the guide shows
+   the maximalist parties, and the masthead says so, until ensureCore brings them */
+const corePending = () => approach !== "max" && !CORE_OPTS[tradeKey()] && !!corePart(tradeKey());
+let coreError = null;
+/* Call after anything that changes approach or trading. The redraw runs with
+   syncApplying set: loading data is not a change of the player's to sync. */
+async function ensureCore(){
+  if (!corePending()) return;
+  const mode = tradeKey();
+  coreError = null; renderMast();
+  try { CORE_OPTS[mode] = await loadPart(corePart(mode)); }
+  catch (e){ if (corePending()) coreError = e; }
+  if (!coreOn() && !coreError) return;
+  /* picked before there was a list to name the six from */
+  if (coreOn() && approach === "core:0"){ approach = coreApproach(0); saveUi(); }
+  syncApplying = true;
+  syncRerender();
+  if (view === "money") renderMoney();
+  syncApplying = false;
+}
 /* Map images rendered straight from the decomp's tilesets and layouts,
    keyed by map folder name: [width px, height px, base64 png, pretty name]. */
 const MAPART = DATA.mapart || {};
@@ -1701,11 +1787,13 @@ function renderMast(){
     ? "Alakazam, Machamp, Golem and Gengar in play"
     : "no trade evolutions";
   const ap = document.getElementById("approachNote");
-  if (ap) ap.textContent = coreOn()
-    ? "Your six: " + CORE_TEAM().join(", ")
-    : "the best party for every section";
+  if (ap) ap.innerHTML = coreOn()
+    ? "Your six: " + esc(CORE_TEAM().join(", "))
+    : !corePending() ? "the best party for every section"
+    : !coreError ? "Loading the core sixes…"
+    : `${esc(loadErrorText(coreError))} <button class="sync-btn" data-coreload>${loadErrorBtn(coreError)}</button>`;
   document.querySelectorAll("[data-approach]").forEach(x =>
-    x.setAttribute("aria-pressed", String(x.dataset.approach === (coreOn() ? "core" : "max"))));
+    x.setAttribute("aria-pressed", String(x.dataset.approach === (coreOn() || corePending() ? "core" : "max"))));
   renderCorePick();
 }
 /* The core approach's choice of six: every League-viable core offered for this
@@ -1758,14 +1846,15 @@ if (VERSIONS.length > 1){
 
 document.getElementById("approachBtns").addEventListener("click", ev => {
   const b = ev.target.closest("[data-approach]"); if (!b) return;
-  approach = b.dataset.approach === "core" ? coreApproach(Math.max(0, coreIdx())) : "max";
+  if (b.dataset.approach !== "core") approach = "max";
+  else if (!corePending()) approach = coreApproach(Math.max(0, coreIdx()));   /* else keep the six it names */
   renderMast(); renderList(); renderSecList(); renderTM();
   renderPanel(ENC.find(x => x.id === selected));
   renderSecPanel(selectedSec, selectedLeg);
   if (view === "dex") renderDex();
   if (view === "money") renderMoney();
   if (view === "league") renderLeague();
-  saveUi(); syncTouch();
+  saveUi(); syncTouch(); ensureCore();
 });
 document.getElementById("corePick").addEventListener("click", ev => {
   const b = ev.target.closest("[data-core]"); if (!b) return;
@@ -1778,8 +1867,12 @@ document.getElementById("corePick").addEventListener("click", ev => {
   if (view === "league") renderLeague();
   saveUi(); syncTouch();
 });
-// a payload built without the core pass offers only the maximalist guide
-if (!Object.keys(CORE_OPTS).length){ const el = document.getElementById("approachPick"); if (el) el.hidden = true; }
+document.getElementById("approachNote").addEventListener("click", ev => {
+  if (!ev.target.closest("[data-coreload]")) return;
+  if (isStale(coreError)) location.reload(); else ensureCore();
+});
+// a build without the core pass offers only the maximalist guide
+if (!corePart("no") && !corePart("yes")){ const el = document.getElementById("approachPick"); if (el) el.hidden = true; }
 
 document.getElementById("tradeBtns").addEventListener("click", ev => {
   const b = ev.target.closest("[data-trade]"); if (!b) return;
@@ -1792,7 +1885,7 @@ document.getElementById("tradeBtns").addEventListener("click", ev => {
   if (view === "dex") renderDex();
   if (view === "money") renderMoney();
   if (view === "league") renderLeague();
-  saveUi(); syncTouch();
+  saveUi(); syncTouch(); ensureCore();
 });
 
 /* ---- first-run onboarding: a one-screen intro + starter/trade picker.
@@ -4139,8 +4232,11 @@ function syncRerender(){
 }
 function syncAdopt(b){
   syncApplying = true;
-  if (applyBundle(b)) syncRerender();
+  /* The other device may be on the core approach. Wait for its sixes before drawing:
+     the play position belongs to their steps and would be clamped to the wrong ones. */
+  if (applyBundle(b) && !corePending()) syncRerender();
   syncApplying = false;
+  ensureCore();
 }
 
 function syncSetStatus(text, cls){
@@ -4875,7 +4971,19 @@ function renderMoney(){
    Pokémon filters go both ways: `inc` sixes must hold every one, `exc` sixes must hold none,
    so "no Zapdos" is one click instead of including everyone else. Birds are tri-state
    ("any" | "none" | "only") because "no birds" and "a bird" are both common asks. */
-let LEAGUE = _vd().leagueSets || {};
+let LEAGUE = null, leagueLoading = false;   /* its own data file, fetched when the tab first opens */
+async function loadLeague(){
+  if (leagueLoading) return;
+  leagueLoading = true;
+  const el = document.getElementById("leaguePanel");
+  el.innerHTML = `<p class="foot">Loading the League sixes…</p>`;
+  try { LEAGUE = await loadPart(VER + "-league"); renderLeague(); }
+  catch (e){
+    el.innerHTML = `<p class="foot">${esc(loadErrorText(e))}</p>
+      <p class="foot"><button class="sync-btn" data-lgload="${isStale(e) ? "reload" : "retry"}">${loadErrorBtn(e)}</button></p>`;
+  }
+  leagueLoading = false;
+}
 const lg = {starter: null, inc: new Set(), exc: new Set(), mode: "inc", find: "",
             trades: null, birds: "any", starterLine: false, max: 75, sort: "clear", dir: 1, show: 100,
             open: new Set(), moves: false};
@@ -4929,8 +5037,8 @@ function leagueRows(blk, st){
 }
 function renderLeague(){
   const el = document.getElementById("leaguePanel");
-  LEAGUE = _vd().leagueSets || {};
-  const st = lg.starter || starter, blk = LEAGUE[st];
+  if (!LEAGUE && MANIFEST.files[VER + "-league"]){ if (view === "league") loadLeague(); return; }
+  const st = lg.starter || starter, blk = (LEAGUE || {})[st];
   if (!blk){ el.innerHTML = `<p class="foot">No League analysis in this build (league_sets.py).</p>`; return; }
   const rows = leagueRows(blk, st);
   const col = LG_COLS.find(c => c[0] === lg.sort) || LG_COLS[0];
@@ -5021,6 +5129,10 @@ function renderLeague(){
 }
 document.getElementById("leaguePanel").addEventListener("click", ev => {
   const t = ev.target.closest("button"); if (!t) return;
+  if (t.dataset.lgload){
+    if (t.dataset.lgload === "reload") location.reload(); else renderLeague();
+    return;
+  }
   if (t.dataset.lgopen){
     // Opening a six's moves only re-renders; it keeps the list length and filters.
     const k = t.dataset.lgopen; lg.open.has(k) ? lg.open.delete(k) : lg.open.add(k);
@@ -5105,6 +5217,16 @@ window.scrollTo(0, 0);
 renderPlay();
 /* boot done — from here a save is a real change, so let it sync */
 syncReady = true;
+ensureCore();   /* only if another tab changed this run's picks while we loaded */
 if (syncEnabled()) syncPull();  /* adopt anything newer from another device */
+/* Have the service worker keep the guide for offline use, starting with what this
+   visit opened. Again on controllerchange: after an update the first message may
+   have reached the old worker. */
+if ("serviceWorker" in navigator){
+  const keepOffline = () => navigator.serviceWorker.ready.then(r =>
+    r.active.postMessage({store: [...partsUsed]}));
+  keepOffline();
+  navigator.serviceWorker.addEventListener("controllerchange", keepOffline);
+}
 })();
 </script>

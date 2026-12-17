@@ -14,7 +14,7 @@ It's for the kind of player who wants to move through the whole game deliberatel
 backtracking, no wasted grinding, nothing missed — and for anyone curious what falls out
 when you treat a 20-year-old cartridge as a dataset and a solver problem.
 
-One self-contained page (~14 MB), installable, works offline, and syncs your progress
+One installable page that loads the version you play (about 3.5 MB over the network), works offline, and syncs your progress
 across devices with no account.
 
 ---
@@ -62,8 +62,8 @@ survives there, so a frail catch is never sent somewhere it faints.
 
 **Reproducible, parallel, self-contained.** The three starter solves fork across processes
 with strictly isolated memoization caches and a pinned hash seed, so the build is byte-for-byte
-reproducible. The result packs into array-encoded payloads (~25 MB → ~5 MB) and ships as a
-single offline-capable page with cross-device sync through a tiny Cloudflare Worker — an
+reproducible. The result packs into array-encoded data files and ships as a static,
+offline-capable page with cross-device sync through a tiny Cloudflare Worker — an
 anonymous key, a conflict-resolving merge, no account and no tracking.
 
 ---
@@ -106,8 +106,10 @@ export LGMAX_POKEFIRERED=~/pokefirered      # optional; this is the default
 ```
 
 Python 3.10+, no third-party packages. `build.sh` runs the whole pipeline and finishes with
-`verify.py`, which must print **87 OKs**. The output is `app.html` — one self-contained file,
-no server needed. The per-starter solves run in parallel (one process each) and the build pins
+`verify.py`, which must print **87 OKs**. The output is `app.html` plus the data files
+it fetches, `app-data/`. The page needs a web server, because browsers block fetches on `file://`:
+run `python3 -m http.server` in the repo and open <http://localhost:8000/app.html>.
+(`./deploy.sh --stage DIR` lays out the site as deployed, service worker included.) The per-starter solves run in parallel (one process each) and the build pins
 `PYTHONHASHSEED=0`, so it's byte-reproducible. The map-geometry TSP skips with
 `LGMAX_REUSE_ROUTE=1` (set it only when `tour.py`/`world.py`/routing inputs are unchanged). The
 grind simulator (`training.py`) runs once for both versions from the wild matchup tables,
@@ -119,7 +121,7 @@ The build checkpoints after every step (`data/.ckpt/`). Stop it any way you like
 clears the checkpoints and starts fresh. Resume trusts the checkpoints, so after editing code a
 finished step depends on, do a fresh build.
 
-`./deploy.sh` publishes the current `app.html` to
+`./deploy.sh` publishes the current `app.html` and `app-data/` to
 **https://lgmax.arcane-collectibles.com/** (GitHub Pages, `gh-pages` branch, kept at a single
 amended commit so the page never piles up in history).
 
@@ -148,7 +150,10 @@ amended commit so the page never piles up in history).
 | `render_maps.py` | renders each section's maps to PNG from the decomp's tilesets/layouts, and pins every trainer and interacted NPC to the tile its object event stands on |
 | `sections.py` | two-pass per-section party optimizer + choice evaluation; pass 3 solves the core approach |
 | `core.py` | the core approach: one fixed six chosen backwards from the League, levelled by an XP ledger, specialists only where it can't clear |
-| `compact.py` | array-encoded payload (~25 MB → ~5 MB) |
+| `compact.py` | array-encoded payload, one per version |
+| `merge_versions.py` | folds the two versions' payloads into one, sharing the map art |
+| `split_payload.py` | splits it into the files the page fetches: shared art, each version, its core sixes, its League sixes |
+| `inject.py` | writes `app.html` (CSP script hashes, data file names) and `app-data/` |
 | `verify.py` | **87 guard rails; all must pass after every rebuild** |
 | `setup_study.py` | standalone: does setting up beat hit-and-switch? (it does not) |
 
@@ -249,6 +254,18 @@ See `docs/` for the working notes behind each of these.
   one the game would send you to. Because the route heals as it passes each Center, the nearest open
   one is almost always that spot anyway. Teleport is treated like an optional HM — a spare slot or a
   dedicated carrier takes it, never a sacrificed attack.
+
+## How the page loads
+
+`index.html` is ~0.3 MB and carries the names of its data files. At boot it fetches the shared
+art and your version's guide; the core sixes load when you pick that approach, and the League
+sixes when you open that tab. Each name includes a hash of the file's content, so a page can
+only read the data it was built with. A deploy removes the previous files, and a page still
+open from before it asks you to reload.
+
+After the page opens, the service worker stores the rest in the background (both versions, the
+core sixes and the League), so all of it works offline once that finishes. With the browser's
+Data Saver on it stores only what you open.
 
 ## License
 

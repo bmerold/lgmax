@@ -1,7 +1,7 @@
 # Working in this repo
 
-LeafGreen Maximizer: a Python pipeline that turns the pret/pokefirered decompilation into one
-self-contained `app.html`. Read `README.md` for the domain and the pipeline table; this file is
+LeafGreen Maximizer: a Python pipeline that turns the pret/pokefirered decompilation into a static
+page, `app.html`, and the data files it fetches (`app-data/`). Read `README.md` for the domain and the pipeline table; this file is
 the working contract for changing the code.
 
 ## Cardinal rules
@@ -24,7 +24,8 @@ the working contract for changing the code.
 ## Pipeline order (build.sh)
 
 `extract.py` → (once, both versions) `wild_matchups.py` → `training.py` → per version: `build_graph.py` → `tour.py` → `evo_timing.py` → `sections.py` → `league_sets.py` → `optimize.py` → `economy.py` → `render_maps.py` →
-`compact.py` → inject into `app_template.html` → `verify.py`. Each stage reads the previous stage's
+`compact.py` → `verify.py`; then once, `merge_versions.py` → `inject.py` (`app_template.html` → `app.html`,
+and `split_payload.py` → `app-data/`). Each stage reads the previous stage's
 JSON in `data/`. `tour.py` runs before `sections.py`, so `sections.py` may read `data/route.json`.
 
 ## Conventions the code already follows — keep them
@@ -43,10 +44,18 @@ JSON in `data/`. `tour.py` runs before `sections.py`, so `sections.py` may read 
   This is an implicit contract across two files and two languages: when you add a field, append it
   at the **end** of the packer AND update every reader index, and re-check the field-map comment
   above each packer. Off-by-one here is silent.
+- **The page fetches its data; it isn't inlined.** `split_payload.py` lists the parts (shared, each
+  version, its core sixes per trading choice, its League sixes) and names each by content hash;
+  `app.html` carries those names, which is what keeps an old page off new positional arrays. Never
+  fetch a part by a fixed name. In the app, the boot waits for `shared` + the version (+ the cores
+  on a core run); `ensureCore()` runs after anything that changes `approach` or `trading`, and the
+  League loads when its tab opens. A 404 means the page is from an older build (offer a reload);
+  anything else offers a retry. `pwa/sw.js` `store()` swaps the stored page and its data as a set.
+  Index + boot data must stay under 20 MB raw. The page needs a server: `file://` can't fetch.
 - **`sections.py` is the largest module and does the most** (moveset choice, HM assignment, the
   section simulator, dex/wild plans). Add to it carefully; a new concern probably wants its own
   function, and the `assign_hms` loop mutates a shared `uncovered` list — guard every `.remove`.
-- **`app_template.html` is authored, not generated.** `app.html`/`data/` are build outputs and are
+- **`app_template.html` is authored, not generated.** `app.html`/`app-data/`/`data/` are build outputs and are
   gitignored; commit source (`app_template.html`, the `.py` files), never the built artifacts.
 - **Abilities: `abilities.py` is the registry; `engine.base_damage` owns the stat mults.** Every
   ability is a function in `abilities.py`, and the engine reads its effects through consumer helpers

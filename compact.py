@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Compact the analysis into an array-based payload small enough to inline in a
-single self-contained page. Same information, far fewer bytes: repeated object
+"""Compact the analysis into an array-based payload small enough for a page to
+fetch. Same information, far fewer bytes: repeated object
 keys become positional arrays, and shared strings become indices into pools.
 """
 import base64, json, os, re, sys
