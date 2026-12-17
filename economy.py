@@ -18,9 +18,10 @@ Spend is the run's real purchases:
     (prize-room script, the built version's values) and convert to money at the counter's
     ¥20/coin (50 coins per ¥1000, 500 per ¥10000).
 
-Together these give a money-by-stage curve and, for each purchase, the earliest
-stage the run can afford it — the Game Corner is the one real money sink, so
-"can you afford Dratini/Porygon by Celadon?" is the question this answers.
+Together these give a money-by-stage curve and a shopping list by section. The Game
+Corner is the one real money sink, so the question is "can I afford this now?": the
+app's Money tab shows the balance after each purchase, counting only money earned
+before the section that needs it.
 
 TMs are billed copy by copy from the movesets, for both approaches (tm_ledger).
 """
@@ -193,7 +194,7 @@ def _tm_supply(tm_supply):
     return out
 
 
-def tm_ledger(run, supply):
+def tm_ledger(run, supply, core=()):
     """Walk one run's sections and bill each TM copy its movesets need, as written:
     ([purchase per (section, move)], [copies nothing can supply]).
 
@@ -202,7 +203,11 @@ def tm_ledger(run, supply):
     individual and survive evolution, so the line is what knows them; a move missing
     from the last moveset was forgotten and has to be taught again. Free copies go
     first. A one-copy TM taught twice can't be bought at any price, so it is returned
-    apart from the bill."""
+    apart from the bill.
+
+    `teaches` is in the order to buy for when the money doesn't reach every copy: the
+    lines of `core`, the chosen six, before their helpers, then whoever goes on to use
+    the move in more sections."""
     known, taken, buys, short = {}, {}, {}, []
     for stage in sorted(run, key=int):
         for t in (run[stage] or {}).get("team", []):
@@ -219,15 +224,23 @@ def tm_ledger(run, supply):
                 else:
                     short.append((st, nm, t["species"]))
             known[line] = {m["name"] for m in t["moves"]}
+    six = {C.line_root(s) for s in core}
+
+    def uses(line, nm, st):
+        return sum(any(m["name"] == nm and m.get("used") for m in t["moves"])
+                   for s, sec in run.items() if sec and int(s) >= st
+                   for t in sec["team"] if C.line_root(t["species"]) == line)
     rows = []
     for (st, nm), species in buys.items():
         c, n = supply[nm], len(species)
+        first = sorted(species, key=lambda s: (C.line_root(s) not in six,
+                                               -uses(C.line_root(s), nm, st), E.SPECIES[s]["name"]))
         rows.append({
             "what": nm, "kind": c["kind"], "where": c["where"], "stage": st,
             "item": c["item"], "count": n,
             "coins": c["coins"] * n, "yen": c["yen"] * n,
             "unitCoins": c["coins"], "unitYen": c["yen"],
-            "teaches": sorted(E.SPECIES[s]["name"] for s in species),
+            "teaches": [E.SPECIES[s]["name"] for s in first],
         })
     return sorted(rows, key=lambda b: (b["stage"], -b["yen"], b["what"])), short
 
@@ -265,7 +278,7 @@ def build(graph, route, avail, sections, core, tm_supply):
         "tmBuys": {m: {s: tm_ledger(run, supply)[0] for s, run in per.items()}
                    for m, per in sections.items()},
         "endgame": endgame,
-        "coreBuys": {m: {s: [tm_ledger(o["result"], supply)[0] for o in opts]
+        "coreBuys": {m: {s: [tm_ledger(o["result"], supply, o["team"])[0] for o in opts]
                          for s, opts in per.items()} for m, per in core.items()},
     }
 
