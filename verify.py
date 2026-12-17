@@ -767,21 +767,24 @@ if os.path.exists(_lsp):
     # birds), that combination's SHOW_PER_COMBO lowest clears (row "combos" bits).
     # Every shipped row is shown somewhere, only where its flags allow it, no
     # combination lists more than its quota, and none comes up empty.
+    # The quota is the one the file was picked with, which a later edit may change;
+    # files from before it was saved were picked with 100.
+    _lsj = json.load(open(_lsp))
+    _ls_quota = _lsj.get("showPerCombo", 100)
     _ls_combo = []
     for _st, _blk in json.load(open(_lsp))["starters"].items():
         for _i in _LS.COMBOS:
             _in = [_r for _r in _blk["sixes"] if _r.get("combos", 0) >> _i & 1]
-            if not _in or len(_in) > _LS.SHOW_PER_COMBO:
+            if not _in or len(_in) > _ls_quota:
                 _ls_combo.append((_st, _i, len(_in)))
             _ls_combo += [(_st, _i, _r["six"]) for _r in _in
                           if not _r["clearLevel"] or not _LS.in_combo(_i, _r)]
         _ls_combo += [(_st, "unshown", _r["six"]) for _r in _blk["sixes"] if not _r.get("combos")]
-    check(f"each League-tab filter combination lists at most {_LS.SHOW_PER_COMBO} clearing sixes it allows, and some",
+    check(f"each League-tab filter combination lists at most {_ls_quota} clearing sixes it allows, and some",
           not _ls_combo, str(_ls_combo[:4]))
     # The above-clear replays vouch for levels the player reads, so they sample shown
     # rows; and the tab's "N sixes" counts every listing, not just the capped first one.
     # Files without showPerCombo were written before either rule.
-    _lsj = json.load(open(_lsp))
     if "showPerCombo" in _lsj:
         _ls_report = []
         for _st, _blk in _lsj["starters"].items():

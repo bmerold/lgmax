@@ -1,5 +1,6 @@
-"""Which sixes can beat the League, and at what shared level -- a standalone
-analysis (like mq.py), not a pipeline stage.
+"""Which sixes can beat the League, and at what shared level: the League tab's
+data. build.sh runs it once per version and it reuses its last result while its
+inputs are unchanged (inputs_hash).
 
   1. Every line the player can hold before the League (trades on, the legendary
      birds included, no starter required) fights every Elite Four and Champion
@@ -150,7 +151,7 @@ def fight_table(targets):
 
 
 # ------------------------------------------------------------------ steps 2-3
-LIST_CAP = 5000      # sixes listed in full; later levels are only counted
+LIST_CAP = 5000      # stop after the level that reaches this many sixes; later levels are not searched
 
 def _bits(costs):
     return sum(1 << i for i, c in enumerate(costs) if c < 1.0)
@@ -284,14 +285,17 @@ def in_combo(idx, fl):
             and not (idx & 1 and fl["bird"]))
 
 def combo_lines(idx, starter, table, avail):
-    """(exclude, must) line sets that list only combination `idx`'s sixes, or None
-    when it must hold the starter and no starter line is in `table`: no six
-    qualifies, and covers_at reads an empty `must` as no constraint at all."""
+    """(exclude, must) line sets that list only combination `idx`'s sixes.
+    Exits when it must hold the starter and no starter line is in `table`: no six
+    qualifies, covers_at reads an empty `must` as no constraint at all, and
+    verify.py fails a combination with nothing to show."""
     exclude = set()
     if idx & 4: exclude |= {t for t in table if (avail.get(t) or {}).get("requiresTrade")}
     if idx & 1: exclude |= {t for t in table if t in S.NO_TEAM_SPECIES}
     must = {t for t in table if C.starter_of(t) == starter} if idx & 2 else set()
-    if idx & 2 and not must: return None
+    if idx & 2 and not must:
+        sys.exit(f"league sets: no line of {starter}'s is obtainable by the League, so the "
+                 f"'must hold my starter' lists would be empty; stopping before the long run")
     return frozenset(exclude), frozenset(must)
 
 def list_sixes(table, foes, starter, avail):
@@ -306,11 +310,7 @@ def list_sixes(table, foes, starter, avail):
         # the cap stopped the listing before enough of this combination's
         # sixes appeared (Moltres crowds Squirtle's out): list them on their
         # own (levels already listed find nothing new; earlier wins)
-        only = combo_lines(idx, starter, table, avail)
-        if only is None:
-            print(f"[{starter}] combination {idx}: no starter line to hold, skipped", flush=True)
-            continue
-        exclude, must = only
+        exclude, must = combo_lines(idx, starter, table, avail)
         extra, _c, extra_last = all_covers(table, foes, starter, exclude=exclude, must=must)
         for six, v in extra.items():
             if six not in found:
@@ -564,6 +564,10 @@ INPUT_DATA = ("encounters.json", "route.json", "species.json", "moves.json",
               "levelUpLearnsets.json", "tmhmLearnsets.json", "tutorLearnsets.json",
               "evolutions.json", "typeChart.json", "items.json")
 
+def run_starters():
+    """The starters this run covers (LGMAX_LEAGUE_STARTERS narrows them)."""
+    return os.environ.get("LGMAX_LEAGUE_STARTERS", " ".join(STARTERS)).split()
+
 def inputs_hash():
     import hashlib
     h = hashlib.sha256()
@@ -574,7 +578,9 @@ def inputs_hash():
     for name in INPUT_DATA:
         p = os.path.join(S.OUT, name)
         if os.path.exists(p): h.update(name.encode()); h.update(open(p, "rb").read())
-    h.update(f"{E.VERSION}|{SHOW_PER_COMBO}|{CANDIDATES_PER_COMBO}|{LIST_CAP}|{CLEAR_RATE}|{TRIALS}|{ABOVE_SLACK}|{os.environ.get('LGMAX_POKEFIRERED', '')}".encode())
+    h.update(f"{E.VERSION}|{SHOW_PER_COMBO}|{CANDIDATES_PER_COMBO}|{LIST_CAP}|{CLEAR_RATE}|{TRIALS}|{ABOVE_SLACK}|"
+             # a run for some starters must not pass for a full one
+             f"{' '.join(sorted(set(run_starters())))}|{os.environ.get('LGMAX_POKEFIRERED', '')}".encode())
     return h.hexdigest()
 
 
@@ -604,6 +610,9 @@ if __name__ == "__main__":
     targets = lines(avail)
     print(f"{len(targets)} lines, {len(foes)} League Pokemon "
           f"({sum(1 for f in foes if f[1] is None)} Elite Four)", flush=True)
+    starters = run_starters()
+    for st in starters:                    # fail now, not hours in (combo_lines exits)
+        for idx in COMBOS: combo_lines(idx, st, targets, avail)
     table = fight_table(targets)
     print(f"fight table: {time.time() - t0:.0f}s", flush=True)
     if not dry:
@@ -615,8 +624,7 @@ if __name__ == "__main__":
     name = lambda t: E.SPECIES[t]["name"]
     report = {"version": E.VERSION, "inputsHash": want, "levels": [LEVELS[0], LEVELS[-1]],
               "starters": {}, "showPerCombo": SHOW_PER_COMBO}
-    order = os.environ.get("LGMAX_LEAGUE_STARTERS", " ".join(STARTERS)).split()
-    for st in order:
+    for st in starters:
         found, fl, counts, last = list_sixes(table, foes, st, avail)
         n_free = sum(1 for six in found if not fl[six]["bird"])
         # rank by the screen's own hand-out (cheap), then complete the hand-out
