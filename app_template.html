@@ -1616,10 +1616,22 @@ const SYNC_DEBOUNCE_MS = 30 * 1000, SYNC_MAX_WAIT_MS = 5 * 60 * 1000;
 /* after a 429: the Worker's limits count over a minute, so wait that long, then
    twice as long each time it still refuses */
 const SYNC_BACKOFF_MS = 60 * 1000, SYNC_BACKOFF_MAX_MS = 15 * 60 * 1000;
-/* browsers refuse a keepalive fetch (one that outlives its page) over 64 KiB */
+/* browsers refuse a keepalive fetch (one that outlives its page) once all those in
+   flight pass 64 KiB together */
 const SYNC_KEEPALIVE_BYTES = 60 * 1024;
+let syncKeepaliveBytes = 0;   /* in flight now */
 let syncWaitingSince = 0;   /* oldest change not yet sent */
 let syncBackoff = 0, syncNotBefore = 0;
+/* Changes are numbered, and a push takes the next number: everything up to it is in
+   its bundle. Only a reply moves syncSaved, so whatever a failed push carried, or
+   was changed during one, still counts as unsent. */
+let syncSeq = 0, syncSaved = 0;
+let syncSurvivor = 0;    /* the push in flight that will outlive the page */
+let syncFailed = 0, syncGaveUp = 0;   /* last push to fail; the one openRun won't repeat */
+/* A reply can lack stops we sent or the server held: KV reads may be a minute old.
+   The whole bundle then goes up again, a few times at most. */
+const SYNC_REPAIR_MS = 60 * 1000, SYNC_REPAIRS_MAX = 3;
+let syncRepairs = 0;
 /* the stops a server row is known to hold, so a push too big to outlive the page
    can send only the rest */
 let syncServerHas = {url: "", done: new Set()};
@@ -4182,17 +4194,23 @@ function syncTouch(){
   PROGRESS_TS = Date.now();
   try { runSet("ts", String(PROGRESS_TS)); } catch (e) {}
   if (syncEnabled()){
+    syncSeq++;
     syncSchedule();
     if (Date.now() >= syncNotBefore) syncSetStatus("changes waiting to save", "pend");
   }
 }
-function syncSchedule(){
+function syncSchedule(wait = SYNC_DEBOUNCE_MS){
   if (runGone) return;
   const now = Date.now();
   syncWaitingSince = syncWaitingSince || now;
-  const at = Math.max(Math.min(now + SYNC_DEBOUNCE_MS, syncWaitingSince + SYNC_MAX_WAIT_MS), syncNotBefore);
+  const at = Math.max(Math.min(now + wait, syncWaitingSince + SYNC_MAX_WAIT_MS), syncNotBefore);
   clearTimeout(syncPushTimer);
-  syncPushTimer = setTimeout(syncPush, at - now);
+  syncPushTimer = setTimeout(syncPush, at - now + 10);  /* never a hair before syncNotBefore */
+}
+/* A new key or server: the old one's refusals and pushes say nothing about it. */
+function syncRetarget(){
+  syncBackoff = syncNotBefore = syncRepairs = syncSurvivor = 0;
+  if (syncPushTimer) syncSchedule();
 }
 
 const syncNoteServer = (url, b) =>
@@ -4201,60 +4219,92 @@ const syncNoteServer = (url, b) =>
    bundle too big for that goes whole without it, unless the page is closing: then
    it carries only the stops the server lacks, which its union merge adds. */
 function syncRequest(url, leaving){
-  const opts = body => ({method: "PUT", headers: {"Content-Type": "application/json"}, body,
-                         keepalive: new Blob([body]).size <= SYNC_KEEPALIVE_BYTES});
+  const opts = body => {
+    const bytes = new Blob([body]).size;
+    return {bytes, method: "PUT", headers: {"Content-Type": "application/json"}, body,
+            keepalive: syncKeepaliveBytes + bytes <= SYNC_KEEPALIVE_BYTES};
+  };
   const b = syncBundle(), full = opts(JSON.stringify(b));
   if (full.keepalive || !leaving || syncServerHas.url !== url) return full;
-  return opts(JSON.stringify({...b, done: b.done.filter(k => !syncServerHas.done.has(k))}));
+  const part = opts(JSON.stringify({...b, done: b.done.filter(k => !syncServerHas.done.has(k))}));
+  return part.keepalive ? part : full;
 }
 
 /* true once the server holds everything we do */
 async function syncPush(leaving = false){
   if (!syncEnabled()) return false;
   clearTimeout(syncPushTimer); syncPushTimer = null; syncWaitingSince = 0;
-  const url = syncUrl();
+  const url = syncUrl(), seq = ++syncSeq, started = Date.now();
+  const {bytes, ...req} = syncRequest(url, leaving);
+  if (req.keepalive){ syncKeepaliveBytes += bytes; syncSurvivor = seq; }
   try {
     syncSetStatus("saving…", "pend");
-    const res = await fetch(url, syncRequest(url, leaving));
+    const res = await fetch(url, req);
     if (url !== syncUrl()) return false;  /* the key changed meanwhile: not our row */
     if (res.status === 429){
-      /* too many saves: the change is kept here, and goes up after a wait */
-      syncBackoff = Math.min(syncBackoff * 2 || SYNC_BACKOFF_MS, SYNC_BACKOFF_MAX_MS);
-      syncNotBefore = Date.now() + syncBackoff;
+      /* Too many saves: the change is kept here, and goes up after a wait. One sent
+         during the wait (leaving the page) says nothing new, so it adds no more. */
+      if (started >= syncNotBefore){
+        syncBackoff = Math.min(syncBackoff * 2 || SYNC_BACKOFF_MS, SYNC_BACKOFF_MAX_MS);
+        syncNotBefore = Date.now() + syncBackoff;
+      }
+      syncFailed = seq;
       syncSchedule();
       syncSetStatus("sync is busy, will retry in a few minutes", "pend");
       return false;
     }
     if (!res.ok) throw new Error("HTTP " + res.status);
     const merged = await res.json();
+    if (url !== syncUrl()) return false;
     syncBackoff = syncNotBefore = 0;
     syncNoteServer(url, merged);
     syncAdopt(merged);  /* server merged; converge on its result */
-    if (syncPushTimer) syncSetStatus("changes waiting to save", "pend");  /* made during the push */
-    else syncSetStatus("synced · " + syncClock(), "ok");
-    return true;
-  } catch (e){ syncSetStatus("offline — will retry on next change", "err"); return false; }
+    /* an older push answered last may have been stored over the newer one */
+    const overtaken = seq < syncSaved;
+    syncSaved = Math.max(syncSaved, seq);
+    if (syncSaved === syncSeq){   /* else a later change or push is still to come */
+      if (overtaken || [...DONE].some(k => !syncServerHas.done.has(k))){
+        syncSeq++;
+        if (syncRepairs++ < SYNC_REPAIRS_MAX) syncSchedule(SYNC_REPAIR_MS);
+      } else syncRepairs = 0;
+    }
+    const all = syncSaved === syncSeq;
+    if (all) syncSetStatus("synced · " + syncClock(), "ok");
+    else syncSetStatus("changes waiting to save", "pend");
+    return all;
+  } catch (e){
+    if (url !== syncUrl()) return false;
+    syncFailed = seq;
+    syncSetStatus("offline — will retry on next change", "err"); return false;
+  } finally {
+    if (req.keepalive) syncKeepaliveBytes -= bytes;
+    if (syncSurvivor === seq) syncSurvivor = 0;
+  }
 }
-/* Leaving the page (a phone may never run its timers again): send what is
-   waiting. Both events fire on a close; the first one clears the timer. */
-const syncFlush = () => { if (syncPushTimer) syncPush(true); };
+/* something is unsent, and no push that will outlive the page carries it */
+const syncMustSend = () => syncEnabled() && syncSaved !== syncSeq && syncSurvivor !== syncSeq;
+/* Leaving the page (a phone may never run its timers again): send what is unsent.
+   Both events fire on a close; the second finds the first one's push in flight. */
+const syncFlush = () => { if (syncMustSend() && syncGaveUp !== syncSeq) syncPush(true); };
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") syncFlush(); });
 window.addEventListener("pagehide", syncFlush);
 
 async function syncPull(){
   if (!syncEnabled()) return;
+  const url = syncUrl();
   try {
     syncSetStatus("checking…", "pend");
-    const url = syncUrl(), res = await fetch(url, {method: "GET"});
+    const res = await fetch(url, {method: "GET"});
     if (!res.ok) throw new Error("HTTP " + res.status);
     const remote = await res.json();
+    if (url !== syncUrl()) return;  /* the key changed meanwhile: not our row */
     syncNoteServer(url, remote);
     const remoteDone = new Set(Array.isArray(remote && remote.done) ? remote.done : []);
     const weAhead = (PROGRESS_TS > validTs(remote && remote.ts)) || [...DONE].some(k => !remoteDone.has(k));
     syncAdopt(remote);
     if (weAhead) syncPush();  /* seed the server with what only we have */
     else syncSetStatus("synced · " + syncClock(), "ok");
-  } catch (e){ syncSetStatus("offline", "err"); }
+  } catch (e){ if (url === syncUrl()) syncSetStatus("offline", "err"); }
 }
 
 /* Backend-free escape hatch: the whole bundle as one copy-paste code. */
@@ -4341,7 +4391,7 @@ document.getElementById("syncBody").addEventListener("click", ev => {
       b.dataset.arm = "1"; b.textContent = "Tap again to replace"; b.classList.add("pri");
       return;
     }
-    SYNC_KEY = newSyncKey();
+    SYNC_KEY = newSyncKey(); syncRetarget();
     try { runSet("sync-key", SYNC_KEY); } catch (e) {}
     renderSyncPanel();
     /* picks made before anything was saved have no clock yet; a row at 0 would
@@ -4360,7 +4410,7 @@ document.getElementById("syncBody").addEventListener("click", ev => {
       if (msg){ msg.textContent = `That key belongs to “${owner.name}”. Switch to it under Playthroughs.`; msg.style.color = "var(--bad)"; }
       return;
     }
-    SYNC_KEY = k;
+    SYNC_KEY = k; syncRetarget();
     try { runSet("sync-key", SYNC_KEY); } catch (e) {}
     renderSyncPanel();
     syncPull();  /* adopt whatever that key already holds, then push our extras */
@@ -4375,7 +4425,7 @@ document.getElementById("syncBody").addEventListener("click", ev => {
     if (msg){ msg.textContent = ok ? "imported ✓" : "not a valid code"; msg.style.color = ok ? "var(--accent-ink)" : "var(--bad)"; }
   } else if (act === "saveurl"){
     const u = (document.getElementById("syncUrlIn").value || "").trim();
-    SYNC_ENDPOINT = u;
+    SYNC_ENDPOINT = u; syncRetarget();
     try { u ? localStorage.setItem("lgmax-sync-url", u) : localStorage.removeItem("lgmax-sync-url"); } catch (e) {}
     renderSyncPanel();
     if (syncEnabled()) syncPull();
@@ -4389,13 +4439,15 @@ const runWithKey = k => loadRuns().list.find(r => runRead("sync-key", r.id) === 
 const saveRuns = (list, cur) => localStorage.setItem(RUNS_KEY, JSON.stringify({cur, list}));
 const runClean = (name, fallback) => (name || "").trim().slice(0, RUN_NAME_MAX) || fallback;
 
-/* Reload into a playthrough, first sending any save still waiting on its
-   debounce; a slow or offline server only delays the switch briefly (what it
+/* Reload into a playthrough, first sending any change the server lacks; a slow or offline server only delays the switch briefly (what it
    missed goes up the next time this playthrough opens). */
 const SWITCH_WAIT_MS = 2500;
-const pushBriefly = () => Promise.race([syncPush(), new Promise(r => setTimeout(() => r(false), SWITCH_WAIT_MS))]);
+const pushBriefly = () => Promise.race([syncPush(true), new Promise(r => setTimeout(() => r(false), SWITCH_WAIT_MS))]);
 async function openRun(id){
-  if (syncPushTimer) await pushBriefly();
+  if (syncMustSend()){
+    await pushBriefly();
+    syncGaveUp = syncFailed;   /* refused just now: the reload's pagehide needn't ask again */
+  }
   try { saveRuns(loadRuns().list, id); } catch (e) {}
   try { sessionStorage.setItem(RUN_TAB_KEY, id); } catch (e) {}
   location.reload();
@@ -4561,7 +4613,7 @@ async function runAction(b){
     if (!left.length) return renderRunList();   /* another tab removed the others */
     const next = id === RUN ? left[0].id : RUN;
     try { saveRuns(left, next); } catch (e){ return runMsg("This browser couldn't delete it."); }
-    if (id === RUN){ runGone = true; clearTimeout(syncPushTimer); syncPushTimer = null; }
+    if (id === RUN){ runGone = true; clearTimeout(syncPushTimer); syncPushTimer = null; syncSaved = syncSeq; }
     dropRunFields(id);
     if (id === RUN) await openRun(next); else renderRunList();
   } else if (act === "create"){
