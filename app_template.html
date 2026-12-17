@@ -556,7 +556,7 @@ tr.loses{opacity:.62}
 .zoomb[aria-pressed="true"],.hdone[aria-pressed="true"]{background:var(--surface-3);
   color:var(--ink);border-color:var(--ink-3)}
 .zoomb:hover,.hdone:hover{color:var(--accent);border-color:var(--accent)}
-.hidedone .side-row.done,.hidedone .rt-row.done,.hidedone .logrow.done{display:none}
+.hidedone .side-row.done,.hidedone .rt-row.done,.hidedone .logrow.done,.hidedone .rt-pre.done{display:none}
 @media(max-width:960px){.mapblock{flex-direction:column}
   /* stacked, the map box must take the column's width, not the map's: its own
      overflow-x then scrolls the map instead of the page */
@@ -1568,7 +1568,7 @@ function catchLine(name){
   const b = bestBall(ci.opt), p = ci.opt[b];
   return `catch ~${oddsPct(p)}/throw (${oddsBalls(p)} balls) using ${b} Balls at 1 HP + asleep`;
 }
-/* The money model: each starter's income by stage vs the run's real purchases. */
+/* The money model: each run's income by stage vs the run's real purchases. */
 let ECON = _vd().economy || {};
 /* Level targets: [leaderName idx, assumed level, stage] per gym + the League,
    in stage order. The run never grinds, so each is "be at least this by here". */
@@ -3057,8 +3057,8 @@ function renderSecPanel(id, leg){
   stops.forEach((s, i) => {
     const st = {key: keys[i], done: stopDone(s), next: i === nextIdx};
     if (str(s[0]) === "trainer"){
-      const pre = standInLines(d, s, id) + coinLine(d, s);      // a fight's own row has no room for them
-      if (pre) listHtml += `<div class="rt-pre">${pre}</div>`;
+      const pre = stopLines(d, s, id);      // a fight's own row has no room for them
+      if (pre) listHtml += `<div class="rt-pre${st.done ? " done" : ""}">${pre}</div>`;
       flushWilds();
       if (li < seqLog.length) listHtml += logRow(seqLog[li++], i + 1, st);
     } else if (str(s[0]) === "scripted" && scriptedByMap[normMap(s[2])]){
@@ -3275,53 +3275,69 @@ const standInList = (d, sid) => `<ul class="movelist">${standInNote(d, sid).map(
 
 /* ---------------- Amulet Coin (both approaches) ----------------
    d.ac = who holds it, from its pickup on (amulet.py): [holder at the section's start or
-   -1, last holder to take it off first or -1, moves, fights that pay the normal prize,
-   first fight after the pickup], move = [fight, to, from or -1: out of the bag]; a fight is
-   its place among the section's trainer stops */
-const coinFights = d => legsOf(d).flatMap(L => ((L && L.rt) || []).filter(st => str(st[0]) === "trainer"));
-const COIN_STOP = "Amulet Coin from";
-/* a fight's name, with its stop number where the section has several of that name */
-function coinFight(d, i){
-  const fights = coinFights(d), st = fights[i], name = stopName(st), legs = legsOf(d);
-  if (fights.filter(x => stopName(x) === name).length < 2) return esc(name);
-  const k = legs.findIndex(L => L.rt.includes(st));
-  return `${esc(name)} (${legs.length > 1 ? `part ${k + 1}, ` : ""}stop ${legs[k].rt.indexOf(st) + 1})`;
+   -1, moves, fights that pay the normal prize, the pickup's stop or -1], move = [stop (-1:
+   as the section starts), to, from, 1 the old holder goes in the PC there]; to or from is
+   -1 for the bag. Stops and fights are places in secStops(d) */
+const coinFights = d => secStops(d).flatMap((st, i) => str(st[0]) === "trainer" && i > d.ac[3] ? [i] : []);
+/* who has the coin at a stop, its own hand-over made; -1 is the bag */
+const coinHolder = (d, at) => d.ac[1].reduce((who, m) => m[0] <= at ? m[1] : who, d.ac[0]);
+/* a stop's name, with its number where the section has several of that name */
+function coinStop(d, at){
+  const all = secStops(d), name = stopName(all[at]), legs = legsOf(d);
+  if (all.filter(x => stopName(x) === name).length < 2) return esc(name);
+  const k = legs.findIndex(L => (L.rt || []).includes(all[at]));
+  return `${esc(name)} (${legs.length > 1 ? `part ${k + 1}, ` : ""}stop ${legs[k].rt.indexOf(all[at]) + 1})`;
 }
+/* one hand-over as a sentence; `where` adds the stop it comes before */
+function coinMoveText(d, [at, to, from, leaves], where){
+  const mon = x => `<b>${esc(str(x))}</b>`, fight = at >= 0 && str(secStops(d)[at][0]) === "trainer";
+  const when = !where ? (fight ? "Before this fight, " : "") : at < 0 ? "As this section starts, "
+    : at === d.ac[3] ? "" : `${fight ? "Before" : "On the way to"} <b>${coinStop(d, at)}</b>, `;
+  const what = leaves ? `take the Amulet Coin off ${mon(from)} before you put ${mon(from)} in the PC, and ${
+      to === -1 ? "keep it in your bag" : `give it to ${mon(to)}`}.`
+    : from === -1 ? `give the Amulet Coin ${at === d.ac[3] ? "" : "from your bag "}to ${mon(to)}.`
+    : `move the Amulet Coin from ${mon(from)} to ${mon(to)}.`;
+  return when + (when ? what : what[0].toUpperCase() + what.slice(1));
+}
+const COIN_NAMED = 3;      // normal-prize fights the card names; more than that, it counts them
 /* what to do with the coin across this section, as sentences */
 function coinNote(d){
-  const [holds, off, moves, plain, first] = d.ac, mon = x => `<b>${esc(str(x))}</b>`, fight = i => `<b>${coinFight(d, i)}</b>`;
-  const out = [];
-  if (first) out.push("Oak's aide gives it to you in this section.");
-  if (off !== -1)
-    out.push(`${mon(off)} has the coin but goes in the PC in this section, so take the coin back first.`);
-  if (holds !== -1)
-    out.push(moves.length ? `${mon(holds)} has it when this section starts.` : `${mon(holds)} holds it for the whole section.`);
-  moves.forEach(([i, to, from]) => out.push(from === -1
-    ? `Give it to ${mon(to)} before ${fight(i)}.`
-    : `Before ${fight(i)}, move it from ${mon(from)} to ${mon(to)}.`));
-  if (plain.length)
-    out.push(`${plain.length === 1 ? "One fight pays" : plain.length + " fights pay"} the normal prize, because the holder
-      isn't sent out: ${listOf(plain.map(i => coinFight(d, i)))}.`);
+  const [holds, moves, plain, pickup] = d.ac, out = [];
+  if (pickup !== -1) out.push("Oak's aide gives it to you in this section.");
+  if (holds !== -1 && !(moves.length && moves[0][0] === -1))
+    out.push(`<b>${esc(str(holds))}</b> ${moves.length ? "has it when this section starts" : "holds it for the whole section"}.`);
+  moves.forEach(m => out.push(coinMoveText(d, m, true)));
+  const normal = (fights, why) => {
+    const n = fights.length;
+    if (n) out.push((n > COIN_NAMED ? `${n} of the ${coinFights(d).length} fights ${pickup !== -1 ? "after that " : ""}here pay`
+      : n > 1 ? `${n} fights pay` : "One fight pays") + ` the normal prize, because ${why}${
+      n > COIN_NAMED ? ". The Play tab says which" : `: ${listOf(fights.map(i => coinStop(d, i)))}`}.`);
+  };
+  normal(plain.filter(i => coinHolder(d, i) === -1), "the coin is in your bag");
+  normal(plain.filter(i => coinHolder(d, i) !== -1), "the holder isn't sent out");
   return out;
 }
 const coinList = d => `<ul class="movelist">${coinNote(d).map(x => `<li>${x}</li>`).join("")}</ul>`;
-/* the checklist's line for one stop, where there is something to do */
-const coinLine = (d, st) => { const c = coinAt(d, st); return c && c[1] ? `<div class="rt-fly">¥ ${c[0]}</div>` : ""; };
-/* the coin's line for one stop: [text, 1 when there is something to do], or null */
-function coinAt(d, st){
-  if (!d || !d.ac) return null;
-  const [holds, , moves, plain, first] = d.ac, mon = x => `<b>${esc(str(x))}</b>`;
-  if ((str(st[1]) || "").startsWith(COIN_STOP) && moves.length)
-    return [`Give the Amulet Coin to ${mon(moves[0][1])} before ${coinFight(d, moves[0][0])}.`, 1];
-  const i = str(st[0]) === "trainer" ? coinFights(d).indexOf(st) : -1;
-  if (i < first) return null;
-  const move = moves.find(m => m[0] === i), had = moves.filter(m => m[0] <= i).pop();
-  if (move) return [`Before this fight, ${move[2] === -1 ? `give the Amulet Coin to ${mon(move[1])}`
-    : `move the Amulet Coin from ${mon(move[2])} to ${mon(move[1])}`}.`, 1];
-  const who = had ? had[1] : holds;
-  return plain.includes(i)
-    ? [who === -1 ? "Normal prize: the Amulet Coin is still in your bag." : `Normal prize: ${mon(who)} has the Amulet Coin and isn't sent out.`, 0]
-    : [`${mon(who)} has the Amulet Coin and fights here: double prize.`, 0];
+/* the hand-overs made on the way to one stop; the section's first stop also shows the one
+   made as the section starts. `leaves` picks those where the old holder goes in the PC */
+function coinMoves(d, st, leaves){
+  const at = d && d.ac ? secStops(d).indexOf(st) : -1;
+  return at < 0 ? [] : d.ac[1].filter(m => (m[0] === at || (at === 0 && m[0] === -1)) && !!m[3] === leaves);
+}
+/* what the prize is in one fight, and why */
+function coinPrize(d, st){
+  if (!d || !d.ac) return "";
+  const at = secStops(d).indexOf(st), who = coinHolder(d, at);
+  if (!coinFights(d).includes(at)) return "";
+  if (who === -1) return "Normal prize: the Amulet Coin is in your bag.";
+  return d.ac[2].includes(at) ? `Normal prize: <b>${esc(str(who))}</b> has the Amulet Coin and isn't sent out.`
+    : `<b>${esc(str(who))}</b> has the Amulet Coin and fights here: double prize.`;
+}
+/* everything to do before one stop, for the checklist: the coin comes off a holder before
+   the party changes, and changes hands otherwise after it */
+function stopLines(d, st, sid){
+  const coin = leaves => coinMoves(d, st, leaves).map(m => `<div class="rt-fly">¥ ${coinMoveText(d, m, false)}</div>`).join("");
+  return coin(true) + standInLines(d, st, sid) + coin(false);
 }
 
 function rtRow(s, n, st, d, sid){
@@ -3342,8 +3358,7 @@ function rtRow(s, n, st, d, sid){
         : kind === "hidden" ? `<span class="note" title="hidden items have no sprite — they're there from the start of the game">invisible — face the pinned tile, press A</span>` : ""}
       ${str(s[12] || "") ? `<div class="stop-note">⚠ ${esc(str(s[12]))}</div>` : ""}
       ${flyFrom && !standInHop(d, s) ? `<div class="rt-fly">✈ Fly to ${esc(prettyMap(flyFrom))}, then walk</div>` : ""}
-      ${standInLines(d, s, sid)}
-      ${coinLine(d, s)}
+      ${stopLines(d, s, sid)}
       ${teleFrom ? `<div class="rt-fly">⤢ Teleport back to ${esc(prettyMap(teleFrom))}, then walk</div>` : ""}
       ${digFrom ? `<div class="rt-fly">⛏ Dig (or Escape Rope) out to ${esc(prettyMap(digFrom))}, then walk</div>` : ""}
       ${species.length ? `<div class="rt-species">${species.map(x => {
@@ -3911,6 +3926,9 @@ function playNodes(L, d){
     mine.forEach((n, j) => {
       n.when = n.t === "stop" ? "done" : swap && j >= there ? "pc" : "before";
       n.moves = moves.filter(e => e[1] ? n.t === "stop" : j === there);
+      // the coin comes off a holder where it goes in the PC, or changes hands at the stop
+      n.coin = [true, false].flatMap(leaves => coinMoves(d, st, leaves).filter(m => m[0] >= 0
+        && (leaves && swap ? j === there : n.t === "stop")));
     });
   });
   return nodes;
@@ -4111,10 +4129,11 @@ function renderPlay(){
     ? railSection(atStart ? "Flying" : "Change your party", `<div class="po-desc"><div class="po-body">${
         atStart ? standInList(ctx.d, PLAY.sec) : moves.join(" ")}</div></div>`) : "";
   // who holds the Amulet Coin: the whole section's plan at its start, then each fight's
-  const coin = node && node.stop && coinAt(ctx.d, node.stop);
-  const coinPlan = ctx.d.ac && atStart ? coinList(ctx.d) : "";
-  const coinHtml = coin || coinPlan ? railSection("Amulet Coin", `<div class="po-desc"><div class="po-body">${
-    coin ? coin[0] : ""}${coinPlan}</div></div>`) : "";
+  // hand-over and prize (the plan covers the one made as the section starts)
+  const coin = node ? node.coin.map(m => coinMoveText(ctx.d, m, false)) : [];
+  if (node && node.stop) coin.push(coinPrize(ctx.d, node.stop));
+  const coinText = coin.filter(Boolean).join(" ") + (ctx.d.ac && atStart ? coinList(ctx.d) : "");
+  const coinHtml = coinText ? railSection("Amulet Coin", `<div class="po-desc"><div class="po-body">${coinText}</div></div>`) : "";
   railEl.hidden = !(prepHtml || railHtml || flyHtml || coinHtml);
   railEl.innerHTML = prepHtml + railHtml + coinHtml + flyHtml;
 

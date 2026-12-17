@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Money/economy model: what a run earns, and what it can buy.
 
-Income is what the route brings in, per starter, up to the last routed section:
+Income is what the route brings in, per run, up to the last routed section:
   - The starting ¥3000 (src/new_game.c).
   - Prize money from every trainer the route beats, each once: 4 * lastMonLevel *
     classValue (Cmd_getmoneyreward, src/battle_script_commands.c), with classValue
