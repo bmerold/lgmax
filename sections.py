@@ -839,8 +839,7 @@ RELEARNER_STAGE = 28        # the Move Maniac, Two Island House
 
 HM_HELD = defaultdict(set)  # species -> HM moves it is stuck with, this run
 def reset_hm_held():
-    """Start a run: no HM stuck on anyone, no single-use TM taught, nothing
-    evolved."""
+    """Start a run: no HM stuck on anyone, no move let go, nothing evolved."""
     HM_HELD.clear()
     O.set_memory()
 
@@ -2579,6 +2578,25 @@ def move_origin(species, level, mv):
     # a pre-evolution starting move carried through (Splash, Tackle...)
     return "start"
 
+def keep_known(m, stage, opponents, badges):
+    """Fill the free slots of `m`, once its fights are decided. Nothing is forgotten until
+    a fifth move needs the room, so a moveset of fewer than four keeps what the Pokemon
+    already knew, then what it learns itself. These are shown and remembered, not fought
+    with: the simulator picks moves greedily, and a weak extra one can cost it the run."""
+    own = O.own_moves(m.species, m.level, stage)
+    mine = [mv for mv in m.pool if mv in own]
+    known = [mv for mv in O.KNOWN.get(C.line_root(m.species), ()) if mv in m.pool]
+    for mv in [*known, *choose_moveset(m.mon, mine, opponents, badges), *mine]:
+        if len(m.moves) < 4 and mv not in m.moves: m.teach(mv)
+
+def specimen_origin(m, mv, stage):
+    """move_origin for a party member this section. One this specimen doesn't have by
+    level is from its TM, whatever the learnsets say: a Charizard's Flamethrower let go
+    and bought back, or the Psychic of a traded Jynx that never was a Smoochum."""
+    if mv in G.MOVE_TO_TM and mv not in O.own_moves(m.species, m.level, stage):
+        return G.MOVE_TO_TM[mv].replace("ITEM_", "")
+    return move_origin(m.species, m.level, mv)
+
 def _leg_member(m, md, avail, stage):
     """One party member's ledger for one leg: PP and HP spent on this stretch
     alone, out of a single (unrefilled) PP bar — a leg never spans a heal."""
@@ -2590,10 +2608,10 @@ def _leg_member(m, md, avail, stage):
         "obtainedAt": rec["stage"], "obtainedVia": rec["source"],
         "newHere": rec["stage"] == stage,
         "moves": [{"name": E.MOVES[mv]["name"],
-                   "tm": (None if move_origin(m.species, m.level, mv)
+                   "tm": (None if specimen_origin(m, mv, stage)
                           .split()[0] in ("start", "Lv")
                           else scarce_spend(mv, stage)),
-                   "src": move_origin(m.species, m.level, mv),
+                   "src": specimen_origin(m, mv, stage),
                    "type": E.move_type_for(m.mon, mv),
                    "power": E.nominal_power(m.mon, mv),
                    "pp": E.MOVES[mv]["pp"], "basePP": E.MOVES[mv]["pp"],
@@ -2798,7 +2816,7 @@ def solve_section(stage, encs, starter, avail, tm_value=None, carry=None, moon_u
                  if specialists else [])
     # everything this solve's result depends on beyond the code itself
     MEAS.note("section", (stage, level, sorted(cands), [b["id"] for b in battles],
-                          carry, moon_used, dict(C.COMMITMENTS), O.TM_OWNER,
+                          carry, moon_used, dict(C.COMMITMENTS), O.TM_OWNER, O.memory(),
                           O.ALLOW_TRADE, USAGE, HM_HELD, heal_override))
 
     # ---- screen with the scalar model
@@ -2934,8 +2952,11 @@ def solve_section(stage, encs, starter, avail, tm_value=None, carry=None, moon_u
                         rng=None if replay_seed is None else random.Random(replay_seed))
     # what a replay needs to fight this section again with the chosen party
     # (league_sets' random-roll trials); in-process only, never serialized
-    LAST_SOLVE.update(team=team, battles=battles, badges=badges,
+    LAST_SOLVE.update(team=[Member(m.mon, list(m.moves), m.pool, m.obey) for m in team],
+                      battles=battles, badges=badges,
                       heal_idx=heal_idx, carry=carry, stage=stage)
+    if O.TM_OWNER:      # the measuring passes keep no memory of the moves
+        for m in final["team"]: keep_known(m, stage, opponents, badges)
 
     # ---- bench: strong candidates that didn't make the cut
     bench = []
@@ -2974,10 +2995,10 @@ def solve_section(stage, encs, starter, avail, tm_value=None, carry=None, moon_u
             "obtainedAt": rec["stage"], "obtainedVia": rec["source"],
             "newHere": rec["stage"] == stage,
             "moves": [{"name": E.MOVES[mv]["name"],
-                       "tm": (None if move_origin(m.species, m.level, mv)
+                       "tm": (None if specimen_origin(m, mv, stage)
                               .split()[0] in ("start", "Lv")
                               else scarce_spend(mv, stage)),
-                       "src": move_origin(m.species, m.level, mv),
+                       "src": specimen_origin(m, mv, stage),
                        "type": E.move_type_for(m.mon, mv),
                        "power": E.nominal_power(m.mon, mv),
                        "pp": E.MOVES[mv]["pp"] * (1 + m.refills),
@@ -3587,12 +3608,12 @@ def _calibrate_levels(args2):
     invoked with LGMAX_CALIBRATE=1 -- and writes data/levelCurve.json for review
     before the numbers are baked into progression.STAGES by hand."""
     ctxs = [{"starter": s, "trading": tr, "picks": pk, "counts": ct, "tv": tv,
-             "carry": None, "moon": set()} for (s, tr, pk, ct, tv) in args2]
+             "carry": None, "moon": set(), "memory": ()} for (s, tr, pk, ct, tv) in args2]
     cold = cold_stage_starts()
     def solve_at(c, stage, L):
         O.set_allow_trade(c["trading"]); C.set_commitments(c["picks"]); set_usage(c["counts"])
         owners, _ = assign_tms(c["tv"], SCARCE); O.set_tm_plan(SCARCE, owners)
-        reset_solve_caches(); reset_hm_held()
+        reset_solve_caches(); reset_hm_held(); O.set_memory(*c["memory"])
         return solve_section(stage, _SECTIONS_GRAPH.get(stage, []), c["starter"], _AVAIL_TABLE,
                              None, carry=c["carry"] if stage in cold else None,
                              moon_used=c["moon"], level_override=L)
@@ -3621,6 +3642,8 @@ def _calibrate_levels(args2):
         for c in ctxs:          # thread carry + Moon budget forward at the chosen level
             res = solve_at(c, stage, chosen)
             c["carry"] = (res or {}).get("carryOut") or c["carry"]
+            if res: remember_party(res)
+            c["memory"] = O.memory()
             for t in (res or {}).get("team", []):
                 if t["species"] in MOON_EVOS:
                     c["moon"].add(t["species"])
