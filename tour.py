@@ -184,7 +184,7 @@ INGAME_TRADE_NPC = {
 _FR = E.VERSION == "fr"
 INGAME_TRADE_STOPS = [
     ("Mr. Mime", "Abra",       13, "Route2_House",
-     "Trade an Abra for Mr. Mime — the ONLY Mr. Mime in LeafGreen. Catch a "
+     f"Trade an Abra for Mr. Mime — the ONLY Mr. Mime in {'FireRed' if _FR else 'LeafGreen'}. Catch a "
      "spare Abra on Route 24 to hand over (you keep your own)."),
     ("Farfetch'd", "Spearow",  10, "VermilionCity_House2",
      "Trade a Spearow for Farfetch'd — the only one in the game. Catch a "
