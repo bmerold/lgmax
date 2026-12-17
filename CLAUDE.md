@@ -103,7 +103,7 @@ JSON in `data/`. `tour.py` runs before `sections.py`, so `sections.py` may read 
   your six"). Each run offers up to `CORE_OPTIONS` distinct sixes that clear the League, picked
   backwards from it with every route HM learnable inside each and no legendary bird; each makes
   its own Eevee/fossil/Dojo choice (`core_commitments`) and is solved in full, and the player
-  picks one (app `approach` = `"max"` or `"core:<i>"`, synced as an opaque string). A core is seated in every section once held (`solve_section(core=…)` — never pruned,
+  picks one (app `approach` = `"max"` or `"core:"` plus the six's names, never its position; synced as an opaque string). A core is seated in every section once held (`solve_section(core=…)` — never pruned,
   swapped, or evicted for an HM carrier; it gives up a move instead). Its levels come from
   `core.CoreLedger` (trainer XP actually earned, pooled to the laggard), not the curve; a
   section the six can't clear at that level gets the cheaper of a specialist or a grind, and

@@ -55,14 +55,13 @@ Two consequences, both modelled:
 | Rank | Case | Why |
 |---|---|---|
 | 0 | the move is itself an HM | HMs are reusable — teach it again |
-| 0 | a level-up move, section 28+ | the **Move Maniac, Two Island House** relearns it |
 | 1 | a repeatable TM (11 of them) | Dept. Store or Game Corner |
-| 2 | a level-up move before section 28 | recoverable, but only once you reach the Sevii Islands |
+| 2 | a level-up move | only the **Move Maniac, Two Island House** gives it back, and no plan counts on him |
 | 3 | a single-use TM | **gone for good** |
 
 The Move Maniac relearns **level-up moves only** (`GetMoveRelearnerMoves` walks `gLevelUpLearnsets`
 and nothing else) and charges a **Big Mushroom, or two Tiny ones** — FRLG uses mushrooms, not the
-Heart Scale of the Hoenn games.
+Heart Scale of the Hoenn games. The route finds one mushroom, a Big one, and leaves it to the player.
 
 **Result: every sacrifice across all three starter runs is recoverable. Zero permanent losses.**
 
