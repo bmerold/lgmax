@@ -3303,7 +3303,7 @@ function coinStop(d, at){
   return `${esc(name)} (${legs.length > 1 ? `part ${k + 1}, ` : ""}stop ${legs[k].rt.indexOf(all[at]) + 1})`;
 }
 /* is this Pokémon taken out of the PC on the way to that stop? */
-const takenOut = (d, st, who) => partyMoves(d, st).some(e => !e[1] && e[3].some(x => x[0] === who));
+const takenOut = (d, st, who) => partyMoves(d, st).some(e => !e[1] && e[3].some(x => x[1] === who));
 /* one hand-over as a sentence; `where` adds the stop it comes before */
 function coinMoveText(d, [at, to, from, leaves], where){
   const mon = x => `<b>${esc(str(x))}</b>`, fight = at >= 0 && str(secStops(d)[at][0]) === "trainer";

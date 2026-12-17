@@ -211,8 +211,7 @@ INGAME_TRADE_STOPS = [
      "to 25 to evolve — or Super-Rod a Poliwhirl straight out of the water."),
     (("Lickitung", "Golduck",   21, "Route18_EastEntrance_2F",
       "Trade a spare Golduck for Lickitung, not your team's — the only Lickitung in the game. Catch a "
-      "Psyduck (Routes near water) and LEVEL it to 33 to evolve, or Super-Rod a "
-      "Golduck straight out of the water.") if _FR else
+      "Psyduck (Routes near water) and LEVEL it to 33 to evolve.") if _FR else
      ("Lickitung", "Slowbro",   21, "Route18_EastEntrance_2F",
       "Trade a spare Slowbro for Lickitung, not your team's — the only Lickitung in the game. LeafGreen "
       "has no Psyduck, so you must LEVEL a spare Slowpoke to 37 (Slowpoke is on "
@@ -222,7 +221,7 @@ INGAME_TRADE_STOPS = [
      "(Power Plant or Viridian Forest) and use a Thunder Stone on it."),
     ("Tangela", "Venonat",     26, "CinnabarIsland_PokemonLab_Lounge",
      "Trade a Venonat for Tangela (Norma, same room as the Raichu trade). Catch "
-     "a spare Venonat in Viridian Forest or on Routes 24-25 to hand over."),
+     "a spare Venonat on Routes 12-15 to hand over."),
     ("Seel", "Ponyta",         28, "CinnabarIsland_PokemonLab_ExperimentRoom",
      "Trade a Ponyta for Seel. Catch a spare Ponyta on Mt. Ember (Sevii "
      "Islands) to give — Seel is also catchable in the Seafoam Islands."),
