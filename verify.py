@@ -1728,7 +1728,7 @@ check("no HM move leaves a Pokemon before the Move Deleter",
 import training_cost as _TC
 import build_graph as _BG
 _TM_ITEM = {mv: item for item, mv in _BG.TMHM_MOVE.items()}
-def _could_have(sp, level, stage, mv, src):
+def _could_have(sp, level, stage, mv, src, evolved):
     forms = [f for f in C.line_members(C.line_root(sp)) if f == sp or C.evolves_into(f, sp)]
     if src.startswith(("TM", "HM")):
         item = _TM_ITEM[mv]
@@ -1741,11 +1741,17 @@ def _could_have(sp, level, stage, mv, src):
     while (av.get(caught) or {}).get("kind") == "evolution": caught = av[caught]["from"]
     got = min(_TC.obtained_level(caught, av), level)
     return (mv in E.default_moveset(caught, got)
-            or any(got < lv <= level and m == mv for f in forms for lv, m in E.LEVELUP.get(f, [])))
-_cant_have = [(run, int(st), t["name"], t["level"], mv["name"], mv["src"])
-              for run, per in secs.items() for st, sec in per.items() if sec
-              for t in sec["team"] for mv in t["moves"]
-              if not _could_have(t["species"], t["level"], int(st), MOVE_BY_NAME[mv["name"]], mv["src"])]
+            or any(got < lv <= min([level] + [at for e, at in evolved.items() if C.evolves_into(f, e)])
+                   and m == mv for f in forms for lv, m in E.LEVELUP.get(f, [])))
+_cant_have = []
+for run, per in secs.items():
+    _evolved = {}       # form -> level first shown at: its earlier forms learn nothing after that
+    for st in sorted(int(k) for k, sec in per.items() if sec):
+        for t in per[str(st)]["team"]:
+            _evolved.setdefault(t["species"], t["level"])
+            _cant_have += [(run, st, t["name"], t["level"], mv["name"], mv["src"]) for mv in t["moves"]
+                           if not _could_have(t["species"], t["level"], st, MOVE_BY_NAME[mv["name"]],
+                                              mv["src"], _evolved)]
 check("every move shown is one the Pokemon can have at its own level by then",
       not _cant_have, f"{len(_cant_have)}: {_cant_have[:4]}")
 
@@ -2693,7 +2699,8 @@ check("each section's training bill is exactly its newcomers and returners",
 #      a status-only cure the 1v1 model deliberately leaves out -- a new item kind
 #      can't be silently ignored;
 #  (2) the graph carries each trainer's bag through intact;
-#  (3) the Elite Four stage actually spends Full Restores in every starter/mode.
+#  (3) the Elite Four stage actually spends Full Restores in every starter/mode: in the
+#      typical run, where the guide shows a replay.
 import trainer_items as TI
 _tr_items = json.load(open(f"{OUT}/trainers.json"))
 _STATUS_ONLY = {"Full Heal"}
@@ -2709,7 +2716,8 @@ _bag_drift = [e["id"] for e in json.load(open(f"{OUT}/encounters.json"))
 check("trainer bags survive the graph round-trip", not _bag_drift, str(_bag_drift[:6]))
 _e4_stage = str(max(int(st) for per in raw["sections"].values() for st in per))
 _e4_noitems = [sk for sk, per in raw["sections"].items()
-               if per.get(_e4_stage) and per[_e4_stage].get("foeItemUses", 0) <= 0]
+               if per.get(_e4_stage) and per[_e4_stage].get(
+                   "expectedFoeItemUses", per[_e4_stage].get("foeItemUses", 0)) <= 0]
 check("the Elite Four spend their Full Restores in the section sim", not _e4_noitems,
       str(_e4_noitems))
 

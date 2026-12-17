@@ -39,6 +39,8 @@ TAUGHT = {}
 # line root -> the form the run last fielded, and the moves it was shown with
 FORM = {}
 KNOWN = {}
+# form -> the level it was first fielded at: from there on it learns as that form
+EVOLVED = {}
 # line root -> the level-up moves it has passed up: learnt by then, but not in the moveset
 FORGOT = {}
 
@@ -55,6 +57,7 @@ def remember_team(team, stage):
     if not TM_OWNER: return
     for species, level, moves in team:
         line, own = C.line_root(species), own_moves(species, level, stage)
+        EVOLVED.setdefault(species, level)
         rec = {mv: mv in moves for mv in TAUGHT.get(line, {})}
         rec.update({mv: True for mv in moves if mv in SCARCE_TM and mv not in own})
         TAUGHT[line] = rec
@@ -64,14 +67,15 @@ def remember_team(team, stage):
 
 def memory():
     """The record so far, to hand back to set_memory."""
-    return dict(TAUGHT), dict(FORM), dict(FORGOT), dict(KNOWN)
+    return dict(TAUGHT), dict(FORM), dict(FORGOT), dict(KNOWN), dict(EVOLVED)
 
-def set_memory(taught=(), form=(), forgot=(), known=()):
+def set_memory(taught=(), form=(), forgot=(), known=(), evolved=()):
     """Put the record back to an earlier point of the run (none starts a new one)."""
     TAUGHT.clear(); TAUGHT.update(taught)
     FORM.clear(); FORM.update(form)
     FORGOT.clear(); FORGOT.update(forgot)
     KNOWN.clear(); KNOWN.update(known)
+    EVOLVED.clear(); EVOLVED.update(evolved)
     _pool_cache.clear()
 
 def tm_allowed(move, species, stage=None):
@@ -135,6 +139,9 @@ def _levelup_pool(species, level, stage):
             in_battle = False
             if P.evo_delay(frm, cur):      # a held stone/trade waits for its move
                 join, in_battle = max(join, P.evo_delay(frm, cur)), True
+            # the section's level is only a guess: a party that fielded it lower has
+            # an evolved Pokemon from that level on
+            join = min(join, EVOLVED.get(cur, join) + 1)
         chain.append((cur, join, in_battle))
         cur = frm
     chain.reverse()          # caught base first
