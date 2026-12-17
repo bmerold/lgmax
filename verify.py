@@ -1624,6 +1624,32 @@ for run, per_stage in raw["sections"].items():
 check("no fight is answered by a Pokémon not yet caught at that point",
       not _early_by, str(_early_by[:4]))
 
+# The same in route order, for every way a line is handed over (catch, gift, trade,
+# fossil lab) and across sections: Jynx was planned from 14, five sections before
+# the Poliwhirl its trade asks for.
+import standin as _standin, route_order as _route_order
+_names = {v["name"]: k for k, v in E.SPECIES.items()}
+_got_at, _fought_at = {}, {}
+_waiting = {C.line_root(sp) for sp in av}
+for _st in json.load(open("data/route.json"))["stages"]:
+    for _i, _s in enumerate(_st["steps"]):
+        if _s.get("enc"):
+            _fought_at[_route_order.battle_key(_s["enc"].split(":")[-1])] = (_st["stage"], _i)
+        for _r in [r for r in _waiting if _standin.gives(_s, r, _names, av)]:
+            _waiting.discard(_r)
+            _got_at[_r] = (_st["stage"], _i)
+_unheld = []
+for run, per_stage in raw["sections"].items():
+    for stg, sec in per_stage.items():
+        for row in (sec or {}).get("log", []):
+            _at = _fought_at.get(_route_order.battle_key(row["id"].split(":")[-1]))
+            for _sp in {x["bySpecies"] for x in row["steps"] if x.get("bySpecies")}:
+                _first = _got_at.get(C.line_root(_sp))
+                if _at and _first and _at < _first:
+                    _unheld.append((run, int(stg), _sp, row.get("enc")))
+check("no fight is answered by a Pokémon the route has not handed over yet",
+      not _unheld, f"{len(_unheld)}: {_unheld[:4]}")
+
 # A move whose only TM is picked up mid-stage cannot be thrown in the fights
 # before the pickup: Secret Power waits for the far end of Route 25.
 _early_mv = []

@@ -405,29 +405,29 @@ def pc_on_walk(step):
 
 _ROUTE_POS = None
 
-_CATCH_JOINS = None
-def catch_joins():
-    """stage -> {species display name: trainer ordinal}: how many of the
-    stage's trainer fights the walk clears BEFORE that species' catch stop.
-    A Pokemon first caught mid-stage cannot answer the fights before its
-    grass -- Abra's patch is on the far side of Nugget Bridge, so nothing
-    of Abra's line exists for the six bridge trainers."""
-    global _CATCH_JOINS
-    if _CATCH_JOINS is not None: return _CATCH_JOINS
-    _CATCH_JOINS = {}
+_LINE_JOINS = None
+def line_joins(avail):
+    """stage -> {line root: trainer ordinal}: how many of the stage's trainer fights
+    the walk clears BEFORE the first stop that hands that line over -- a catch, a gift,
+    a trade or the fossil lab (standin.gives). Nothing of a line exists for the fights
+    before it: Abra's patch is on the far side of Nugget Bridge, and Silph Co.'s Lapras
+    is a gift past 34 of the building's trainers."""
+    global _LINE_JOINS
+    if _LINE_JOINS is not None: return _LINE_JOINS
+    import standin
+    _LINE_JOINS = defaultdict(dict)
     path = f"{OUT}/route.json"
-    if not os.path.exists(path): return _CATCH_JOINS
-    rt = json.load(open(path))
-    for st in rt["stages"]:
-        joins, seen = {}, 0
+    if not os.path.exists(path): return _LINE_JOINS
+    names = {v["name"]: k for k, v in E.SPECIES.items()}
+    waiting = {C.line_root(sp) for sp in avail}
+    for st in json.load(open(path))["stages"]:
+        seen = 0
         for s in st["steps"]:
-            if s["kind"] == "trainer":
-                seen += 1
-            elif s["kind"] == "catch":
-                for spec in s.get("species", []):
-                    joins.setdefault(spec.split(" (")[0], seen)
-        if joins: _CATCH_JOINS[st["stage"]] = joins
-    return _CATCH_JOINS
+            if s["kind"] == "trainer": seen += 1
+            for root in [r for r in waiting if standin.gives(s, r, names, avail)]:
+                waiting.discard(root)
+                if seen: _LINE_JOINS[st["stage"]][root] = seen
+    return _LINE_JOINS
 
 _TM_JOINS = None
 def tm_joins():
@@ -473,17 +473,8 @@ def set_join_at(stage, avail):
     JOIN_AT.clear()
     MOVE_JOIN.clear(); MOVE_LOCKED.clear()
     MOVE_JOIN.update(tm_joins().get(stage) or {})
-    joins = catch_joins().get(stage)
-    if not joins: return
-    for sp in O.candidates(stage):
-        if (avail.get(sp) or {}).get("stage") != stage: continue
-        form = sp
-        while form:
-            j = joins.get(E.SPECIES[form]["name"])
-            if j is not None:
-                if j > 0: JOIN_AT[sp] = j
-                break
-            form = _pre_evo(form)
+    for root, j in line_joins(avail).get(stage, {}).items():
+        JOIN_AT.update({sp: j for sp in C.line_members(root)})
 
 def route_positions():
     """battle key -> (global index, heal-after reason or None, route stage).
@@ -2059,7 +2050,8 @@ def run_section(team, battles, badges, heal_after_idx, tm_value=None,
             if active is not None: wild_led[active.species] += 1
         else:
             active = None          # party order is free to set before a trainer
-            trainers_seen += 1
+            # the ghost Marowak is no trainer, and JOIN_AT doesn't count it either
+            trainers_seen += enc["kind"] != "scripted"
         entries = []
         league = kit is not None and enc["kind"] in LEAGUE_KINDS
         for m in team: m.unboost()          # stat stages never outlive a battle
