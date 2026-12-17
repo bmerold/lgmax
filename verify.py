@@ -1932,17 +1932,51 @@ check("its holder is sent out in every later prize battle, or the plan lists tha
       not _coin_missed, f"{len(_coin_missed)}: {_coin_missed[:2]}")
 check("the Amulet Coin doubles the prizes of the battles its holder enters, and no others",
       not _coin_pay, str(_coin_pay[:3]))
-# Oak's aide hands it over at a number of caught species (his scripts.inc), so the route
-# has to have caught that many by then: its catch stops and trades alone, gifts aside.
-_walked = _walk[:(_coin_at or [0])[0]]
-_species = {str(x).split(" (")[0] for s in _walked for x in s.get("species") or []}
-_aide = next((s for per in _pl["sections"]["no"].values() for sec in per.values() for L in sec["legs"]
-              for s in L["rt"] if s[2] == EC.COIN_MAP), None)
-_need = AM.species_needed()
-check("the route has caught the species Oak's aide wants before he gives the Amulet Coin",
-      not _coin_due or (len(_species) >= _need and f"({_need} owned)" in _walk[_coin_at[0]]["what"]
-                        and f"caught {_need} species" in _pool[_aide[12]]),
-      f"{len(_species)} caught of {_need}")
+# Each of Oak's aides hands his item over only at a number of caught species (his
+# scripts.inc, compared with GetPokedexCount). Count what each run has by his stop: the
+# route's catch stops, gifts and trades, plus the evolutions of the parties fielded before.
+# A run that is short must read how many it is missing at the stop.
+import glob as _glob
+def _aide_caught(run, map_name):
+    seen = {run_starter}
+    for st in _routej["stages"]:
+        for x in st["steps"]:
+            if x["map"] == map_name and "Oak's aide" in x["what"]:
+                for k, sec in run.items():
+                    if not sec or int(k) >= st["stage"]: continue
+                    for t in sec["team"]:
+                        sp = t["species"]
+                        while sp:
+                            seen.add(sp)
+                            sp = av[sp]["from"] if av.get(sp, {}).get("kind") == "evolution" else None
+                return len(seen)
+            seen |= {NAME_TO_SPECIES[str(n).split(" (")[0]] for n in x.get("species") or []}
+            if x["kind"] == "event":
+                seen |= {sp for n, sp in NAME_TO_SPECIES.items() if n in x["what"].split(" (give ")[0]}
+    return None
+_aide_maps = {os.path.basename(os.path.dirname(f)): int(m.group(1))
+              for f in _glob.glob(f"{E.REPO}/data/maps/*/scripts.inc")
+              for m in [re.search(r"REQUIRED_(?:CAUGHT|SEEN)_MONS, (\d+)", open(f).read())] if m}
+_aide_stops = [x for x in _walk if "Oak's aide" in x["what"]]
+_aide_notes = {s[2]: _pool[s[12]] for per in _pl["sections"]["no"].values() for sec in per.values()
+               for L in sec["legs"] for s in L["rt"] if "Oak's aide" in _pool[s[1]] and s[12] != -1}
+_aide_short, _aide_least = [], collections.Counter()
+for _k, _run in secs.items():
+    run_starter = "SPECIES_" + _k.split("/")[-1].upper()
+    for _x in _aide_stops:
+        _n, _need = _aide_caught(_run, _x["map"]), _aide_maps.get(_x["map"])
+        _note = _aide_notes.get(_x["map"], "")
+        _aide_least[_x["map"]] = min(_n, _aide_least.get(_x["map"], _n))
+        if not _need or f"caught {_need} species" not in _note \
+                or _need - _n > int((re.findall(r"catch up to (\d+) more", _note) or [0])[0]):
+            _aide_short.append((_k, _x["what"], _n, _need))
+for _m, _n in _aide_least.items():               # what the note says the evolutions bring
+    _said = re.findall(r"bring it to (\d+) or more", _aide_notes.get(_m, ""))
+    if _said and int(_said[0]) != _n: _aide_short.append((_m, "note says", _said[0], _n))
+_aide_due = {m for m in _aide_maps if WORLD._map_stage(m) <= P.ROUTE_MAX_STAGE}
+check("every run has the species each of Oak's aides asks for, or the stop says how many are missing",
+      {x["map"] for x in _aide_stops} == _aide_due and not _aide_short,
+      f"{len(_aide_short)}: {_aide_short[:3]} {sorted(_aide_due)}")
 # Sold finds are the Nuggets, pearls and the like, never the mushrooms (a fee on
 # Two Island). The Nugget Bridge Rocket's Nugget has no stop of its own; the
 # prospector's is an event stop, on a route that reaches the post-game.

@@ -14,7 +14,7 @@ only rewrites the species, src/evolution_scene.c) and in the PC (the box structu
 keeps it, include/pokemon.h), and an opponent can't steal it (MOVE_EFFECT_STEAL_ITEM,
 src/battle_script_commands.c).
 """
-import functools, re
+import functools
 import constraints as C
 import economy as EC
 import engine as E
@@ -25,28 +25,6 @@ from standin import gives
 # ¥1,000 a run passes the coin about twice a section and still doubles about nine
 # tenths of the prize money.
 HANDOVER_YEN = 1000
-
-
-@functools.lru_cache(maxsize=None)
-def species_needed():
-    """How many caught species Oak's aide asks for before he hands the coin over."""
-    txt = open(f"{E.REPO}/data/maps/{EC.COIN_MAP}/scripts.inc").read()
-    return int(re.search(r"\.equ REQUIRED_CAUGHT_MONS, (\d+)", txt).group(1))
-
-
-def species_caught(route, names):
-    """How many species the route has put in the player's hands when it reaches the
-    aide, the same for every run: the starter, each catch stop, gift and in-game trade.
-    He counts the Pokédex's caught entries (GetPokedexCount). Evolutions come on top
-    and differ by run, so they are left out. None when the route has no pickup."""
-    got = 1
-    seen = set()
-    for st in route["stages"]:
-        for step in st["steps"]:
-            if step["map"] == EC.COIN_MAP: return got + len(seen)
-            seen |= standin.received(step, names)
-            seen |= {n for n, _ in standin.species_of(step)}   # a trade's give-away was caught too
-    return None
 
 
 @functools.lru_cache(maxsize=None)

@@ -4,7 +4,7 @@ fetch. Same information, far fewer bytes: repeated object
 keys become positional arrays, and shared strings become indices into pools.
 """
 import base64, functools, json, os, re, sys
-import amulet, engine, progression, capture, stones
+import aides, engine, progression, capture, stones
 from economy import COIN_MAP, ENDGAME_ONLY, suggestible
 import script_json
 progression.use_evo_timing()     # the evolution-timing plan sections.py solved under
@@ -321,13 +321,23 @@ def main():
                 if s["map"] == "CeladonCity_GameCorner_PrizeRoom" and late else None)
 
     _species = {v["name"]: k for k, v in engine.SPECIES.items()}
-    def coin_note(s):
-        """What Oak's aide asks for, and what his coin does. Who holds it differs by
-        run, so the app says that from the section's "ac" row."""
-        return (f"Oak's aide gives it once you have caught {amulet.species_needed()} species. "
-                f"This route's catches, gifts and trades come to {amulet.species_caught(route, _species)} "
-                "by here. It doubles prize money, but only in a battle where its holder is sent out."
-                if s["map"] == COIN_MAP else None)
+    _avail = progression.full_availability()
+    _runs = [(st, r) for by in secs["sections"].values() for st, r in by.items()] + [
+        (st, o["result"]) for by in ((secs.get("core") or {}).get("options") or {}).values()
+        for st, opts in by.items() for o in opts]
+    def aide_note(s):
+        """What an Oak's aide asks for, and what his coin does. Who holds the coin differs
+        by run, so the app says that from the section's "ac" row."""
+        if not aides.is_aide(s): return None
+        need, got = aides.species_needed(s["map"]), aides.species_caught(route, _species, s["map"])
+        note = (f"Oak's aide gives it once you have caught {need} species. "
+                f"This route's catches, gifts and trades come to {got} by here")
+        if got < need:
+            least = min(aides.caught_in_run(r, st, route, _species, _avail, s["map"]) for st, r in _runs)
+            note += f", and your party's evolutions bring it to {least} or more"
+            if least < need: note += f": check your Pokédex, and catch up to {need - least} more first"
+        return note + "." + (" It doubles prize money, but only in a battle where its holder "
+                             "is sent out." if s["map"] == COIN_MAP else "")
 
     def pack_stop(s):
         # [kind, what, map, x, y, walk, flyLanding, pathRuns, species, buried,
@@ -347,7 +357,7 @@ def main():
                 path_runs(s["path"]),
                 [S(x) for x in s.get("species", [])],
                 1 if s.get("underfoot") else 0,
-                S(s.get("renewable")), s.get("hunt", 0), S(s.get("note") or late_note(s) or coin_note(s)),
+                S(s.get("renewable")), s.get("hunt", 0), S(s.get("note") or late_note(s) or aide_note(s)),
                 s.get("huntHi", 0),
                 s["teleport"] if isinstance(s.get("teleport"), str) else 0,
                 s["dig"] if isinstance(s.get("dig"), str) else 0,
