@@ -1518,6 +1518,10 @@ try { HIDEDONE = localStorage.getItem("lgmax-hidedone") === "1"; } catch (e) {}
 const saveDone = () => { try { runSet("done", JSON.stringify([...DONE])); } catch (e) {} syncTouch(); };
 /* a stop's identity survives re-solves: what it is + where it stands */
 const stopKey = s => [str(s[0]), str(s[1]), s[2], s[3], s[4]].join("|");
+/* A stop's name as shown. One route serves all three starters, so its rival and
+   Champion stops are named for the first (tour.py); say the chosen one.
+   stopKey keeps the stored name: ticks saved under it must still match. */
+const stopName = s => (str(s[1]) || "").replace(/(— you chose ).+$/, "$1" + starter);
 /* A catch stop bundles several wild species; each gets its OWN checkbox, keyed
    stopKey|SpeciesName (reusing the DONE set, so sync/persistence come free). The
    name is the species string with its "(NN%)" odds suffix stripped. */
@@ -1743,6 +1747,7 @@ document.getElementById("starterBtns").addEventListener("click", ev => {
   renderMast(); renderList(); renderSecList(); renderTM();
   renderPanel(ENC.find(x => x.id === selected));
   renderSecPanel(selectedSec, selectedLeg);
+  renderPlay();
   if (view === "dex") renderDex();
   if (view === "money") renderMoney();
   if (view === "league") renderLeague();
@@ -1768,6 +1773,7 @@ document.getElementById("approachBtns").addEventListener("click", ev => {
   renderMast(); renderList(); renderSecList(); renderTM();
   renderPanel(ENC.find(x => x.id === selected));
   renderSecPanel(selectedSec, selectedLeg);
+  renderPlay();
   if (view === "dex") renderDex();
   if (view === "money") renderMoney();
   if (view === "league") renderLeague();
@@ -1779,6 +1785,7 @@ document.getElementById("corePick").addEventListener("click", ev => {
   renderMast(); renderList(); renderSecList(); renderTM();
   renderPanel(ENC.find(x => x.id === selected));
   renderSecPanel(selectedSec, selectedLeg);
+  renderPlay();
   if (view === "dex") renderDex();
   if (view === "money") renderMoney();
   if (view === "league") renderLeague();
@@ -1795,6 +1802,7 @@ document.getElementById("tradeBtns").addEventListener("click", ev => {
   renderMast(); renderList(); renderSecList(); renderTM();
   renderPanel(ENC.find(x => x.id === selected));
   renderSecPanel(selectedSec, selectedLeg);
+  renderPlay();
   if (view === "dex") renderDex();
   if (view === "money") renderMoney();
   if (view === "league") renderLeague();
@@ -1859,7 +1867,6 @@ document.getElementById("introBody").addEventListener("click", ev => {
   const b = ev.target.closest("[data-intro-from] button"); if (!b) return;
   const src = document.getElementById(b.parentElement.dataset.introFrom);
   src.children[[...b.parentElement.children].indexOf(b)].click();
-  renderPlay();   /* the header's handlers leave it alone, and a first visit opens on Play */
 });
 
 /* The report link opens the visitor issue form (.github/ISSUE_TEMPLATE/report.yml)
@@ -2600,7 +2607,7 @@ function renderSecPanel(id, leg){
     const mp = s[2];
     if (!MAPART[mp]) return;
     (pinsByMap[mp] = pinsByMap[mp] || []).push(
-      {n: i + 1, x: s[3], y: s[4], kind: str(s[0]), what: str(s[1]),
+      {n: i + 1, x: s[3], y: s[4], kind: str(s[0]), what: stopName(s),
        walk: s[5], fly: s[6], teleport: s[14], dig: s[15], species: (s[8] || []).length,
        underfoot: s[9], renew: str(s[10]), hunt: s[11] || 0, huntHi: s[13] || 0,
        key: keys[i], done: stopDone(s),
@@ -2905,7 +2912,7 @@ function partyCard(t){
 }
 
 function rtRow(s, n, st){
-  const kind = str(s[0]), what = str(s[1]), mp = s[2], walk = s[5],
+  const kind = str(s[0]), what = stopName(s), mp = s[2], walk = s[5],
         flyFrom = s[6], teleFrom = s[14], digFrom = s[15], species = s[8] || [], underfoot = s[9],
         renew = str(s[10]), hunt = s[11] || 0, huntHi = s[13] || 0;
   st = st || {};
@@ -3451,7 +3458,7 @@ function playNodes(L){
     const lastRun = runs.length ? runs[runs.length - 1] : null;
     nodes.push({t: "stop", map: st[2],
       seg: lastRun && lastRun[0] === st[2] ? lastRun[1] : null,
-      label: str(st[1]) || "", stop: st, stopIdx: i});
+      label: stopName(st), stop: st, stopIdx: i});
   });
   return nodes;
 }
@@ -3757,7 +3764,7 @@ function renderPlayMap(ctx){
     pins += `<button class="mark${onArt ? " onspr" : ""}${DONE.has(key) ? " done" : ""}${cur ? " cur" : ""}"
       data-jump="${i}" style="left:${(st[3] + 0.5) * 16}px;top:${py}px;
       background:${(RKIND[str(st[0])] || RKIND.event).color}"
-      title="${i + 1}. ${esc(str(st[1]) || "")}">${i + 1}</button>`;
+      title="${i + 1}. ${esc(stopName(st))}">${i + 1}</button>`;
   });
   (L.amb || []).filter(a => a[0] === node.map).forEach(a => {
     pins += `<span class="mark amb" style="left:${(a[1] + 0.5) * 16}px;top:${(a[2] + 0.5) * 16}px"
@@ -4169,6 +4176,7 @@ function syncRerender(){
   renderPanel(ENC.find(x => x.id === selected));
   renderSecPanel(selectedSec, selectedLeg);
   renderPlay(); renderDex();
+  if (!document.getElementById("playDrawer").hidden) renderDrawer();   // otherwise drawn when opened
 }
 function syncAdopt(b){
   syncApplying = true;
