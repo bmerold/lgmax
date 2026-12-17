@@ -1755,6 +1755,14 @@ for run, per in secs.items():
 check("every move shown is one the Pokemon can have at its own level by then",
       not _cant_have, f"{len(_cant_have)}: {_cant_have[:4]}")
 
+# By the League nobody is still waiting to evolve (evo_timing.HOLD_BY): a Rhyhorn held for
+# a move it learns at 52 would fight there in its weaker form.
+_held_back = [(run, t["name"], t["level"], E.SPECIES[ev["to"]]["name"])
+              for run, per in secs.items() if per.get(str(_SEC.TAC.LEAGUE_STAGE))
+              for t in per[str(_SEC.TAC.LEAGUE_STAGE)]["team"] for ev in E.EVOS.get(t["species"], [])
+              if ev["method"] == "LEVEL" and ev["to"] in av and ev["param"] <= t["level"]]
+check("no evolution is held into the League", not _held_back, str(_held_back[:4]))
+
 # A forgotten move needs its TM again, and a single-use one is spent: once a section
 # shows a Pokemon without it, no later section may show it back on that line, until a
 # shop stocks the TM. Every run counts, core options and their helpers included.
