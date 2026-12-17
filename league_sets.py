@@ -48,24 +48,12 @@ SIM_MAX_LEVEL = 75          # stop raising a six here
 _PRE = {ev["to"]: f for f, evs in E.EVOS.items() for ev in evs}
 
 def _levelup_any(species, level):
-    """Level-up moves this species can still have at `level`: the last four at the level
-    it, or an earlier form, is obtained at, then what each form learns from there. An
-    earlier form can be held back to learn one (delayed evolution), so it learns right up
-    to `level`; a later form learns nothing below the level it evolves at. No relearning:
-    the route finds one mushroom for the Move Maniac (optimize._levelup_pool)."""
-    av, out, forms, sp = O._avail(), set(), [], species
-    while sp:
-        forms.insert(0, sp); sp = _PRE.get(sp)
-    for i, base in enumerate(forms):
-        if (av.get(base) or {}).get("kind") in (None, "evolution"): continue
-        since = min(TC.obtained_level(base, av), level)
-        out.update(E.default_moveset(base, since))
-        for frm, form in zip([None] + forms[i:], forms[i:]):
-            for ev in E.EVOS.get(frm, []):
-                if ev["to"] == form and ev["method"] == "LEVEL":
-                    since = max(since, ev["param"] - 1)
-            out.update(mv for lv, mv in E.LEVELUP.get(form, []) if since < lv <= level)
-    return out
+    """Level-up moves this species can still have at `level`, as one Pokemon holds them:
+    an earlier form's only up to the level it evolves at, then the later form's
+    (optimize.levelup_known, the solver's own rule). Joining every form's moves offered
+    sets nobody could hold together, a Nidoking with Thrash (22) and Horn Drill (Nidorino,
+    53). No relearning: the route finds one mushroom for the Move Maniac."""
+    return set(O.levelup_known(species, level, O._avail()))
 
 # The League simulation (step 4) must field the same moves the screen assumed.
 _orig_levelup = O._levelup_pool

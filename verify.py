@@ -877,6 +877,25 @@ if os.path.exists(_lsp):
                          or not any(_b[3] == 1 for _m in _r["team"] for _b in _m["beats"]))]
     check("every League-tab six that clears carries its members' moves and finishes",
           not _ls_nodetail, str(_ls_nodetail[:3]))
+    # Each member's level-up moves are ones a single Pokemon of that species holds at
+    # the clear level (optimize.levelup_known); the rest are TMs or HMs it can learn.
+    import build_graph as _BG
+    _ls_mv = {m["name"]: k for k, m in E.MOVES.items()}
+    def _ls_can(sp, mv, lv):
+        return (mv in _O.levelup_known(sp, lv, av)
+                or any(_BG.TMHM_MOVE.get("ITEM_" + t.split("_")[0]) == mv for t in E.TMHM.get(sp, [])))
+    _ls_cant = [(_st, _r["six"], _m["name"], _n) for _st, _blk in json.load(open(_lsp))["starters"].items()
+                for _r in _blk["sixes"] if _r["clearLevel"] for _m in _r.get("team", [])
+                for _n, _u in _m["moves"] if not _ls_can(_m["species"], _ls_mv[_n], _r["clearLevel"])]
+    # A listing built by older code is checked once it is rerun (league_sets caches on its
+    # inputs). Until then it passes only where this build chose to skip the League.
+    import league_sets as _LS
+    _ls_fresh = json.load(open(_lsp)).get("inputsHash") == _LS.inputs_hash()
+    _ls_skipped = os.environ.get("LGMAX_LEAGUE") == "0"
+    check("every League-tab member's moves are ones one Pokemon can hold at its level"
+          + ("" if _ls_fresh else "  (League listing predates this code; rerun with #12)"),
+          not _ls_cant if _ls_fresh else _ls_skipped,
+          f"{len(_ls_cant)}: {_ls_cant[:3]}" if _ls_fresh else "stale listing, and the League was not skipped")
     _ls_boom = [(_st, _r["six"], _m["name"], _mv, _u)
                 for _st, _blk in json.load(open(_lsp))["starters"].items()
                 for _r in _blk["sixes"] for _m in _r.get("team", [])
