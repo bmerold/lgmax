@@ -1723,12 +1723,12 @@ check("no HM move leaves a Pokemon before the Move Deleter",
 
 # Every move shown, from a Pokemon's first fielding on, is one it can have there. A level-up
 # move: among the last four at the level it was obtained (GiveBoxMonInitialMoveset,
-# src/pokemon.c), learnt since by the form shown or an earlier one, or back from the Move
-# Maniac (section 28). A TM or HM move: on one of those forms' lists, its item in hand.
+# src/pokemon.c) or learnt since by the form shown or an earlier one. No plan counts on the
+# Move Maniac. A TM or HM move: on one of those forms' lists, its item in hand.
 import training_cost as _TC
 import build_graph as _BG
 _TM_ITEM = {mv: item for item, mv in _BG.TMHM_MOVE.items()}
-def _could_have(sp, level, stage, mv, src):
+def _could_have(sp, level, stage, mv, src, evolved):
     forms = [f for f in C.line_members(C.line_root(sp)) if f == sp or C.evolves_into(f, sp)]
     if src.startswith(("TM", "HM")):
         item = _TM_ITEM[mv]
@@ -1737,18 +1737,31 @@ def _could_have(sp, level, stage, mv, src):
             t.startswith(item.replace("ITEM_", "") + "_") for f in forms for t in E.TMHM.get(f, []))
     if src.split()[0] not in ("start", "Lv"):
         return stage >= 28 and mv.replace("MOVE_", "") in E.TUTOR.get(sp, [])
-    if stage >= _SEC.RELEARNER_STAGE and mv in E.learnable_by(sp, level): return True
     caught = sp
     while (av.get(caught) or {}).get("kind") == "evolution": caught = av[caught]["from"]
     got = min(_TC.obtained_level(caught, av), level)
     return (mv in E.default_moveset(caught, got)
-            or any(got < lv <= level and m == mv for f in forms for lv, m in E.LEVELUP.get(f, [])))
-_cant_have = [(run, int(st), t["name"], t["level"], mv["name"], mv["src"])
-              for run, per in secs.items() for st, sec in per.items() if sec
-              for t in sec["team"] for mv in t["moves"]
-              if not _could_have(t["species"], t["level"], int(st), MOVE_BY_NAME[mv["name"]], mv["src"])]
+            or any(got < lv <= min([level] + [at for e, at in evolved.items() if C.evolves_into(f, e)])
+                   and m == mv for f in forms for lv, m in E.LEVELUP.get(f, [])))
+_cant_have = []
+for run, per in secs.items():
+    _evolved = {}       # form -> level first shown at: its earlier forms learn nothing after that
+    for st in sorted(int(k) for k, sec in per.items() if sec):
+        for t in per[str(st)]["team"]:
+            _evolved.setdefault(t["species"], t["level"])
+            _cant_have += [(run, st, t["name"], t["level"], mv["name"], mv["src"]) for mv in t["moves"]
+                           if not _could_have(t["species"], t["level"], st, MOVE_BY_NAME[mv["name"]],
+                                              mv["src"], _evolved)]
 check("every move shown is one the Pokemon can have at its own level by then",
       not _cant_have, f"{len(_cant_have)}: {_cant_have[:4]}")
+
+# By the League nobody is still waiting to evolve (evo_timing.HOLD_BY): a Rhyhorn held for
+# a move it learns at 52 would fight there in its weaker form.
+_held_back = [(run, t["name"], t["level"], E.SPECIES[ev["to"]]["name"])
+              for run, per in secs.items() if per.get(str(_SEC.TAC.LEAGUE_STAGE))
+              for t in per[str(_SEC.TAC.LEAGUE_STAGE)]["team"] for ev in E.EVOS.get(t["species"], [])
+              if ev["method"] == "LEVEL" and ev["to"] in av and ev["param"] <= t["level"]]
+check("no evolution is held into the League", not _held_back, str(_held_back[:4]))
 
 # A forgotten move needs its TM again, and a single-use one is spent: once a section
 # shows a Pokemon without it, no later section may show it back on that line, until a
@@ -1773,12 +1786,12 @@ check("no single-use TM move comes back after its Pokemon dropped it",
       not _regained, f"{len(_regained)}: {_regained[:4]}")
 
 # The same for a Pokemon's own moves: it learns each at one level, and only the Move
-# Maniac on Two Island (section 28) gives one back. So a level-up move that is new to a
-# line's moveset must have been learnt since the line was last fielded.
+# Maniac on Two Island gives one back, for a mushroom no plan counts on. So a level-up
+# move that is new to a line's moveset must have been learnt since it was last fielded.
 _relearned = []
 for run, per in secs.items():
     _was = {}
-    for st in sorted(int(k) for k, sec in per.items() if sec and int(k) < _SEC.RELEARNER_STAGE):
+    for st in sorted(int(k) for k, sec in per.items() if sec):
         for t in per[str(st)]["team"]:
             root = C.line_root(t["species"])
             level, knew = _was.get(root, (None, ()))
@@ -1788,7 +1801,7 @@ for run, per in secs.items():
                 if src[0] == "start" or int(src[1]) <= level:
                     _relearned.append((run, st, t["name"], mv["name"]))
             _was[root] = (t["level"], [mv["name"] for mv in t["moves"]])
-check("no level-up move comes back before the Move Maniac once a Pokemon let it go",
+check("no level-up move comes back once a Pokemon let it go",
       not _relearned, f"{len(_relearned)}: {_relearned[:4]}")
 
 # ------------------------------------------------------------------ abilities
@@ -2694,7 +2707,8 @@ check("each section's training bill is exactly its newcomers and returners",
 #      a status-only cure the 1v1 model deliberately leaves out -- a new item kind
 #      can't be silently ignored;
 #  (2) the graph carries each trainer's bag through intact;
-#  (3) the Elite Four stage actually spends Full Restores in every starter/mode.
+#  (3) the Elite Four stage actually spends Full Restores in every starter/mode: in the
+#      typical run, where the guide shows a replay.
 import trainer_items as TI
 _tr_items = json.load(open(f"{OUT}/trainers.json"))
 _STATUS_ONLY = {"Full Heal"}
@@ -2710,7 +2724,8 @@ _bag_drift = [e["id"] for e in json.load(open(f"{OUT}/encounters.json"))
 check("trainer bags survive the graph round-trip", not _bag_drift, str(_bag_drift[:6]))
 _e4_stage = str(max(int(st) for per in raw["sections"].values() for st in per))
 _e4_noitems = [sk for sk, per in raw["sections"].items()
-               if per.get(_e4_stage) and per[_e4_stage].get("foeItemUses", 0) <= 0]
+               if per.get(_e4_stage) and per[_e4_stage].get(
+                   "expectedFoeItemUses", per[_e4_stage].get("foeItemUses", 0)) <= 0]
 check("the Elite Four spend their Full Restores in the section sim", not _e4_noitems,
       str(_e4_noitems))
 
@@ -2789,6 +2804,13 @@ for _nm, _modes in _itin.items():
                 _prev = _s[1]
 check("every grind itinerary segment is well-formed and in order",
       bool(_itin) and not _bad_seg, str(_bad_seg[:4]))
+_KO_NAMES = {m["name"] for m in E.MOVES.values() if m["effect"] == "EXPLOSION"}
+_ko_grind = [(_nm, _mode, _tg, _s["from"])
+             for _nm, _modes in json.load(open(f"{OUT}/training_{E.VERSION}.json"))["itineraries"].items()
+             for _mode, _tgs in _modes.items() for _tg, _segs in _tgs.items() for _s in _segs
+             if _KO_NAMES & {_s["move"], *(_m[3] for _m in _s["mons"])}]
+check("no grind plan farms with a move that faints its user",
+      not _ko_grind, f"{len(_ko_grind)}: {_ko_grind[:4]}")
 _it_missing = [E.SPECIES[_sp]["name"] for _sp in av
                if _sp in E.SPECIES
                and (E.SPECIES[_sp]["name"] not in _itin

@@ -39,7 +39,10 @@ LATE_GAP = 3         # the evolved form must learn the move at least this much l
 HOLD_MARGIN = 0.02   # a hold must cut the fights' HP cost by 2% to be worth the bother
 CAP = 1.5            # per-foe cost cap (a hopeless matchup counts as a loss, not more)
 BOSS_KINDS = {"gym", "boss", "rival", "elite4", "champion"}
-LEAGUE_LEVEL = P.STAGE_BY_ID[TAC.LEAGUE_STAGE]["level"]
+# The last level a hold may wait for: the section before the League's. A core six fights
+# the League near 50, not at the curve's 55, so a Rhyhorn waiting for Earthquake (52)
+# would never evolve.
+HOLD_BY = P.STAGE_BY_ID[TAC.LEAGUE_STAGE - 1]["level"]
 ROUTE_STAGES = [st for st in P.STAGES if st["id"] <= TAC.LEAGUE_STAGE]
 
 
@@ -61,7 +64,7 @@ def first_chance(frm, to, ev, avail):
 
 def candidates(avail):
     """(from, to, hold level, move) for every pre-evolution move worth a look:
-    damaging, strong enough, inside the hold window and before the League, and
+    damaging, strong enough, inside the hold window, and
     one the evolved form learns clearly later by level or never."""
     out = []
     for frm, evs in sorted(E.EVOS.items()):
@@ -75,7 +78,7 @@ def candidates(avail):
             for lv, mv in E.LEVELUP.get(to, []):
                 if lv > 1: later[mv] = min(later.get(mv, 999), lv)
             for lv, mv in E.LEVELUP.get(frm, []):
-                if not (early < lv <= min(early + HOLD_MAX, LEAGUE_LEVEL)): continue
+                if not (early < lv <= min(early + HOLD_MAX, HOLD_BY)): continue
                 if not damaging(mv) or E.MOVES[mv]["power"] < POWER_MIN: continue
                 if later.get(mv, 999) - lv < LATE_GAP: continue
                 out.append((frm, to, lv, mv))

@@ -103,7 +103,7 @@ JSON in `data/`. `tour.py` runs before `sections.py`, so `sections.py` may read 
   your six"). Each run offers up to `CORE_OPTIONS` distinct sixes that clear the League, picked
   backwards from it with every route HM learnable inside each and no legendary bird; each makes
   its own Eevee/fossil/Dojo choice (`core_commitments`) and is solved in full, and the player
-  picks one (app `approach` = `"max"` or `"core:<i>"`, synced as an opaque string). A core is seated in every section once held (`solve_section(core=…)` — never pruned,
+  picks one (app `approach` = `"max"` or `"core:"` plus the six's names, never its position; synced as an opaque string). A core is seated in every section once held (`solve_section(core=…)` — never pruned,
   swapped, or evicted for an HM carrier; it gives up a move instead). Its levels come from
   `core.CoreLedger` (trainer XP actually earned, pooled to the laggard), not the curve; a
   section the six can't clear at that level gets the cheaper of a specialist or a grind, and
@@ -167,7 +167,8 @@ JSON in `data/`. `tour.py` runs before `sections.py`, so `sections.py` may read 
   `tm_allowed` never offers one the line has dropped again. `optimize.FORM` carries the form the
   same way: `candidates` offers no earlier form of a line already fielded evolved. `optimize.FORGOT`
   does it for level-up moves: `own_moves` leaves out what a fielded line had learnt and was not shown
-  with, until the Move Maniac (a free slot pushes nothing out: `keep_known` fills it; a TM can still bring one back, labelled and billed as the TM). All are
+  with (a free slot pushes nothing out: `keep_known` fills it; a TM can still bring one back,
+  labelled and billed as the TM). The Move Maniac isn't used: the route finds one mushroom. All are
   per-run state: `reset_hm_held` clears them and `_solve_run`'s snapshots restore them. Pass 1 and the core's
   measuring run have no owner plan, so they record nothing.
 - **Nothing fights before the route hands it over.** An in-game trade waits for the Pokémon it asks

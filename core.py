@@ -533,8 +533,8 @@ def solve_core_run(starter, targets, avail, tm_value=None):
                     expected = t[1]["foeItemUses"]
                     t = attempt(floor, False, replay_seed=seed if show else None)
                     # a replay is one game, in which the Elite Four may never drop low
-                    # enough to heal: keep what the model expects them to spend
-                    if show: t[1]["foeItemUses"] = expected
+                    # enough to heal: keep what the model expects them to spend too
+                    if show: t[1]["expectedFoeItemUses"] = expected
                 t[1]["clearRate"] = round(rate, 3)
                 out.append(((0 if good else max(1, t[0][0]), t[0][1]),) + t[1:])
                 if good: break
