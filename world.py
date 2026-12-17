@@ -92,7 +92,7 @@ MB_THIN_ICE = 0x26
 class Grid:
     """One map's tiles: walkability, behavior, and the events standing on it."""
     __slots__ = ("name", "w", "h", "beh", "coll", "enc", "elev", "warps",
-                 "warp_tiles", "obstacles", "scripted_open", "blockers",
+                 "warp_tiles", "obstacles", "obstacle_hm", "scripted_open", "blockers",
                  "barrier_gates", "bodies", "card_doors", "rock_smash")
     def __init__(self, name):
         mj = R.maps()[name]
@@ -125,6 +125,7 @@ class Grid:
         self.warp_tiles = {(w[0], w[1]) for w in self.warps}
         # HM obstacles standing on tiles, with the stage each melts away
         self.obstacles = {}
+        self.obstacle_hm = {}        # ... and the HM that clears it
         # Rock Smash rocks specifically are also GATED within their stage: HM06 is
         # picked up partway through the Sevii 1-3 trip (the Ember Spa), so its rocks
         # stay solid until that stop is reached, not from the stage's first step.
@@ -143,6 +144,7 @@ class Grid:
                 st = max(_map_stage(name) or 0, P.HM_STAGE[hm])
                 xy = (o.get("x", 0), o.get("y", 0))
                 self.obstacles[xy] = st
+                self.obstacle_hm[xy] = hm
                 if hm == "ROCK_SMASH":
                     self.rock_smash.add(xy)
                 continue
@@ -606,6 +608,18 @@ def is_ferry_hop(a, b):
 # EVERY trainer on it; the soft cost confines any crossing to the choke itself.
 _DRAW_PENALTY = 0
 BODY_COST = 1 << 16      # dwarfs any real detour, so bodies are a last resort
+# A section's own maps say which field moves its party must carry (hms.here). Where the walk
+# only passes back through an older map, a tree or boulder there would cost a party seat for
+# a use or two, so the drawn line goes around it if that takes no more than this many steps.
+UNLISTED_HM_DETOUR = 40
+OBSTACLE_COST = 1 << 12  # dwarfs any real detour too, but never worth walking over a body for
+_OBSTACLE_PRICE = 0      # what stepping onto one of those costs while drawing a way around
+DETOUR_WILD_BATTLES = 0.5    # ... and if it adds fewer wild battles than this on any map
+# Only here to keep the parties solved before #109 valid: two better walks meet a different
+# number of wild Pokémon, so they wait for the next solve. Section 18 goes around Route 8's
+# trees (2 battles fewer) and section 28 around Kindle Road's rocks until it has HM06 (1
+# more). Set this to False when the sections are solved again; nothing else has to change.
+KEEP_SOLVED_WALKS = True
 # A drawn leg is a pure function of its endpoints, the stage, and which gates are
 # open (barrier doors, the Rocket lift, the tower stairs) -- body avoidance is
 # always on inside draw_path, so it isn't part of the key. tour's aggro-reorder
@@ -616,21 +630,54 @@ _DRAW_CACHE = {}
 _DRAW_MISS = object()
 def reset_draw_cache():
     _DRAW_CACHE.clear()
-def draw_path(a, b, stage):
+def _unlisted(node, stage):
+    """Is this tile a tree, rock or boulder whose move the section's own maps don't ask for?"""
+    hm = grid(node[0]).obstacle_hm.get((node[1], node[2]))
+    return hm is not None and hm not in HM.here(stage)
+def _wild_battles(path):
+    """map -> wild battles to expect on a walk, as sections.route_wild_load counts them."""
+    out = {}
+    for m, x, y in path[1:]:
+        m, rate = base_map(m), _steps_per_encounter().get(base_map(m))
+        if rate and (x, y) in W.encounter_tiles(m): out[m] = out.get(m, 0) + 1 / rate
+    return out
+@functools.lru_cache(maxsize=1)
+def _steps_per_encounter():
+    return {m["map"]: m.get("stepsPerEncounter") for ms in W.section_wild_load().values() for m in ms}
+def _way_around(a, b, stage, direct):
+    """The walk a -> b past the unlisted obstacles `direct` crosses, if it is worth it."""
+    global _DRAW_PENALTY, _OBSTACLE_PRICE
+    _DRAW_PENALTY, _OBSTACLE_PRICE = BODY_COST, OBSTACLE_COST
+    try: p = expand_spins(path_between(a, b, stage), stage)
+    finally: _DRAW_PENALTY = _OBSTACLE_PRICE = 0
+    if not p or any(_unlisted(n, stage) for n in p) or len(p) - len(direct) > UNLISTED_HM_DETOUR:
+        return direct
+    was, now = _wild_battles(direct), _wild_battles(p)
+    if any(now[m] - was.get(m, 0) >= DETOUR_WILD_BATTLES for m in now): return direct
+    if KEEP_SOLVED_WALKS and any(was[m] - now.get(m, 0) >= DETOUR_WILD_BATTLES for m in was): return direct
+    return p
+def draw_path(a, b, stage, direct=False):
+    """The walk a -> b as drawn; `direct` keeps to the shortest even across a tree or
+    boulder the section has no move for."""
     # key on only the gates that can change a path, not every trainer fought so
     # far -- so a reorder that changes non-gate fought consts still hits the cache
     gsig = None if _OPEN_GATES is None else (_OPEN_GATES & _gate_tokens())
-    key = (a, b, stage, gsig)
+    key = (a, b, stage, gsig, direct)
     hit = _DRAW_CACHE.get(key, _DRAW_MISS)
     if hit is not _DRAW_MISS:
         return list(hit) if hit is not None else None
     global _DRAW_PENALTY
-    _DRAW_PENALTY = BODY_COST
-    try:
-        p = path_between(a, b, stage)
-    finally:
-        _DRAW_PENALTY = 0
-    result = expand_spins(p, stage) if p else p
+    if direct:
+        _DRAW_PENALTY = BODY_COST
+        try:
+            p = path_between(a, b, stage)
+        finally:
+            _DRAW_PENALTY = 0
+        result = expand_spins(p, stage) if p else p
+    else:
+        result = draw_path(a, b, stage, direct=True)
+        if result and any(_unlisted(n, stage) for n in result):
+            result = _way_around(a, b, stage, result)
     _DRAW_CACHE[key] = result
     return list(result) if result is not None else None
 
@@ -795,6 +842,7 @@ def neighbours(node, stage):
                 # drawing prices a step onto a standing body far above any detour,
                 # so the line skirts trainers and NPCs except at a real choke
                 cost = 1 + (_DRAW_PENALTY if (nx, ny) in g.blockers else 0)
+                if _OBSTACLE_PRICE and _unlisted((name, nx, ny), stage): cost += _OBSTACLE_PRICE
                 out.append(((name, nx, ny), cost))
     return out
 

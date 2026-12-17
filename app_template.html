@@ -2775,6 +2775,7 @@ function renderSecPanel(id, leg){
     known:     ["already knows it", "free"],
     spare:     ["free move slot", "free"],
     carrier:   ["brought along to carry it", "carrier"],
+    along:     ["in the party only for this", "carrier"],
     sacrifice: ["gave up a move for it", "cost"],
     swap:      ["swapped into the party to carry it", "carrier"],
     uncovered: ["nothing on the party can learn it", "gap"],
@@ -3229,16 +3230,41 @@ const flyerOf = (d, st) => standInHop(d, st) ? birdOf(d)
   : d && d.ef && secStops(d).filter(isFlyStop).indexOf(st) < d.ef[1] ? str(d.ef[0]) : null;
 const flyBy = (d, h) => {
   const first = str(h[1]) === "HM02" ? d.ef && d.ef[0] : (earlyMove(d, h) || [])[1];
-  return (first ? str(first) + ", then " : "") + str(h[2]);
+  return (first && first !== h[2] ? str(first) + ", then " : "") + str(h[2]);
 };
-/* d.em = [[move, who does it until the route hands the section's own carrier over, section
-   it was caught in or 0 if it has carried or fought already]] (field_moves.py) */
+/* d.em = [[move, who does it until the route hands the section's own carrier over, or all
+   along where the section has none, section it was caught in or 0 if it has carried or fought
+   already, 0 a member / 1 only along for this / 2 a member whose moves here leave it out, stop
+   of its last use, town whose PC it comes out of or 0, [stop, town, member to take out then or
+   -1] it goes back in or 0, 1 the next section wants it too]] (field_moves.py) */
 const earlyMove = (d, h) => (d.em || []).find(e => e[0] === h[0]);
-function earlyNote(d, h){
-  const e = earlyMove(d, h), who = e && `<b>${esc(str(e[1]))}</b>`, own = `<b>${esc(str(h[2]))}</b>`;
-  return !e ? "" : `<p class="note kitnote">${own} joins partway through this section. For ${esc(str(h[0]))} before that, ${e[2]
-    ? `teach it to the ${who} you caught in section ${e[2]}` : `use ${who}`}.</p>`;
+/* what to do about one of them as the section starts; "" for a member that simply knows it */
+function helpText(d, e){
+  const [mv, name, caught, role, last, take, , keep] = e, move = esc(str(mv)), who = `<b>${esc(str(name))}</b>`;
+  const own = (d.hm || []).find(h => h[0] === mv), says = [];
+  if (own && own[2] !== name) says.push(`${caught ? `Teach ${move} to the ${who} you caught in section ${caught}, and use it` : `Use ${who} for ${move}`
+    } until <b>${esc(str(own[2]))}</b> joins.`);
+  else if (role === 1) says.push(`${caught ? `Teach ${move} to the ${who} you caught in section ${caught}` : `${who} is here only for ${move}`}.`);
+  if (role === 2) says.push(`Keep ${move} on ${who} until you have done ${esc(stopName(secStops(d)[last]))}: the moves shown for it are for after that.`);
+  if (take) says.push(`Take ${who} out of the PC in <b>${esc(prettyMap(take))}</b>.`);
+  else if (role === 1 && !(d.si && d.si[9])) says.push("It is already in your party, so keep it there.");
+  if (keep) says.push("The next section needs it too.");
+  return says.join(" ");
 }
+function helpBackText(d, e, where){
+  const [stop, town, out] = e[6];
+  return `At the Pokémon Center in <b>${esc(prettyMap(town))}</b>${where ? `, at ${esc(stopName(secStops(d)[stop]))}` : ""}, put <b>${
+    esc(str(e[1]))}</b> in the PC${out === -1 ? "" : ` and take <b>${esc(str(out))}</b> out`}.`;
+}
+const earlyNote = (d, h) => {
+  const e = earlyMove(d, h), says = e ? [helpText(d, e), e[6] ? helpBackText(d, e, true) : ""].filter(Boolean) : [];
+  return says.length ? `<p class="note kitnote">${says.join(" ")}</p>` : "";
+};
+/* the same for one stop: what to do at the section's first one, and where a helper goes back */
+const helpLines = (d, st, back) => (d && d.em || []).flatMap(e => {
+  const at = secStops(d).indexOf(st);
+  return back ? (e[6] && e[6][0] === at ? [helpBackText(d, e, false)] : []) : at === 0 ? [helpText(d, e)] : [];
+}).filter(Boolean);
 const listOf = xs => xs.length < 2 ? xs.join("") : xs.slice(0, -1).join(", ") + " and " + xs[xs.length - 1];
 const partyMoves = (d, st) => d && d.si ? d.si[11].filter(e => e[0] === secStops(d).indexOf(st)) : [];
 /* who is in the party at a stop: on the way there before its PC visit ("before"), after
@@ -3384,7 +3410,8 @@ function coinPrize(d, st){
 function stopLines(d, st, sid){
   const coin = leaves => coinMoves(d, st, leaves).map(m => `<div class="rt-fly">¥ ${coinMoveText(d, m, false)}</div>`).join("");
   const buy = trip => { const x = buyText(d, st, sid, trip); return x && `<div class="rt-fly">¥ ${x}</div>`; };
-  return buy(true) + coin(true) + standInLines(d, st, sid) + coin(false) + buy(false);
+  const help = back => helpLines(d, st, back).map(x => `<div class="rt-fly">${x}</div>`).join("");
+  return help(false) + buy(true) + coin(true) + standInLines(d, st, sid) + help(true) + coin(false) + buy(false);
 }
 
 function rtRow(s, n, st, d, sid){
@@ -3972,6 +3999,11 @@ function playNodes(L, d){
     // shopping belongs where the walk goes through Celadon, an extra trip to the flight it precedes
     const shop = walked.find(n => n.map === "CeladonCity") || mine[mine.length - 1];
     const there = swap && mine.indexOf(walked.find(n => n.map === swap[2]) || walked[0]);
+    // a field-move helper goes back in the PC where the walk reaches its town
+    (d.em || []).filter(e => e[6] && secStops(d)[e[6][0]] === st).forEach(e => {
+      const n = walked.find(n => n.map === e[6][1]) || mine[mine.length - 1];
+      (n.help = n.help || []).push(helpBackText(d, e, false));
+    });
     mine.forEach((n, j) => {
       n.when = n.t === "stop" ? "done" : swap && j >= there ? "pc" : "before";
       n.buyTrip = n.t === "fly" && j === 0;
@@ -4179,6 +4211,10 @@ function renderPlay(){
   const flyHtml = ctx.d.si && (atStart || moves.length)
     ? railSection(atStart ? "Flying" : "Change your party", `<div class="po-desc"><div class="po-body">${
         atStart ? standInList(ctx.d, PLAY.sec) : moves.join(" ")}</div></div>`) : "";
+  // who does a field move the section's own carrier can't yet: at its start, and going back
+  const help = [...(atStart ? (ctx.d.em || []).map(e => helpText(ctx.d, e)) : []), ...(node && node.help || [])].filter(Boolean);
+  const helpHtml = help.length
+    ? railSection("Field moves", `<div class="po-desc"><div class="po-body">${help.join(" ")}</div></div>`) : "";
   // who holds the Amulet Coin: the whole section's plan at its start, then each fight's
   // hand-over and prize (the plan covers the one made as the section starts)
   const coinRail = x => x ? railSection("Amulet Coin", `<div class="po-desc"><div class="po-body">${x}</div></div>`) : "";
@@ -4192,8 +4228,8 @@ function renderPlay(){
   const buys = node ? [node.buyTrip && buyText(ctx.d, node.st, PLAY.sec, true),
                        node.buyHere && buyText(ctx.d, node.st, PLAY.sec, false)].filter(Boolean).join(" ") : "";
   const buyHtml = buys ? railSection("Shopping", `<div class="po-desc"><div class="po-body">${buys}</div></div>`) : "";
-  railEl.hidden = !(prepHtml || railHtml || buyHtml || flyHtml || coinHtml || coinAfter);
-  railEl.innerHTML = prepHtml + railHtml + buyHtml + coinHtml + flyHtml + coinAfter;
+  railEl.hidden = !(prepHtml || railHtml || buyHtml || helpHtml || flyHtml || coinHtml || coinAfter);
+  railEl.innerHTML = prepHtml + railHtml + buyHtml + helpHtml + coinHtml + flyHtml + coinAfter;
 
   ctx._fightLead = ""; ctx._wildLead = ""; ctx._wildMap = "";
   if (row){

@@ -764,7 +764,7 @@ def _play_party(run):
                 elif len(party) < 6: bad.append((s, i, "boxed with a seat free", e))
             needs(log.get(_SEC.R.battle_key(x["enc"].split(":")[-1]), set()) if x.get("enc") else (), "fight")
             needs(carry, "field move")
-            needs({C.line_root(h["species"]) for h in (sec.get("earlyMoves") or {}).values()
+            needs({C.line_root(h["species"]) for k in ("earlyMoves", "walkMoves") for h in (sec.get(k) or {}).values()
                    if i in {u[0] for u in h["at"]}}, "field move")
             if party is not None and len(party) > 6: bad.append((s, i, "over six", sorted(party)))
         if todo or hops: bad.append((s, "never used", todo, hops))
@@ -2072,29 +2072,55 @@ check("every flight names a Pokémon in hand that knows Fly, or a stand-in",
 # The same for the moves the walk itself needs: the Pokémon the page names at each tree, rock,
 # boulder, dark floor and stretch of water is in hand there, and knows the move or was caught
 # and can learn it. Silph Co.'s Lapras once carried Surf through the Safari Zone, 69 stops
-# before the gift.
+# before the gift. Section 17 once left Erika's Gym through two trees with no word about Cut.
+# A helper from outside the party needs a seat at each use, and goes back in the PC only after.
 import field_moves as _FM
 _moves_at = {(st["stage"], i): _FM.used(s) for st in _routej["stages"] for i, s in enumerate(st["steps"])}
-_move_early = []
+_move_early, _unlisted, _no_seat = [], set(), []
 for run, per_stage in secs.items():
     _part = run.split("/")
     _packed = (_pl["coreOptions"][_part[1]][_part[2]][int(_part[0][4:])]["s"] if run.startswith("core")
                else _pl["sections"][_part[0]][_part[1]])
     _last = {}                                    # line -> its moves when last fielded
     for stg, sec in sorted((int(k), x) for k, x in per_stage.items() if x):
-        _first = {_pool[m]: _pool[by] for m, by, _ in _packed[str(stg)].get("em", [])}
+        _help = {_pool[x[0]]: x for x in _packed[str(stg)].get("em", [])}
+        _rows = {_pool[h[0]]: _pool[h[2]] for h in _packed[str(stg)]["hm"] if h[2] != -1}
         _was, _now = _last, {C.line_root(t["species"]): {mv["name"] for mv in t["moves"]} for t in sec["team"]}
         _last = {**_was, **_now}
-        for h in (h for h in sec.get("hms", []) if h.get("species")):
-            for _at in (a for a, ms in _moves_at.items() if a[0] == stg and h["move"] in ms):
-                _who = h["by"] if _held_by(h["by"], _at) else _first.get(h["name"])
-                _root = _who and C.line_root(_names[_who])
-                if not _who or not _held_by(_who, _at) or not (
-                        h["name"] in _now.get(_root, set()) | _was.get(_root, set())
-                        if _root in _last else HM.can_learn(_names[_who], h["move"])):
-                    _move_early.append((run, _at, h["name"], _who or h["by"]))
+        for _at, _mv in ((a, mv) for a, ms in _moves_at.items() if a[0] == stg for mv in ms):
+            _move, _x = E.MOVES[_mv]["name"], _help.get(E.MOVES[_mv]["name"])
+            if _move not in _rows: _unlisted.add((run, stg, _move)); continue
+            _who = _rows[_move] if _held_by(_rows[_move], _at) else _x and _pool[_x[1]]
+            _root = _who and C.line_root(_names[_who])
+            if not _who or not _held_by(_who, _at) or not (
+                    _move in _now.get(_root, set()) | _was.get(_root, set())
+                    if _root in _last else HM.can_learn(_names[_who], _mv)):
+                _move_early.append((run, _at, _move, _who or _rows[_move]))
+            if _x and _x[3] == 1 and _who == _pool[_x[1]]:
+                _seats = {C.line_root(t["species"]) for t in sec["team"] if _held_by(t["name"], _at)} | {_root}
+                # the packed stops hold the route's own plus added heals, so a stop's place is
+                # at least its route step's
+                if len(_seats) > 6 or (_x[6] and _x[6][0] < _at[1]): _no_seat.append((run, _at, _who))
+check("every field move the walk needs is in its section's table",
+      not _unlisted, f"{len(_unlisted)}: {sorted(_unlisted)[:4]}")
 check("every field move the walk needs names a Pokémon in hand that can use it there",
       not _move_early, f"{len({(r, a[0], m) for r, a, m, _ in _move_early})} carriers: {_move_early[:4]}")
+# And the HM and the badge it asks for (CursorCB_FieldMove, src/party_menu.c) are
+# in the bag by then: a redrawn walk once crossed Kindle Road's rocks on the way to the Ember
+# Spa, where HM06 is.
+_hm_got = {"MOVE_" + m.group(1).upper().replace(" ", "_"): (st["stage"], i) for st in _routej["stages"]
+           for i, s in enumerate(st["steps"]) if (m := re.match(r"HM0\d (Cut|Fly|Surf|Strength|Flash|Rock Smash)", s["what"]))}
+_gym_of = {g["chapter"].split(" Badge")[0]: g["gym"] for g in P.STAGES if g.get("gym")}
+_won = {s["what"].removeprefix("Leader "): (st["stage"], i) for st in _routej["stages"]
+        for i, s in enumerate(st["steps"]) if s["what"].startswith("Leader ")}
+_hm_early = [(a, E.MOVES[mv]["name"]) for a, ms in _moves_at.items() for mv in ms
+             if max(_hm_got.get(mv, (99, 0)), _won.get(_gym_of.get(HM.HM_BADGE[HM._hm_of(mv)]), (99, 0))) >= a]
+# Two walks on Kindle Road wait for the next solve (world.KEEP_SOLVED_WALKS)
+_hm_known = [((28, i), "Rock Smash") for i in (2, 3)] if WORLD.KEEP_SOLVED_WALKS else []
+check("the walk uses a field move only once its HM and badge are in hand",
+      len(_won) == 8 and len(_hm_got) == 6 and _hm_early == _hm_known, f"{len(_won)} {len(_hm_got)} {_hm_early[:6]}")
+check("a helper brought along for a field move has a seat, and stays until its last use",
+      not _no_seat, str(_no_seat[:4]))
 # Each of Oak's aides hands his item over only at a number of caught species (his
 # scripts.inc, compared with GetPokedexCount). Count what each run has by his stop: the
 # route's catch stops, gifts and trades, plus the evolutions of the parties fielded before.

@@ -3903,14 +3903,14 @@ if __name__ == "__main__":
         import field_moves, standin
         for by in core_options.values():
             for opt in (o for opts in by.values() for o in opts):
-                field_moves.note(opt["result"], route, avail, names)
+                field_moves.note(opt["result"], route, avail, names, pc_on_walk)
                 part = standin.plan(opt["result"], route, avail, names, R.battle_key, pc_on_walk)
                 for stage, rec in part.items():
                     opt["result"][stage]["standIn"] = rec
     # A maximalist section has its own carrier, but may fly before it is handed over.
     import field_moves, standin
     for result in (r for by in all_sections.values() for r in by.values()):
-        field_moves.note(result, route, avail, names)
+        field_moves.note(result, route, avail, names, pc_on_walk)
         for stage, (bird, hops) in standin.early_flyers(result, route, avail, names).items():
             result[stage]["earlyFly"] = {"by": bird, "hops": hops}
     # Who holds the Amulet Coin (amulet.py), in both approaches. Annotation again, after

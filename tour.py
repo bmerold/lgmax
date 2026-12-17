@@ -1019,6 +1019,23 @@ def corridor_stand(cur, node, stage):
     return min(nbrs, key=lambda t: (abs(t[1] - cur[1]) + abs(t[2] - cur[2]),
                                     0 if t[1] == cur[1] or t[2] == cur[2] else 1))
 
+def gates_before(steps, k, opened):
+    """The gates open on the walk to step `k`, as build_steps tracks them: `opened` before
+    the stage, then whatever each earlier stop opens. A leg redrawn without them crosses
+    Kindle Road's rocks before the Ember Spa hands over Rock Smash."""
+    if WD.KEEP_SOLVED_WALKS: return None             # every gate open, as before
+    out = set(opened)
+    if any(s["map"] in WD._VR_FLOORS for s in steps): out.add(WD.VR_SWITCH_GATE)
+    for s in steps[:k]:
+        tok = gate_token({**s, "x": s["at"][0], "y": s["at"][1]})
+        if tok: out.add(tok)
+    return frozenset(out)
+
+def draw_gated(a, b, stage, gates):
+    WD._OPEN_GATES = gates
+    try: return WD.draw_path(a, b, stage)
+    finally: WD._OPEN_GATES = None
+
 def straighten(steps, stage, start_pos, fought0):
     """Post-pass over a stage's finished, aggro-clean steps: stand each trainer on
     its near, corridor-aligned side when re-routing there is strictly shorter and
@@ -1064,10 +1081,11 @@ def straighten(steps, stage, start_pos, fought0):
             new_stand = corridor_stand(prev, (s["map"], body[0], body[1]), stage)
             nxt_end = tuple(nxt["path"][-1]) if nxt["path"] else None
             if new_stand != cur_end and nxt_end:
-                old_in = WD.draw_path(prev, cur_end, stage)
-                old_out = WD.draw_path(cur_end, nxt_end, stage)
-                new_in = WD.draw_path(prev, new_stand, stage)
-                new_out = WD.draw_path(new_stand, nxt_end, stage)
+                before, after = gates_before(steps, i, fought0), gates_before(steps, i + 1, fought0)
+                old_in = draw_gated(prev, cur_end, stage, before)
+                old_out = draw_gated(cur_end, nxt_end, stage, after)
+                new_in = draw_gated(prev, new_stand, stage, before)
+                new_out = draw_gated(new_stand, nxt_end, stage, after)
                 if new_in and new_out and old_in and old_out and \
                    plen(new_in) + plen(new_out) < plen(old_in) + plen(old_out) and \
                    clears(new_in, fought, c) and clears(new_out, fought | {c}, cst(nxt)):
@@ -1114,7 +1132,7 @@ def _passes_heal(step):
         prev = (m, x, y)
     return False
 
-def insert_heal(steps, stage, start_pos, fought_in):
+def insert_heal(steps, stage, start_pos, fought_in, opened):
     """Re-route one hop of this stage's walk past a Center door, if the stage
     has a trainer coming, the party has fought since its last heal, and the
     detour is cheap. Returns the added step count (0 if nothing changed)."""
@@ -1146,7 +1164,7 @@ def insert_heal(steps, stage, start_pos, fought_in):
         for d_at, door in near:
             db = WD.bfs(door, stage, targets={b})
             if b not in db: continue
-            detour = d_at + db[b] - s["walk"]
+            detour = d_at + db[b] - (s["walk"] - s.get("around", 0))     # both direct walks
             if detour >= 0 and (best is None or detour < best[0]):
                 best = (detour, k, door)
     if best is None or best[0] > HEAL_DETOUR_MAX: return 0
@@ -1156,10 +1174,11 @@ def insert_heal(steps, stage, start_pos, fought_in):
     # start the detour where the walk actually stands after the previous step --
     # its trimmed endpoint, beside any body -- not on the previous stop's tile
     a = start_pos if k == 0 else tuple(steps[k-1]["path"][-1])
-    p1 = WD.draw_path(a, door, stage)
+    gates = gates_before(steps, k, opened)
+    p1 = draw_gated(a, door, stage, gates)
     # route to the stop the same body-aware way the main walk does, then trim any
     # trailing body tile so the post-heal leg stops beside a trainer, not on it
-    p2 = WD.draw_path(door, (s["map"], s["at"][0], s["at"][1]), stage)
+    p2 = draw_gated(door, (s["map"], s["at"][0], s["at"][1]), stage, gates)
     if not p1 or not p2: return 0
     p2 = stop_short(p2, s["map"], s["at"][0], s["at"][1])
     # the heal is its own stop, so the guide can say "heal here" out loud
@@ -1877,7 +1896,14 @@ def solve(max_stage=None, verbose=True):
                                f"Poké Flute; the walk resumes there.")
                         step["note"] = (step.get("note") + " " + nt2) if step.get("note") else nt2
                     stps.append(step)
-                    cst += mat[prev_idx][oi]
+                    # the matrix priced the direct walk; add what a way around a tree or
+                    # boulder takes (world._way_around)
+                    straight = WD.draw_path(landing if kind else cur2, tgt, stage, direct=True)
+                    extra = len(path) - len(straight) if straight else 0
+                    if extra:
+                        step["walk"] += extra
+                        step["around"] = extra
+                    cst += mat[prev_idx][oi] + extra
                     cur2, prev_idx = (WD.reach_tile((warp[0], warp[1], warp[2]), stage)
                                       if warp else end), oi
                     # reaching a stop opens its gate for the next leg: a trainer's
@@ -1941,7 +1967,7 @@ def solve(max_stage=None, verbose=True):
                 order.insert(cross, order.pop(order.index(rival_oi)))
 
         steps, cost, cur = build_steps(order)
-        cost += insert_heal(steps, stage, pos, fought_since_heal)
+        cost += insert_heal(steps, stage, pos, fought_since_heal, ROUTED_FOUGHT)
         cost += insert_boss_heal(steps, stage, pos)
         # Dig / Escape Rope is priced into the distance matrix above (a hop from
         # inside a single-entrance cave to its mouth), so it needs no post-pass.
@@ -1949,6 +1975,7 @@ def solve(max_stage=None, verbose=True):
         # shorter and still clears every unfought sight line
         cost -= straighten(steps, stage, pos, ROUTED_FOUGHT)
         for s in steps:
+            s.pop("around", None)
             if _passes_heal(s): fought_since_heal = False
             if s["kind"] in ("trainer", "catch"): fought_since_heal = True
         route.append({"stage": stage, "steps": steps,
