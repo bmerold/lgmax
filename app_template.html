@@ -87,8 +87,9 @@ button{font:inherit;color:inherit}
 .mast-sub{color:var(--ink-2);max-width:60ch;margin-top:6px;font-size:13.5px}
 .mast-fb{margin-top:6px;font-size:12px}
 .lg-assume{max-width:75ch;margin:4px 0 14px;font-size:12.5px;color:var(--ink-2);line-height:1.5}
-.mast-fb a{color:var(--ink-3)}
-.mast-fb a:hover{color:var(--accent)}
+.mast-fb a,.mast-fb button{color:var(--ink-3)}
+.mast-fb a:hover,.mast-fb button:hover{color:var(--accent)}
+.mast-fb button{border:0;background:none;padding:0;margin-right:14px;text-decoration:underline;cursor:pointer}
 .mast-right{display:flex;flex-direction:column;gap:12px;align-items:flex-start}
 .mast-stats{display:flex;gap:20px;flex-wrap:wrap;align-items:center}
 .mast-prog{display:flex;align-items:center;gap:9px}
@@ -104,24 +105,9 @@ button{font:inherit;color:inherit}
 .ring-l{display:flex;flex-direction:column;line-height:1.15}
 .ring-l b{font-family:var(--mono);font-size:15px;font-weight:600;font-variant-numeric:tabular-nums}
 .ring-l span{font-size:10px;letter-spacing:.09em;text-transform:uppercase;color:var(--ink-3)}
-.onboard-bg{position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:120;display:flex;
-  align-items:center;justify-content:center;padding:16px}
-.onboard{background:var(--surface);border:1px solid var(--line-strong);border-radius:12px;
-  max-width:520px;width:100%;padding:22px 24px;box-shadow:0 12px 40px rgba(0,0,0,.4);
-  max-height:92vh;overflow-y:auto}
-.onboard h2{font-size:20px;margin:0 0 4px}
-.ob-sub{color:var(--ink-2);font-size:13.5px;margin:0 0 12px}
-.ob-rule{font-size:12px;color:var(--ink-2);border-left:3px solid var(--good);
-  padding:5px 10px;margin:0 0 14px;background:var(--surface-2);border-radius:0 5px 5px 0}
-.ob-how{list-style:none;padding:0;margin:0 0 16px;display:flex;flex-direction:column;gap:7px}
-.ob-how li{font-size:13px;color:var(--ink-2)}
-.ob-how b{color:var(--ink)}
-.ob-pick{display:flex;flex-direction:column;gap:5px;margin-bottom:12px}
-.ob-pl{font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:var(--ink-3)}
-.ob-pick .starter-btns{display:flex;gap:6px;flex-wrap:wrap}
-.ob-start{margin-top:6px;width:100%;padding:11px;border-radius:8px;border:none;
-  background:var(--good);color:#fff;font-weight:600;font-size:14px;cursor:pointer}
-.ob-start:hover{filter:brightness(1.07)}
+.intro-how{list-style:none;padding:0;margin:0;display:flex;flex-direction:column;gap:7px}
+.intro-how b{color:var(--ink)}
+.intro-pick{display:flex;flex-direction:column;align-items:flex-start;gap:5px}
 .mstat{display:flex;flex-direction:column;gap:1px}
 .mstat b{font-family:var(--mono);font-size:18px;font-weight:600;font-variant-numeric:tabular-nums;line-height:1.1}
 .mstat span{font-size:10.5px;letter-spacing:.09em;text-transform:uppercase;color:var(--ink-3)}
@@ -959,7 +945,8 @@ details.notes[open] summary::after{content:"−"}
         <p class="mast-sub">Every trainer battle and wild encounter in Pokémon LeafGreen, ordered by
           when you can reach it and solved with the Game Boy Advance's own damage formula — plus a
           recommended party for each stretch of the game, with PP and HP counted across it.</p>
-        <p class="mast-fb"><a id="feedbackLink" href="https://github.com/bmerold/lgmax/issues/new?template=report.yml"
+        <p class="mast-fb"><button id="introBtn" aria-haspopup="dialog">How this works</button>
+          <a id="feedbackLink" href="https://github.com/bmerold/lgmax/issues/new?template=report.yml"
           target="_blank" rel="noopener">Found a wrong number or a bug? Report it ↗</a></p>
       </div>
       <div class="mast-right">
@@ -1016,40 +1003,6 @@ details.notes[open] summary::after{content:"−"}
       <button class="navb sync-navb" id="syncBtn" title="carry your progress between devices">⇄ Sync</button>
     </nav>
   </header>
-
-  <div class="onboard-bg" id="onboard" hidden>
-    <div class="onboard" role="dialog" aria-modal="true" aria-labelledby="ob-title">
-      <h2 id="ob-title">LeafGreen Maximizer</h2>
-      <p class="ob-sub">The fastest completionist run through Kanto — every fight solved with the
-        game's own damage math, every item and catch laid out on a single route.</p>
-      <p class="ob-rule">Ruleset: one level per section · parties chosen to need the least training,
-        then the fewest turns · no in-battle items outside the League. Every fact comes from the
-        game's code, never a wiki.</p>
-      <ul class="ob-how">
-        <li><b>Play</b> — follow the walk step by step, the map and your party in view.</li>
-        <li><b>The guide</b> — the fights for each area with the party that clears them; tick things
-          off as you go and the ring up top fills.</li>
-        <li>Everything adapts to your <b>starter</b> and whether you'll <b>trade</b> — pick below
-          (changeable any time up top).</li>
-      </ul>
-      <div class="ob-pick">
-        <span class="ob-pl">Your starter</span>
-        <div class="starter-btns" id="obStarter">
-          <button class="sbtn" data-ob-starter="Bulbasaur">Bulbasaur</button>
-          <button class="sbtn" data-ob-starter="Charmander">Charmander</button>
-          <button class="sbtn" data-ob-starter="Squirtle">Squirtle</button>
-        </div>
-      </div>
-      <div class="ob-pick">
-        <span class="ob-pl">Trading</span>
-        <div class="starter-btns" id="obTrade">
-          <button class="sbtn" data-ob-trade="no">Solo</button>
-          <button class="sbtn" data-ob-trade="yes">Trades OK</button>
-        </div>
-      </div>
-      <button class="ob-start" id="obStart">Start planning →</button>
-    </div>
-  </div>
 
   <div id="view-play" hidden>
     <div id="playTop">
@@ -1154,6 +1107,59 @@ details.notes[open] summary::after{content:"−"}
     Pokémon names, data and map art belong to their owners; the site's own code is
     <a href="https://github.com/bmerold/lgmax" target="_blank" rel="noopener">MIT-licensed on GitHub</a>.</p>
 
+  <div id="introModal" class="modal-bg" hidden><div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="introTitle">
+    <div class="sync-h"><b id="introTitle">How this works</b><button class="modal-x" id="introClose" aria-label="Close">✕</button></div>
+    <div class="modal-body" id="introBody">
+      <div class="sync-sec">
+        <div class="sync-p">This is a step-by-step guide to a complete run of Pokémon FireRed or LeafGreen. It
+          shows where to walk, what to pick up, who you will fight, and which Pokémon and moves to bring.</div>
+        <div class="sync-p">It is worked out from the game's own data and damage formula. The run is split into
+          sections, with a full heal between each. Outside the League, the plans use no items in battle.</div>
+      </div>
+      <div class="sync-sec sync-adv">
+        <h4>Your picks</h4>
+        <div class="sync-p">The guide changes to match these. You can change them later at the top of every tab
+          except Play.</div>
+        <div class="intro-pick"><span class="starter-l">Version</span>
+          <div class="starter-btns" role="group" aria-label="Version" data-intro-from="versionBtns"></div>
+          <span class="sync-p">The two games have different wild Pokémon, so the route and parties differ too.</span></div>
+        <div class="intro-pick"><span class="starter-l">Your starter</span>
+          <div class="starter-btns" role="group" aria-label="Your starter" data-intro-from="starterBtns"></div>
+          <span class="sync-p">The parties, your rival's teams and the TM plan follow this pick.</span></div>
+        <div class="intro-pick"><span class="starter-l">Trading</span>
+          <div class="starter-btns" role="group" aria-label="Trading" data-intro-from="tradeBtns"></div>
+          <span class="sync-p">Trades OK adds the Pokémon that evolve by trading, such as Alakazam and Gengar.</span></div>
+        <div class="intro-pick"><span class="starter-l">Approach</span>
+          <div class="starter-btns" role="group" aria-label="Approach" data-intro-from="approachBtns"></div>
+          <span class="sync-p">Maximalist picks the best party for each section, so your team changes as you go.
+            Core six builds one team and keeps it, with a helper only where those six fall short. You choose
+            which six at the top of the page.</span></div>
+      </div>
+      <div class="sync-sec sync-adv">
+        <h4>The tabs</h4>
+        <ul class="intro-how sync-p">
+          <li><b>Play</b>: the walk one step at a time, with the map and your party. Tap Journey there to open any tab below.</li>
+          <li><b>Encounters</b>: every trainer and wild area, with the Pokémon that win fastest.</li>
+          <li><b>The guide</b>: each section in order, with its route, fights and party. Tick things off as you go.</li>
+          <li><b>TM plan</b>: which Pokémon should get each TM worth using.</li>
+          <li><b>Catching</b>: catch odds for legendary and one-off Pokémon.</li>
+          <li><b>Train</b>: the fastest place to level each Pokémon.</li>
+          <li><b>Choices</b>: which starter, fossil and other one-time picks work best.</li>
+          <li><b>Dex</b>: what you have registered and how to get the rest.</li>
+          <li><b>Money</b>: what you earn, and when you can afford the big buys.</li>
+          <li><b>League</b>: teams of six that beat the Elite Four and Champion.</li>
+          <li><b>Sync</b>: the button at the end of the tab row, on every screen except Play. It carries your progress to another device.</li>
+        </ul>
+      </div>
+      <div class="sync-sec sync-adv">
+        <h4>“Clears at” on the League tab</h4>
+        <div class="sync-p">The lowest level, shared by all six Pokémon, at which the team won at least 90% of 60
+          simulated League runs. The simulation plays perfectly, knows every enemy team and uses items, so
+          expect to need a few levels more.</div>
+      </div>
+      <button class="sync-btn pri" id="introStart">Got it</button>
+    </div>
+  </div></div>
   <div id="runModal" class="modal-bg" hidden><div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="runTitle">
     <div class="sync-h"><b id="runTitle">Playthroughs</b><button class="modal-x" id="runClose" aria-label="Close">✕</button></div>
     <div class="modal-body" id="runBody"></div>
@@ -1822,39 +1828,66 @@ document.getElementById("tradeBtns").addEventListener("click", ev => {
   saveUi(); syncTouch();
 });
 
-/* ---- first-run onboarding: a one-screen intro + starter/trade picker.
-   The pickers reuse the masthead handlers via a click dispatch, so choosing
-   here does exactly what choosing up top does. Shown once, to a genuinely new
-   visitor (no onboarding flag and no saved session). ---- */
-(function(){
-  const ob = document.getElementById("onboard");
-  if (!ob) return;
-  const syncPicks = () => {
-    ob.querySelectorAll("[data-ob-starter]").forEach(x =>
-      x.setAttribute("aria-pressed", String(x.dataset.obStarter === starter)));
-    ob.querySelectorAll("[data-ob-trade]").forEach(x =>
-      x.setAttribute("aria-pressed", String((x.dataset.obTrade === "yes") === trading)));
-  };
-  const dismiss = () => { try { localStorage.setItem("lgmax-onboarded", "1"); } catch (e) {} ob.hidden = true; };
-  document.getElementById("obStarter").addEventListener("click", ev => {
-    const b = ev.target.closest("[data-ob-starter]"); if (!b) return;
-    const mb = document.querySelector(`#starterBtns [data-starter="${b.dataset.obStarter}"]`);
-    if (mb) mb.click();
-    syncPicks();
-  });
-  document.getElementById("obTrade").addEventListener("click", ev => {
-    const b = ev.target.closest("[data-ob-trade]"); if (!b) return;
-    const mb = document.querySelector(`#tradeBtns [data-trade="${b.dataset.obTrade}"]`);
-    if (mb) mb.click();
-    syncPicks();
-  });
-  document.getElementById("obStart").addEventListener("click", dismiss);
-  ob.addEventListener("click", ev => { if (ev.target === ob) dismiss(); });
-  document.addEventListener("keydown", ev => { if (ev.key === "Escape" && !ob.hidden) dismiss(); });
-  let seen = false, hadUi = false;
-  try { seen = !!localStorage.getItem("lgmax-onboarded"); hadUi = !!runGet("ui"); } catch (e) {}
-  if (!seen && !hadUi){ syncPicks(); ob.hidden = false; }
+/* ---- the "How this works" panel: shown once to a new visitor, and from the
+   header after that. INTRO_KEY belongs to the device, not the playthrough, so it
+   stays out of RUN_FIELDS and the sync bundle. It reads "open" from the first visit
+   until the panel is closed, because choosing a version in it reloads the page and
+   the visitor is not done reading; "1" from then on, reopened or not. ---- */
+const INTRO_KEY = "lgmax-onboarded";
+const setIntroSeen = v => { try { localStorage.setItem(INTRO_KEY, v); } catch (e) {} };
+/* Decided here, before boot saves anything of its own. Boot also writes a play
+   position at the very start, so that alone doesn't make someone a returning player. */
+const introDue = (() => {
+  try {
+    const seen = localStorage.getItem(INTRO_KEY);
+    if (seen) return seen === "open";
+    return !loadRuns().list.some(r => {
+      const get = f => localStorage.getItem(runKey(f, r.id));
+      const p = JSON.parse(get("play") || "null");
+      return get("ui") || get("done") || get("dex") || get("sync-key") || (p && (p.sec || p.leg || p.node));
+    });
+  } catch (e) { return false; }
 })();
+/* keeps Tab inside the panel: nothing behind it can take focus while it is up */
+const introInert = on => {
+  const m = document.getElementById("introModal");
+  for (const el of m.parentElement.children) if (el !== m) el.inert = on;
+};
+function openIntro(){
+  /* The picks are copies of the header's buttons. The header's own handlers mark
+     every button with the same data attribute, so the copies stay in step. */
+  document.querySelectorAll("[data-intro-from]").forEach(el => {
+    const src = document.getElementById(el.dataset.introFrom);
+    el.innerHTML = src.innerHTML;
+    el.parentElement.hidden = src.parentElement.hidden;
+  });
+  introInert(true);
+  document.getElementById("introModal").hidden = false;
+  document.getElementById("introClose").focus();
+}
+function closeIntro(){
+  setIntroSeen("1");
+  document.getElementById("introModal").hidden = true;
+  introInert(false);
+  /* Play covers the header */
+  document.getElementById(view === "play" ? "playNext" : "introBtn").focus();
+}
+document.getElementById("introBtn").addEventListener("click", openIntro);
+["introClose", "introStart"].forEach(id => document.getElementById(id).addEventListener("click", closeIntro));
+/* a text selection dragged out of the panel also ends in a click on the backdrop,
+   so the press has to have started there too */
+let introPressed = false;
+document.getElementById("introModal").addEventListener("pointerdown", ev => { introPressed = ev.target.id === "introModal"; });
+document.getElementById("introModal").addEventListener("click", ev => { if (introPressed && ev.target.id === "introModal") closeIntro(); });
+document.addEventListener("keydown", ev => {
+  if (ev.key === "Escape" && !document.getElementById("introModal").hidden) closeIntro();
+});
+document.getElementById("introBody").addEventListener("click", ev => {
+  const b = ev.target.closest("[data-intro-from] button"); if (!b) return;
+  const src = document.getElementById(b.parentElement.dataset.introFrom);
+  src.children[[...b.parentElement.children].indexOf(b)].click();
+  renderPlay();   /* the header's handlers leave it alone, and a first visit opens on Play */
+});
 
 /* The report link opens the visitor issue form (.github/ISSUE_TEMPLATE/report.yml)
    with the picks that shape every number on the page, so a report can be reproduced.
@@ -5218,6 +5251,7 @@ const _selRow = document.querySelector(`.sec-row[data-sec="${selectedSec}"][data
 if (_selRow) _selRow.scrollIntoView({block: "center"});
 window.scrollTo(0, 0);
 renderPlay();
+if (introDue){ setIntroSeen("open"); openIntro(); }
 /* boot done — from here a save is a real change, so let it sync */
 syncReady = true;
 if (syncEnabled()) syncPull();  /* adopt anything newer from another device */
