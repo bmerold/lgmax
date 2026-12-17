@@ -1621,29 +1621,137 @@ check("every dex evolves-from link resolves to another dex species",
       str([_pool[d[1]] for d in _dex if d[7] != -1 and _pool[d[7]] not in _dex_names][:6]))
 
 # ------------------------------------------------------------------ money
-# Prize money follows the ROM: 4 * last-mon level * class value. Two known
-# leaders anchor the formula; the rest of the model builds on it.
+# Prize money follows the ROM: 4 * last-mon level * class value, twice that in a
+# double battle (Cmd_getmoneyreward, src/battle_script_commands.c). Known trainers
+# anchor the formula: two leaders, and Twins Eli & Anne (L22, class value 3).
 import economy as EC
 check("prize money matches the ROM for known trainers",
       EC.prize("TRAINER_LEADER_BROCK") == 1400 and EC.prize("TRAINER_LEADER_MISTY") == 2100,
       f"Brock={EC.prize('TRAINER_LEADER_BROCK')} Misty={EC.prize('TRAINER_LEADER_MISTY')}")
+check("a double battle pays double", EC.prize("TRAINER_TWINS_ELI_ANNE") == 4 * 22 * 3 * 2,
+      f"Eli & Anne={EC.prize('TRAINER_TWINS_ELI_ANNE')}")
 _econ = _pl.get("economy", {})
 _tmbuys = [b for per in _econ.get("tmBuys", {}).values() for buys in per.values() for b in buys]
-check("the money model ships an income curve and a shopping list",
-      _econ.get("totalIncome", 0) > 0 and len(_econ.get("fixed", [])) > 0 and len(_tmbuys) > 0)
-_seq = [_econ["incomeByStage"][k] for k in sorted(_econ.get("incomeByStage", {}), key=int)]
+_income = _econ.get("income", {})
+check("the money model ships an income curve per starter and a shopping list",
+      set(_income) == set(_econ.get("tmBuys", {}).get("no", {})) == set(EC.STARTERS)
+      and all(i["total"] > 0 for i in _income.values())
+      and len(_econ.get("fixed", [])) > 0 and len(_tmbuys) > 0)
 check("cumulative income never decreases across stages",
-      all(b >= a for a, b in zip(_seq, _seq[1:])))
+      all(i["byStage"][a] <= i["byStage"][b] for i in _income.values()
+          for _ks in [sorted(i["byStage"], key=int)] for a, b in zip(_ks, _ks[1:])))
+_inc_bad = [s for s, i in _income.items()
+            if i["start"] != 3000 or i["total"] != i["start"] + i["prize"] + i["coin"] + i["sale"]
+            or max(map(int, i["byStage"])) != P.ROUTE_MAX_STAGE
+            or i["total"] != i["byStage"][str(P.ROUTE_MAX_STAGE)]]
+check("income starts at 3000, adds up, and stops at the last routed section",
+      bool(_income) and not _inc_bad, str(_inc_bad))
+_paid = {s: EC.route_income(graph, _routej, s) for s in EC.STARTERS}
+_prizes = {s: [(src, y) for _, kind, src, y in p if kind == "prize"] for s, p in _paid.items()}
+# At each rival stop you meet one of three trainers, named for HIS starter: the one
+# that beats yours (src/data/trainers.h).
+_RIVAL_HAS = {"Bulbasaur": "_CHARMANDER", "Charmander": "_SQUIRTLE", "Squirtle": "_BULBASAUR"}
+_is_rival = lambda c: "_RIVAL_" in c or "_CHAMPION_" in c
+_walk = [x for st in _routej["stages"] for x in st["steps"]]
+_rival_stops = sum(_is_rival(x.get("enc", "")) for x in _walk)
+_rival_due = sum(e.get("starterVariant") == "Bulbasaur" and e["stage"] <= P.ROUTE_MAX_STAGE
+                 for e in graph)
+_rival_bad = [s for s, p in _prizes.items()
+              for r in [[c for c, _ in p if _is_rival(c)]]
+              if not (len(r) == len(set(r)) == _rival_stops
+                      and all(c.endswith(_RIVAL_HAS[s]) for c in r))]
+check("income counts one rival fight per stop, the chosen starter's",
+      _rival_stops == _rival_due > 0 and not _rival_bad,
+      f"{_rival_stops} stops of {_rival_due}, {_rival_bad}")
+# The Amulet Coin doubles every prize walked after its pickup and none before it. A
+# route capped before Route 16 has no pickup, and so no doubled prize.
+_coin_due = P.ROUTE_MAX_STAGE >= WORLD._map_stage(EC.COIN_MAP)
+_coin_at = [i for i, x in enumerate(_walk) if "Amulet Coin" in x["what"]]
+_n_after = sum(x["kind"] == "trainer" for x in _walk[(_coin_at or [len(_walk)])[0]:])
+_coin_bad = [s for s, p in _paid.items()
+             if [(src, y) for _, kind, src, y in p if kind == "coin"] != _prizes[s][len(_prizes[s]) - _n_after:]]
+check("the Amulet Coin doubles the prizes after its pickup and none before",
+      len(_coin_at) == _coin_due and (_n_after > 0) == _coin_due and not _coin_bad, f"{_coin_at} {_coin_bad}")
+# Sold finds are the Nuggets, pearls and the like, never the mushrooms (a fee on
+# Two Island). The Nugget Bridge Rocket's Nugget has no stop of its own; the
+# prospector's is an event stop, on a route that reaches the post-game.
+_sold = [src for _, kind, src, _ in _paid["Bulbasaur"] if kind == "sale"]
+_nuggets = sum("Nugget" in x["what"] or x.get("enc", "").endswith("_ROCKET_GRUNT_6") for x in _walk)
+check("sale-only finds are sold once each, Nugget Bridge's included",
+      _sold.count("ITEM_NUGGET") == _nuggets and not any("MUSHROOM" in i for i in _sold),
+      f"{_sold.count('ITEM_NUGGET')} sold, {_nuggets} on the route")
 # every purchase is a Celadon shop (Game Corner / Dept. Store), so nothing is
 # buyable before that city opens.
-_buys = _econ.get("fixed", []) + _tmbuys
+_corebuys = [b for per in _econ.get("coreBuys", {}).values() for opts in per.values()
+             for buys in opts for b in buys]
+_buys = _econ.get("fixed", []) + _econ.get("endgame", []) + _tmbuys + _corebuys
 check("nothing is buyable before its shop opens",
       all(p.get("stage", 0) >= _econ.get("gcStage", 15) for p in _buys),
       str([p["what"] for p in _buys if p.get("stage", 0) < _econ.get("gcStage", 15)][:5]))
 # the run really does buy the coin-only TMs the model now prices (regression on
 # the Game Corner / Dept. TM gap)
 check("purchasable TMs the run teaches are priced",
-      all(b.get("yen", 0) > 0 and b.get("count", 0) > 0 for b in _tmbuys))
+      all(b["count"] > 0 and b["unitYen"] > 0 and b["yen"] == b["unitYen"] * b["count"]
+          for b in _tmbuys + _corebuys))
+# The bill, worked out again from the movesets: a copy for every TM move a line shows
+# that its last moveset didn't have, less the free copies found by then. Both
+# approaches: every run in `secs`, core options and their helpers included.
+_sup = {r["name"]: r for r in json.load(open(f"{OUT}/tmSupply.json")).values()}
+def _bill_of(per):
+    last, taught, bill = {}, collections.Counter(), collections.Counter()
+    for st in sorted(int(k) for k, sec in per.items() if sec):
+        for t in per[str(st)]["team"]:
+            root = C.line_root(t["species"])
+            for mv in t["moves"]:
+                nm = mv["name"]
+                if nm in last.get(root, []) or not mv["src"].startswith("TM"): continue
+                got = [s for s in _sup[nm]["sources"]
+                       if s["kind"] not in ("shop", "Game Corner") and s["stage"] <= st]
+                if taught[nm] < len(got): taught[nm] += 1
+                elif _sup[nm]["repeatable"] and st >= 15: bill[(st, nm)] += 1
+            last[root] = [mv["name"] for mv in t["moves"]]
+    return bill
+_bills = {f"{m}/{s}": b for m, per in _econ["tmBuys"].items() for s, b in per.items()}
+_bills.update({f"core{i}/{m}/{s}": b for m, per in _econ["coreBuys"].items()
+               for s, opts in per.items() for i, b in enumerate(opts)})
+_bill_bad = [k for k in secs if {(b["stage"], b["what"]): b["count"] for b in _bills.get(k, [])}
+             != dict(_bill_of(secs[k]))]
+check("the TM bill matches the movesets in every run, core options included",
+      set(_bills) == set(secs) and not _bill_bad, str(_bill_bad[:4]))
+# The rules on their own: evolving keeps a move, dropping it costs a copy to get it
+# back, and Dig is free once (Cerulean) and bought after that.
+def _toy(*rows):
+    per = {}
+    for st, sp, *mvs in rows:
+        per.setdefault(str(st), {"team": []})["team"].append(
+            {"species": "SPECIES_" + sp, "moves": [{"name": n, "src": "TM"} for n in mvs]})
+    return [(b["stage"], b["what"], b["count"])
+            for b in EC.tm_ledger(per, EC._tm_supply(_TM.extract()))[0]]
+check("a TM move is billed once through evolution and again when re-taught",
+      _toy((16, "CHARMELEON", "Iron Tail"), (17, "CHARIZARD", "Iron Tail")) == [(16, "Iron Tail", 1)]
+      and _toy((16, "SNORLAX", "Ice Beam"), (17, "SNORLAX", "Shadow Ball"), (18, "SNORLAX", "Ice Beam"))
+      == [(16, "Ice Beam", 1), (17, "Shadow Ball", 1), (18, "Ice Beam", 1)]
+      and _toy((16, "DUGTRIO", "Dig"), (17, "NIDOKING", "Dig")) == [(17, "Dig", 1)])
+# Porygon waits until after the League: listed on its own, in no bill, and suggested
+# by no bench, encounter or one-pick list before then (and by no party).
+_late = {E.SPECIES[sp]["name"] for sp in EC.ENDGAME_ONLY}
+_late_seen = [("bench", k, st) for k, per in
+              [*_pl["sections"].items(), *(("core", {f"{s}{i}": o["s"] for s, os_ in by.items()
+                                                     for i, o in enumerate(os_)})
+                                           for by in _pl.get("coreOptions", {}).values())]
+              for run in per.values() for st, sec in run.items()
+              for b in sec["bench"] if _pool[b[0]] in _late and int(st) <= 32]
+_late_seen += [("encounter", e["id"]) for e in _pl["encounters"] if e["st"] <= 32
+               and any(_pool[r[0]] in _late for r in
+                       e.get("team", []) + [b for c in e.get("cnt", []) for b in c[5]])]
+_late_seen += [("choice", c["id"]) for cs in _pl["choices"].values() for c in cs
+               if c["best"] in _late or any(r["name"] in _late for r in c["rows"])]
+_late_seen += [("party", k, st) for k, per in secs.items() for st, sec in per.items()
+               if sec and int(st) <= 32 and any(t["name"] in _late for t in sec["team"])]
+check("Porygon is an endgame purchase, suggested nowhere before the League",
+      _late == {"Porygon"} == {p["what"] for p in _econ["endgame"]}
+      and not any(p["what"] in _late for p in _econ["fixed"])
+      and all(p["stage"] > 32 for p in _econ["endgame"]) and not _late_seen, str(_late_seen[:4]))
 
 # ------------------------------------------------------------------ danger radar
 # Every fight step carries a risk reading (worst single hit as % of the mon's HP,

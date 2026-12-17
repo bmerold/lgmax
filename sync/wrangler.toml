@@ -11,3 +11,19 @@ compatibility_date = "2025-01-01"
 [[kv_namespaces]]
 binding = "LGMAX"
 id = "db2a3b09e55e49cbb71fa9cc4c2641e2"
+
+# PUT rate limits (needs wrangler 4.36+). Counted per Cloudflare location, with no
+# KV use; `period` may only be 10 or 60 seconds. namespace_id is any integer not
+# used by another limiter in the account.
+# Per address, kept above the per-key limit because several people can share one.
+[[ratelimits]]
+name = "IP_LIMIT"
+namespace_id = "5001"
+simple = { limit = 40, period = 60 }
+
+# Per sync key. The app sends about two a minute at most; a page cached from before
+# the longer debounce can send up to 15.
+[[ratelimits]]
+name = "KEY_LIMIT"
+namespace_id = "5002"
+simple = { limit = 20, period = 60 }

@@ -5,6 +5,7 @@ keys become positional arrays, and shared strings become indices into pools.
 """
 import base64, json, os, re, sys
 import engine, progression, capture
+from economy import ENDGAME_ONLY, suggestible
 import script_json
 progression.use_evo_timing()     # the evolution-timing plan sections.py solved under
 
@@ -103,11 +104,13 @@ def main():
         if rec:
             node["pl"] = rec["playerLevel"]
             node["bg"] = rec["badges"]
-            node["team"] = [team_row(t) for t in rec["team"]]
+            node["team"] = [team_row(t) for t in rec["team"]
+                            if suggestible(t["species"], e["stage"])]
             node["cnt"] = [[S(c["opponent"]), c["level"],
                             [S(x) for x in c["types"]], c["hp"],
                             c["chance"] if c["chance"] is not None else -1,
-                            [counter_row(b) for b in c["best"]]]
+                            [counter_row(b) for b in c["best"]
+                             if suggestible(b["species"], e["stage"])]]
                            for c in rec["counters"]]
             # a double battle's two-vs-two recommendation (optimize.double_plan):
             # node["dbl"] = [rounds, takenPct, survives(0/1), faints, members],
@@ -311,6 +314,12 @@ def main():
                 "at": [hx, hy], "walk": hwalk,
                 "path": [[m, x, y] for m, x, y in hpath]}
 
+    def late_note(s):
+        """The prize desk is a Celadon stop, but Porygon waits: say so on the spot."""
+        late = " and ".join(engine.SPECIES[sp]["name"] for sp in ENDGAME_ONLY)
+        return (f"Leave {late} until after the League."
+                if s["map"] == "CeladonCity_GameCorner_PrizeRoom" and late else None)
+
     def pack_stop(s):
         # [kind, what, map, x, y, walk, flyLanding, pathRuns, species, buried,
         #  renewable, hunt, note, huntHi, teleportLanding, digLanding, boulderPaths,
@@ -329,7 +338,7 @@ def main():
                 path_runs(s["path"]),
                 [S(x) for x in s.get("species", [])],
                 1 if s.get("underfoot") else 0,
-                S(s.get("renewable")), s.get("hunt", 0), S(s.get("note")),
+                S(s.get("renewable")), s.get("hunt", 0), S(s.get("note") or late_note(s)),
                 s.get("huntHi", 0),
                 s["teleport"] if isinstance(s.get("teleport"), str) else 0,
                 s["dig"] if isinstance(s.get("dig"), str) else 0,
@@ -466,7 +475,8 @@ def main():
                         [S(h) for h in p["hms"]], p.get("nextStage", 0), p["level"],
                         S(p.get("becomes"))]
                        for p in sec.get("partyPlan", [])],
-                "bench": [bench_row(b) for b in sec["bench"]],
+                "bench": [bench_row(b) for b in sec["bench"]
+                          if suggestible(b["species"], stage)],
                 "legs": leg_rows(sec, int(stage)),
                 # least-training objective: who has to be ground up to field this
                 # party -- [name, fromLevel, toLevel, grindTurns, returning 0/1,
@@ -505,6 +515,9 @@ def main():
                         for st, opts in by.items()}
                     for m, by in _core.items()}
 
+    # A one-pick comparison is made at the section the choice comes up in, where an
+    # endgame purchase isn't an option.
+    late_names = {engine.SPECIES[sp]["name"] for sp in ENDGAME_ONLY}
     choices = {}
     for _mode, _cl in secs["choices"].items():
       choices[_mode] = []
@@ -519,7 +532,7 @@ def main():
                 "soloClears": r.get("soloClears"), "soloRatio": r.get("soloRatio"),
                 "totalTurns": r.get("totalTurns"), "gymsCarried": r.get("gymsCarried"),
                 "via": r["obtainedVia"],
-            } for r in c["rows"]]
+            } for r in c["rows"] if r["name"] not in late_names]
         })
 
     # ---- the map images the legs reference, embedded so the page stays
@@ -569,7 +582,9 @@ def main():
         _frm = _r.get("from")
         dex.append([
             progression.NAT_DEX.get(_sp, 0), S(_info["name"]), [S(t) for t in _types],
-            _r.get("stage"), S(_r.get("source") or ""), S(_r.get("kind") or ""),
+            _r.get("stage"),
+            S((_r.get("source") or "") + (", after the League" if _sp in ENDGAME_ONLY else "")),
+            S(_r.get("kind") or ""),
             1 if _r.get("requiresTrade") else 0,
             S(engine.SPECIES[_frm]["name"]) if _frm in engine.SPECIES else -1,
             _info.get("catchRate", 0),
@@ -707,7 +722,7 @@ def main():
                "wildLoad": secs.get("wildLoad", {}),
                "leagueSets": league_sets}
     path = f"{OUT}/payload.json"
-    # escaped for the <script> element the page inlines it in (script_json.py)
+    # escaped so it stays safe to inline in a <script> element (script_json.py)
     script_json.dump(payload, path)
     print(f"pool strings: {len(pool)}")
     print(f"encounters: {len(out_encs)}")

@@ -135,6 +135,10 @@ JSON in `data/`. `tour.py` runs before `sections.py`, so `sections.py` may read 
   change the other — and adding a field means redeploying the Worker (`cd sync && npx wrangler
   deploy`), or the server drops it. `syncTouch` is gated by `syncReady`/`syncApplying` so boot and
   merge-driven re-renders don't bump the clock — don't remove those guards.
+  KV writes are the scarce resource (1,000 a day, shared by every visitor): pushes go through
+  `syncSchedule` (debounce, 429 backoff) and `syncFlush` (leaving the page, which may send only the
+  stops the server lacks, so `done` must stay a union), and the Worker skips a `put` when nothing
+  changed, where a newer `ts` counts as a change. Worker tests: `node --test sync/worker.test.mjs`.
 
 - **Playthroughs are storage namespaces.** Each owns its own `RUN_FIELDS` in localStorage (picks,
   done, play, dex, ts and its sync key); the first keeps the old unsuffixed names, so don't rename
