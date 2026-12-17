@@ -1608,6 +1608,21 @@ if (!validTs(PROGRESS_TS)) PROGRESS_TS = PROGRESS_TS > 0 ? Date.now() : 0;
 /* syncReady gates saves during boot; syncApplying gates them while we fold in
    a bundle pulled from elsewhere — either way a touch must not bump the clock. */
 let syncReady = false, syncApplying = false, syncPushTimer = null;
+/* Every push can cost one of the 1,000 KV writes a day that all visitors share
+   on Cloudflare's free plan, so a run of changes waits for a pause and goes up
+   once; the cap keeps a player who never pauses from going unsaved. Leaving the
+   page sends what is waiting (syncFlush). */
+const SYNC_DEBOUNCE_MS = 30 * 1000, SYNC_MAX_WAIT_MS = 5 * 60 * 1000;
+/* after a 429: the Worker's limits count over a minute, so wait that long, then
+   twice as long each time it still refuses */
+const SYNC_BACKOFF_MS = 60 * 1000, SYNC_BACKOFF_MAX_MS = 15 * 60 * 1000;
+/* browsers refuse a keepalive fetch (one that outlives its page) over 64 KiB */
+const SYNC_KEEPALIVE_BYTES = 60 * 1024;
+let syncWaitingSince = 0;   /* oldest change not yet sent */
+let syncBackoff = 0, syncNotBefore = 0;
+/* the stops a server row is known to hold, so a push too big to outlive the page
+   can send only the rest */
+let syncServerHas = {url: "", done: new Set()};
 let syncStatusText = "", syncStatusCls = "";
 
 /* A rival or Champion battle exists in three versions, one per starter.
@@ -3380,7 +3395,12 @@ try {
   const pp = validPlay(JSON.parse(runGet("play") || "null"));
   if (pp) PLAY = pp;
 } catch (e) {}
-const savePlay = () => { try { runSet("play", JSON.stringify(PLAY)); } catch (e) {} syncTouch(); };
+/* every render of the Play tab saves, so only a real move counts as a change to sync */
+const savePlay = () => {
+  const p = JSON.stringify(PLAY);
+  try { if (runGet("play") === p) return; runSet("play", p); } catch (e) {}
+  syncTouch();
+};
 
 const FLOOR_RE = /_(B?\d+F)$/;
 function floorVal(m){
@@ -4096,7 +4116,8 @@ function applyBundle(b){
     const dex = Object.fromEntries(Object.entries(b.dex).filter(([, v]) => typeof v === "boolean"));
     const remoteNewer = remoteTs > PROGRESS_TS;
     const merged = remoteNewer ? {...DEXMANUAL, ...dex} : {...dex, ...DEXMANUAL};
-    if (JSON.stringify(merged) !== JSON.stringify(DEXMANUAL)){ DEXMANUAL = merged; changed = true; }
+    // merged holds every key we do, so this is a real difference, never just key order
+    if (Object.keys(merged).some(k => merged[k] !== DEXMANUAL[k])){ DEXMANUAL = merged; changed = true; }
   }
   if (remoteTs > PROGRESS_TS){
     const play = validPlay(b.play);
@@ -4111,8 +4132,11 @@ function applyBundle(b){
     // just remember a newer device's choice so the next load honours it.
     if (VERSIONS.includes(b.version)) savedVer = b.version;
     PROGRESS_TS = remoteTs; changed = true;
-  } else if (changed){
-    PROGRESS_TS = Date.now();  /* we hold stops the bundle lacked -> we're newest */
+  } else if (changed && remoteTs < PROGRESS_TS){
+    /* Our choices on top of its extra stops: newer than both. At an equal ts the
+       bundle is the server's merge of our own push, and a new clock there would
+       only cost another write and outrank a choice made since on another device. */
+    PROGRESS_TS = Date.now();
   }
   if (changed) try {
     runSet("done", JSON.stringify([...DONE]));
@@ -4158,34 +4182,73 @@ function syncTouch(){
   PROGRESS_TS = Date.now();
   try { runSet("ts", String(PROGRESS_TS)); } catch (e) {}
   if (syncEnabled()){
-    clearTimeout(syncPushTimer);
-    syncPushTimer = setTimeout(syncPush, 4000);  /* debounce a flurry of checks */
-    syncSetStatus("saving…", "pend");
+    syncSchedule();
+    if (Date.now() >= syncNotBefore) syncSetStatus("changes waiting to save", "pend");
   }
+}
+function syncSchedule(){
+  if (runGone) return;
+  const now = Date.now();
+  syncWaitingSince = syncWaitingSince || now;
+  const at = Math.max(Math.min(now + SYNC_DEBOUNCE_MS, syncWaitingSince + SYNC_MAX_WAIT_MS), syncNotBefore);
+  clearTimeout(syncPushTimer);
+  syncPushTimer = setTimeout(syncPush, at - now);
+}
+
+const syncNoteServer = (url, b) =>
+  syncServerHas = {url, done: new Set(isPlainObject(b) && Array.isArray(b.done) ? b.done : [])};
+/* PUT options for our bundle. Keepalive, so a push survives leaving the page. A
+   bundle too big for that goes whole without it, unless the page is closing: then
+   it carries only the stops the server lacks, which its union merge adds. */
+function syncRequest(url, leaving){
+  const opts = body => ({method: "PUT", headers: {"Content-Type": "application/json"}, body,
+                         keepalive: new Blob([body]).size <= SYNC_KEEPALIVE_BYTES});
+  const b = syncBundle(), full = opts(JSON.stringify(b));
+  if (full.keepalive || !leaving || syncServerHas.url !== url) return full;
+  return opts(JSON.stringify({...b, done: b.done.filter(k => !syncServerHas.done.has(k))}));
 }
 
 /* true once the server holds everything we do */
-async function syncPush(){
+async function syncPush(leaving = false){
   if (!syncEnabled()) return false;
-  clearTimeout(syncPushTimer); syncPushTimer = null;
+  clearTimeout(syncPushTimer); syncPushTimer = null; syncWaitingSince = 0;
+  const url = syncUrl();
   try {
     syncSetStatus("saving…", "pend");
-    const res = await fetch(syncUrl(), {method: "PUT",
-      headers: {"Content-Type": "application/json"}, body: JSON.stringify(syncBundle())});
+    const res = await fetch(url, syncRequest(url, leaving));
+    if (url !== syncUrl()) return false;  /* the key changed meanwhile: not our row */
+    if (res.status === 429){
+      /* too many saves: the change is kept here, and goes up after a wait */
+      syncBackoff = Math.min(syncBackoff * 2 || SYNC_BACKOFF_MS, SYNC_BACKOFF_MAX_MS);
+      syncNotBefore = Date.now() + syncBackoff;
+      syncSchedule();
+      syncSetStatus("sync is busy, will retry in a few minutes", "pend");
+      return false;
+    }
     if (!res.ok) throw new Error("HTTP " + res.status);
-    syncAdopt(await res.json());  /* server merged; converge on its result */
-    syncSetStatus("synced · " + syncClock(), "ok");
+    const merged = await res.json();
+    syncBackoff = syncNotBefore = 0;
+    syncNoteServer(url, merged);
+    syncAdopt(merged);  /* server merged; converge on its result */
+    if (syncPushTimer) syncSetStatus("changes waiting to save", "pend");  /* made during the push */
+    else syncSetStatus("synced · " + syncClock(), "ok");
     return true;
   } catch (e){ syncSetStatus("offline — will retry on next change", "err"); return false; }
 }
+/* Leaving the page (a phone may never run its timers again): send what is
+   waiting. Both events fire on a close; the first one clears the timer. */
+const syncFlush = () => { if (syncPushTimer) syncPush(true); };
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") syncFlush(); });
+window.addEventListener("pagehide", syncFlush);
 
 async function syncPull(){
   if (!syncEnabled()) return;
   try {
     syncSetStatus("checking…", "pend");
-    const res = await fetch(syncUrl(), {method: "GET"});
+    const url = syncUrl(), res = await fetch(url, {method: "GET"});
     if (!res.ok) throw new Error("HTTP " + res.status);
     const remote = await res.json();
+    syncNoteServer(url, remote);
     const remoteDone = new Set(Array.isArray(remote && remote.done) ? remote.done : []);
     const weAhead = (PROGRESS_TS > validTs(remote && remote.ts)) || [...DONE].some(k => !remoteDone.has(k));
     syncAdopt(remote);
@@ -4213,7 +4276,7 @@ function renderSyncPanel(){
     ? `<div class="sync-sec">
          <h4>Live sync</h4>
          ${SYNC_KEY ? `<div class="sync-p">The sync key for <b>${esc(runName())}</b>. Enter the same key on another
-             device to keep both in step; each playthrough has its own. Progress saves a few seconds after each change.</div>
+             device to keep both in step; each playthrough has its own. Progress saves about 30 seconds after your last change, and when you leave the page.</div>
            <div class="sync-key" id="syncKeyView">${esc(SYNC_KEY)}</div>
            <div class="sync-row">
              <button class="sync-btn" data-act="copykey">Copy key</button>
