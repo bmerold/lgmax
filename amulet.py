@@ -68,7 +68,8 @@ def _seats(result, route, names, avail):
         known.update({who[0]: (who, name) for who, name in party[s].items()})
         fly = result[s].get("standIn") or {}
         bird = (fly.get("bird") or {}).get("name")
-        def who_is(ns): return {known[C.line_root(names[n])][0] for n in ns if n != bird}
+        # nor does a helper no section has fielded (field_moves.py) ever fight for the coin
+        def who_is(ns): return {known[r][0] for n in ns if n != bird and (r := C.line_root(names[n])) in known}
         walked = fly.get("start") is not None
         here = who_is(fly["start"]) if walked else set(party[s])
         late = {who: next((i for i, x in enumerate(st["steps"])

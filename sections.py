@@ -3898,16 +3898,19 @@ if __name__ == "__main__":
                 core_options[mode][st] = ([o for o in clean if not o["picked"]][:K.CORE_OPTIONS]
                                           + picked)
         # Who flies while none of the six can (standin.py). Pure annotation on the
-        # solved runs: it reads their parties and battle logs and adds one key.
-        import standin
+        # solved runs: it reads their parties and battle logs and adds one key. Whoever
+        # does a field move early needs a seat too, so that is settled first.
+        import field_moves, standin
         for by in core_options.values():
             for opt in (o for opts in by.values() for o in opts):
+                field_moves.note(opt["result"], route, avail, names)
                 part = standin.plan(opt["result"], route, avail, names, R.battle_key, pc_on_walk)
                 for stage, rec in part.items():
                     opt["result"][stage]["standIn"] = rec
     # A maximalist section has its own carrier, but may fly before it is handed over.
-    import standin
+    import field_moves, standin
     for result in (r for by in all_sections.values() for r in by.values()):
+        field_moves.note(result, route, avail, names)
         for stage, (bird, hops) in standin.early_flyers(result, route, avail, names).items():
             result[stage]["earlyFly"] = {"by": bird, "hops": hops}
     # Who holds the Amulet Coin (amulet.py), in both approaches. Annotation again, after

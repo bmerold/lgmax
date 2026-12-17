@@ -764,6 +764,8 @@ def _play_party(run):
                 elif len(party) < 6: bad.append((s, i, "boxed with a seat free", e))
             needs(log.get(_SEC.R.battle_key(x["enc"].split(":")[-1]), set()) if x.get("enc") else (), "fight")
             needs(carry, "field move")
+            needs({C.line_root(h["species"]) for h in (sec.get("earlyMoves") or {}).values()
+                   if i in {u[0] for u in h["at"]}}, "field move")
             if party is not None and len(party) > 6: bad.append((s, i, "over six", sorted(party)))
         if todo or hops: bad.append((s, "never used", todo, hops))
     if party is not None and {r for r in team if held(r, (99, 0))} - party: bad.append((s, "left in the PC"))
@@ -2067,6 +2069,32 @@ check("no wild plan knocks out its own leader with Self-Destruct or Explosion",
       not _blown, f"{len(_blown)} rows on {len({x[:3] for x in _blown})} maps: {_blown[:3]}")
 check("every flight names a Pokémon in hand that knows Fly, or a stand-in",
       not _fly_early, f"{len(_fly_early)}: {_fly_early[:4]}")
+# The same for the moves the walk itself needs: the Pokémon the page names at each tree, rock,
+# boulder, dark floor and stretch of water is in hand there, and knows the move or was caught
+# and can learn it. Silph Co.'s Lapras once carried Surf through the Safari Zone, 69 stops
+# before the gift.
+import field_moves as _FM
+_moves_at = {(st["stage"], i): _FM.used(s) for st in _routej["stages"] for i, s in enumerate(st["steps"])}
+_move_early = []
+for run, per_stage in secs.items():
+    _part = run.split("/")
+    _packed = (_pl["coreOptions"][_part[1]][_part[2]][int(_part[0][4:])]["s"] if run.startswith("core")
+               else _pl["sections"][_part[0]][_part[1]])
+    _last = {}                                    # line -> its moves when last fielded
+    for stg, sec in sorted((int(k), x) for k, x in per_stage.items() if x):
+        _first = {_pool[m]: _pool[by] for m, by, _ in _packed[str(stg)].get("em", [])}
+        _was, _now = _last, {C.line_root(t["species"]): {mv["name"] for mv in t["moves"]} for t in sec["team"]}
+        _last = {**_was, **_now}
+        for h in (h for h in sec.get("hms", []) if h.get("species")):
+            for _at in (a for a, ms in _moves_at.items() if a[0] == stg and h["move"] in ms):
+                _who = h["by"] if _held_by(h["by"], _at) else _first.get(h["name"])
+                _root = _who and C.line_root(_names[_who])
+                if not _who or not _held_by(_who, _at) or not (
+                        h["name"] in _now.get(_root, set()) | _was.get(_root, set())
+                        if _root in _last else HM.can_learn(_names[_who], h["move"])):
+                    _move_early.append((run, _at, h["name"], _who or h["by"]))
+check("every field move the walk needs names a Pokémon in hand that can use it there",
+      not _move_early, f"{len({(r, a[0], m) for r, a, m, _ in _move_early})} carriers: {_move_early[:4]}")
 # Each of Oak's aides hands his item over only at a number of caught species (his
 # scripts.inc, compared with GetPokedexCount). Count what each run has by his stop: the
 # route's catch stops, gifts and trades, plus the evolutions of the parties fielded before.

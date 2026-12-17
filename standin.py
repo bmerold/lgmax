@@ -103,7 +103,11 @@ class Run:
                      if st["stage"] >= self.first and st["stage"] in self.result
                      for i, step in enumerate(st["steps"])]
         self.pc = [pc_on_walk(step) for _, _, step in self.walk]
-        self.got = {r: self._arrives(r) for team in self.team.values() for r in team}
+        # field_moves.py's carriers until a section's own is handed over
+        self.early = {s: list((sec.get("earlyMoves") or {}).values()) for s, sec in self.result.items()}
+        self.lent = {C.line_root(x["species"]): x["by"] for xs in self.early.values() for x in xs}
+        self.got = {**dict.fromkeys(self.lent, -1),         # caught before it is asked to help
+                    **{r: self._arrives(r) for team in self.team.values() for r in team}}
         self.stretch, self.need, self.stages = [], [set()], [set()]
         fought = {st["stage"]: fighters(self.result[st["stage"]], st["steps"], battle_key)
                   for st in route["stages"] if st["stage"] in self.result}
@@ -113,12 +117,14 @@ class Run:
             def wild(ms): return {C.line_root(names[leads[m]]) for m in ms if m in leads}
             if self.pc[t]:
                 # the walk as far as the PC is still the old party's
-                if not step.get("fly"): self._needs(t - 1, wild(maps[:self.pc[t][1]]))
+                if not step.get("fly"):
+                    self._needs(t - 1, wild(maps[:self.pc[t][1]]) | self.helpers(stage, i, 0, self.pc[t][1]))
                 self.need.append(set()); self.stages.append(set())
                 maps = maps[self.pc[t][1]:]
             self.stretch.append(len(self.need) - 1)
             self.stages[-1].add(stage)
-            self._needs(t - 1, wild(maps))            # a catch isn't in hand on the walk to it
+            # a catch isn't in hand on the walk to it
+            self._needs(t - 1, wild(maps) | self.helpers(stage, i, self.pc[t][1] + 1 if self.pc[t] else 0, NEVER))
             self._needs(t, fought[stage].get(i, set()) | self.carriers(stage))
 
     def _needs(self, t, roots):
@@ -143,8 +149,15 @@ class Run:
         return {C.line_root(h["species"]) for h in self.result[stage].get("hms", [])
                 if h.get("species")}
 
+    def helpers(self, stage, i, lo, hi):
+        """Who uses a field move between these corners of a step's walk while the section's
+        own carrier isn't in hand yet."""
+        return {C.line_root(x["species"]) for x in self.early[stage]
+                for step, first, last in x["at"] if step == i and first <= hi and last >= lo}
+
     def name(self, root, stage):
         """What this line is called in a section, or when it was last fielded."""
+        if not any(root in team for team in self.team.values()): return self.lent[root]
         at = [s for s in self.team if root in self.team[s]]
         return self.team[max((s for s in at if s <= stage), default=min(at))][root]
 
