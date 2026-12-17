@@ -1138,7 +1138,7 @@ details.notes[open] summary::after{content:"−"}
       <div class="sync-sec sync-adv">
         <h4>The tabs</h4>
         <ul class="intro-how sync-p">
-          <li><b>Play</b>: the walk one step at a time, with the map and your party. Tap Journey there to reach the other tabs.</li>
+          <li><b>Play</b>: the walk one step at a time, with the map and your party. Tap Journey there to open any tab below.</li>
           <li><b>Encounters</b>: every trainer and wild area, with the Pokémon that win fastest.</li>
           <li><b>The guide</b>: each section in order, with its route, fights and party. Tick things off as you go.</li>
           <li><b>TM plan</b>: which Pokémon should get each TM worth using.</li>
@@ -1148,7 +1148,7 @@ details.notes[open] summary::after{content:"−"}
           <li><b>Dex</b>: what you have registered and how to get the rest.</li>
           <li><b>Money</b>: what you earn, and when you can afford the big buys.</li>
           <li><b>League</b>: teams of six that beat the Elite Four and Champion.</li>
-          <li><b>Sync</b>: carries your progress to another device.</li>
+          <li><b>Sync</b>: the button at the end of the tab row, on every screen except Play. It carries your progress to another device.</li>
         </ul>
       </div>
       <div class="sync-sec sync-adv">
@@ -1803,9 +1803,9 @@ document.getElementById("tradeBtns").addEventListener("click", ev => {
 
 /* ---- the "How this works" panel: shown once to a new visitor, and from the
    header after that. INTRO_KEY belongs to the device, not the playthrough, so it
-   stays out of RUN_FIELDS and the sync bundle. It reads "open" while the panel is
-   up, because choosing a version in it reloads the page and the visitor is not
-   done reading; "1" once closed. ---- */
+   stays out of RUN_FIELDS and the sync bundle. It reads "open" from the first visit
+   until the panel is closed, because choosing a version in it reloads the page and
+   the visitor is not done reading; "1" from then on, reopened or not. ---- */
 const INTRO_KEY = "lgmax-onboarded";
 const setIntroSeen = v => { try { localStorage.setItem(INTRO_KEY, v); } catch (e) {} };
 /* Decided here, before boot saves anything of its own. Boot also writes a play
@@ -1821,6 +1821,11 @@ const introDue = (() => {
     });
   } catch (e) { return false; }
 })();
+/* keeps Tab inside the panel: nothing behind it can take focus while it is up */
+const introInert = on => {
+  const m = document.getElementById("introModal");
+  for (const el of m.parentElement.children) if (el !== m) el.inert = on;
+};
 function openIntro(){
   /* The picks are copies of the header's buttons. The header's own handlers mark
      every button with the same data attribute, so the copies stay in step. */
@@ -1829,18 +1834,24 @@ function openIntro(){
     el.innerHTML = src.innerHTML;
     el.parentElement.hidden = src.parentElement.hidden;
   });
-  setIntroSeen("open");
+  introInert(true);
   document.getElementById("introModal").hidden = false;
   document.getElementById("introClose").focus();
 }
 function closeIntro(){
   setIntroSeen("1");
   document.getElementById("introModal").hidden = true;
-  if (view !== "play") document.getElementById("introBtn").focus();   /* Play covers the header */
+  introInert(false);
+  /* Play covers the header */
+  document.getElementById(view === "play" ? "playNext" : "introBtn").focus();
 }
 document.getElementById("introBtn").addEventListener("click", openIntro);
 ["introClose", "introStart"].forEach(id => document.getElementById(id).addEventListener("click", closeIntro));
-document.getElementById("introModal").addEventListener("click", ev => { if (ev.target.id === "introModal") closeIntro(); });
+/* a text selection dragged out of the panel also ends in a click on the backdrop,
+   so the press has to have started there too */
+let introPressed = false;
+document.getElementById("introModal").addEventListener("pointerdown", ev => { introPressed = ev.target.id === "introModal"; });
+document.getElementById("introModal").addEventListener("click", ev => { if (introPressed && ev.target.id === "introModal") closeIntro(); });
 document.addEventListener("keydown", ev => {
   if (ev.key === "Escape" && !document.getElementById("introModal").hidden) closeIntro();
 });
@@ -5125,7 +5136,7 @@ const _selRow = document.querySelector(`.sec-row[data-sec="${selectedSec}"][data
 if (_selRow) _selRow.scrollIntoView({block: "center"});
 window.scrollTo(0, 0);
 renderPlay();
-if (introDue) openIntro();
+if (introDue){ setIntroSeen("open"); openIntro(); }
 /* boot done — from here a save is a real change, so let it sync */
 syncReady = true;
 if (syncEnabled()) syncPull();  /* adopt anything newer from another device */
