@@ -4427,7 +4427,10 @@ function applyBundle(b){
     if ([starter, trading, approach].join() !== picks) syncPicksMoved = true;
     // version switching needs a reload, so don't flip it under the user mid-session:
     // just remember a newer device's choice so the next load honours it.
-    if (VERSIONS.includes(b.version)) savedVer = b.version;
+    if (VERSIONS.includes(b.version) && b.version !== savedVer){
+      savedVer = b.version;
+      verWanted = ""; verError = null;   /* a retry would put the older choice back */
+    }
     PROGRESS_TS = remoteTs; changed = true;
   } else if (changed && remoteTs < PROGRESS_TS){
     /* Our choices on top of its extra stops: newer than both. At an equal ts the
