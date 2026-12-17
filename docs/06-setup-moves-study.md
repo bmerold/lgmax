@@ -1,6 +1,6 @@
 # Do stat-boosting moves beat hit-and-switch?
 
-Measured, not guessed. `setup_study.py`.
+Measured, not guessed. `tools/setup_study.py`.
 
 ## Method
 
@@ -75,4 +75,4 @@ hard enough to faint one can't be soloed even with a defensive boost.
 
 So the planner does not model setup: it is not that setup is unmodeled, it is that setup is
 dominated by the app's own objective. The engine's stat-stage support remains (Intimidate uses it);
-the setup integration was removed as inert. `setup_study.py` is the standing analysis.
+the setup integration was removed as inert. `tools/setup_study.py` is the standing analysis.
