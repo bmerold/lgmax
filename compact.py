@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Compact the analysis into an array-based payload small enough to inline in a
-single self-contained page. Same information, far fewer bytes: repeated object
+"""Compact the analysis into an array-based payload small enough for a page to
+fetch. Same information, far fewer bytes: repeated object
 keys become positional arrays, and shared strings become indices into pools.
 """
 import base64, json, os, re, sys
@@ -722,7 +722,7 @@ def main():
                "wildLoad": secs.get("wildLoad", {}),
                "leagueSets": league_sets}
     path = f"{OUT}/payload.json"
-    # escaped for the <script> element the page inlines it in (script_json.py)
+    # escaped so it stays safe to inline in a <script> element (script_json.py)
     script_json.dump(payload, path)
     print(f"pool strings: {len(pool)}")
     print(f"encounters: {len(out_encs)}")

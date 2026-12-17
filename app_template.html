@@ -4,13 +4,13 @@
      cannot carry frame-ancestors, report-uri or sandbox (browsers ignore them here).
      script-src: only the inline scripts the build hashed (inject.py fills
        them in at build time); an injected script element or javascript: URL won't run. The
-       application/json payload is data, never executed, so it needs no hash.
+       application/json manifest is data, never executed, so it needs no hash.
      worker-src 'self': sw.js (without it the SW would fall back to script-src).
      style-src 'unsafe-inline': the rendered HTML uses style="" attributes, which
        hashes can't cover; style injection can't run script.
-     connect-src: the deployed sync Worker only (SYNC_ENDPOINT_DEFAULT; inject.py
-       fails the build if the two disagree). A custom sync server needs its origin
-       added here and a rebuild.
+     connect-src: the page's own data files ('self') and the deployed sync Worker
+       (SYNC_ENDPOINT_DEFAULT; inject.py fails the build if the two disagree). A
+       custom sync server needs its origin added here and a rebuild.
      img-src: sprites and map art are data: URIs; icons are same-origin. -->
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src __CSP_SCRIPT_HASHES__; worker-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self' https://lgmax-sync.bmerold.workers.dev; manifest-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -76,6 +76,18 @@ button{font:inherit;color:inherit}
 :focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:0}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 [hidden]{display:none!important}
+
+/* what shows until the guide's data has loaded, and when it can't be */
+.boot{max-width:420px;margin:0 auto;padding:30vh 20px 0;text-align:center}
+.boot h1{font-size:22px}
+.boot p{margin:8px 0 0;color:var(--ink-2)}
+.boot progress{width:200px;margin-top:16px;accent-color:var(--accent)}
+.boot .sync-btn{margin-top:16px}
+/* a data file that is loading or failed. Over every tab: Play covers the header */
+#loadNote{position:fixed;left:12px;right:12px;bottom:12px;z-index:85;max-width:560px;margin-inline:auto;
+  display:flex;align-items:center;gap:10px;padding:10px 12px;font-size:13px;
+  background:var(--surface);border:1px solid var(--line-strong)}
+#loadNote span{flex:1}
 
 .wrap{max-width:1440px;margin:0 auto;padding-inline:20px;padding-block:0 48px}
 
@@ -940,7 +952,13 @@ details.notes[open] summary::after{content:"−"}
 .foot a{color:var(--accent)}
 </style>
 
-<div class="wrap">
+<div class="boot" id="boot" role="status">
+  <h1>LeafGreen Maximizer</h1>
+  <p id="bootMsg">Loading the guide… The first visit downloads a few megabytes.</p>
+  <progress id="bootBar" max="100" value="0" aria-label="Loading"></progress>
+  <button class="sync-btn pri" id="bootBtn" hidden></button>
+</div>
+<div class="wrap" id="app" hidden>
   <header class="masthead">
     <div class="mast-row">
       <div>
@@ -1174,15 +1192,21 @@ details.notes[open] summary::after{content:"−"}
   </div></div>
 </div>
 
-<script type="application/json" id="payload">__PAYLOAD__</script>
+<div id="loadNote" role="status" hidden>
+  <span></span><button class="sync-btn" id="loadNoteBtn"></button>
+  <button class="modal-x" id="loadNoteX" aria-label="Close">✕</button>
+</div>
+<script type="application/json" id="manifest">__MANIFEST__</script>
 <script>
-(() => {
+(async () => {
 "use strict";
-const DATA = JSON.parse(document.getElementById("payload").textContent);
-// Game version (FireRed / LeafGreen). The payload nests every solve-derived,
-// pool-indexed table under byVersion[ver]; shared map art/sprites stay at the top.
-const VERSIONS = DATA.versions || ["lg"];
-let VER = (DATA.defaultVersion && VERSIONS.includes(DATA.defaultVersion)) ? DATA.defaultVersion : VERSIONS[0];
+/* The data files this page was built with, {versions, defaultVersion, files: {part:
+   path}, sizes: {part: bytes}} (split_payload.py lists the parts). The names carry content hashes, so this
+   page can only ever read its own build's positional arrays. */
+const MANIFEST = JSON.parse(document.getElementById("manifest").textContent);
+// Game version (FireRed / LeafGreen): each has its own data file; map art and
+// sprites are in the shared one.
+const VERSIONS = MANIFEST.versions;
 /* ---- playthroughs ----
    Each one owns a full set of RUN_FIELDS in localStorage, its sync key included,
    so nothing about one run can reach another. The first keeps the plain
@@ -1222,31 +1246,174 @@ try { sessionStorage.setItem(RUN_TAB_KEY, RUN); } catch (e) {}
 let runGone = false;   /* deleted: a late save must not bring it back */
 const runGet = field => localStorage.getItem(runKey(field, RUN));
 const runSet = (field, v) => { if (!runGone) localStorage.setItem(runKey(field, RUN), v); };
-// read the saved version BEFORE the data bindings below bind through _vd(). A
-// version switch reloads the page (setVersion) rather than re-pointing every
-// derived table, so everything re-derives from the chosen version at load.
-try { const _u = JSON.parse(runGet("ui") || "{}");
-      if (VERSIONS.includes(_u.version)) VER = _u.version; } catch (_e) {}
+/* the version this playthrough is saved as, or the build's default */
+const savedVersion = () => {
+  try { const v = JSON.parse(runGet("ui") || "{}").version;
+        if (VERSIONS.includes(v)) return v; } catch (e) {}
+  return MANIFEST.defaultVersion;
+};
+// Read BEFORE the data bindings below bind through _vd(). A version switch reloads
+// the page (setVersion) rather than re-pointing every derived table, so everything
+// re-derives from the chosen version at load.
+let VER = savedVersion();
 /* the version this playthrough is saved as: VER, until a sync adopts another
-   device's newer choice, which the next load then honours */
+   device's newer choice, which the next load then honours. Also differs from VER when
+   the saved version's file couldn't be loaded and the boot fell back to a stored one:
+   saves and syncs keep the saved version, so a fallback never becomes the choice. */
 let savedVer = VER;
 const VER_NAME = {lg: "LeafGreen", fr: "FireRed"};
-const _vd = () => (DATA.byVersion && DATA.byVersion[VER]) || DATA;
+/* ---- data files ---- */
+const partsUsed = new Set();   /* what this visit needs; the service worker stores it first */
+const STALL_MS = 20000;   /* this long with nothing arriving is a failure, not a slow phone */
+async function loadPart(name, onBytes, signal){
+  const stop = new AbortController();
+  if (signal) signal.addEventListener("abort", () => stop.abort());
+  let timer = 0;
+  const alive = () => { clearTimeout(timer); timer = setTimeout(() => stop.abort(), STALL_MS); };
+  alive();
+  try {
+    const res = await fetch(MANIFEST.files[name], {signal: stop.signal});
+    if (!res.ok) throw Object.assign(new Error("HTTP " + res.status), {status: res.status});
+    const body = res.body.getReader(), chunks = [];
+    for (;;){
+      const {done, value} = await body.read();
+      if (done) break;
+      alive(); chunks.push(value);
+      if (onBytes) onBytes(value.length);
+    }
+    const data = JSON.parse(await new Blob(chunks).text());
+    partsUsed.add(name);
+    return data;
+  } finally { clearTimeout(timer); }
+}
+/* A deploy keeps the files of the build before it and removes older ones, so 404 means
+   this page is at least two builds old. */
+const isStale = e => e.status === 404;
+const loadErrorText = e => isStale(e)
+  ? "The guide has been updated since this page opened. Reload to get the new one. Your progress is saved."
+  : "Couldn't load the guide's data. Check your connection and try again.";
+const loadErrorBtn = e => isStale(e) ? "Reload" : "Try again";
+/* The core approach's sixes for one trading choice: their part, or "" when this
+   build has none. */
+const corePart = (mode, ver = VER) => { const p = ver + "-core-" + mode; return MANIFEST.files[p] ? p : ""; };
+let coreError = null;                  /* why the core sixes aren't here */
+let verWanted = "", verError = null;   /* a version that is loading, or why it couldn't */
+/* Nothing below works without the guide, so the boot stops here until it has loaded.
+   If the saved version can't be had but another is stored on this device, open that
+   one and say so, or an offline pick would lock the player out. A run on the core
+   approach waits for its sixes too, or it would open on the maximalist parties and
+   then swap; but they may fail alone. An attempt only returns what it found, so one
+   that is given up (`signal`) can't change the version under a later one. */
+async function loadBootData(signal){
+  const saved = savedVersion();
+  let ver = saved, verErr = null, coreErr = null;
+  let core = false, mode = "no";
+  try { const u = JSON.parse(runGet("ui") || "{}");
+        mode = u.trading ? "yes" : "no"; core = /^core:.+$/.test(u.approach || ""); } catch (e) {}
+  const want = ["shared", ver, core && corePart(mode, ver)].filter(Boolean);
+  const total = want.reduce((a, n) => a + MANIFEST.sizes[n], 0), bar = document.getElementById("bootBar");
+  let got = 0;
+  const step = n => { got += n; bar.value = 100 * got / total; };
+  bar.value = 0;
+  const loadSixes = () => core && corePart(mode, ver)
+    ? loadPart(corePart(mode, ver), step, signal).catch(e => { coreErr = e; return null; }) : null;
+  const guideOr = async e => {
+    if (isStale(e) || signal.aborted) throw e;
+    for (const v of VERSIONS)
+      if (v !== saved && window.caches && await caches.match(MANIFEST.files[v])){
+        const data = await loadPart(v, step, signal);
+        ver = v; verErr = e;
+        return data;
+      }
+    throw e;
+  };
+  let [shared, guide, sixes] = await Promise.all(
+    [loadPart("shared", step, signal), loadPart(ver, step, signal).catch(guideOr), loadSixes()]);
+  if (verErr && core){ coreErr = null; sixes = await loadSixes(); }   /* the other version has its own */
+  return {saved, ver, verErr, coreErr,
+          data: {...shared, guide: {...guide, coreOptions: sixes ? {[mode]: sixes} : {}}}};
+}
+/* Say what went wrong and resolve when the player asks to try again. */
+function bootFailed(e){
+  const msg = document.getElementById("bootMsg"), btn = document.getElementById("bootBtn"),
+        bar = document.getElementById("bootBar"), was = msg.textContent;
+  msg.textContent = location.protocol === "file:"
+    ? "This page can't load its data straight from disk. Run “python3 -m http.server” in its folder and open http://localhost:8000/app.html."
+    : loadErrorText(e);
+  btn.textContent = loadErrorBtn(e);
+  btn.hidden = false; bar.hidden = true;
+  return new Promise(again => { btn.onclick = () => {
+    if (isStale(e)) return location.reload();
+    msg.textContent = was; btn.hidden = true; bar.hidden = false; again();
+  }; });
+}
+let DATA = null;
+while (!DATA){
+  const stop = new AbortController();
+  try {
+    const got = await loadBootData(stop.signal);
+    DATA = got.data; VER = got.ver; savedVer = got.saved; coreError = got.coreErr;
+    if (got.verErr){ verWanted = got.saved; verError = got.verErr; }
+  } catch (e){ stop.abort(); await bootFailed(e); }
+}
+/* Another tab may have deleted this playthrough or switched its version while the data
+   loaded: a save from here would bring the old one back. */
+if (!loadRuns().list.some(r => r.id === RUN) || savedVersion() !== savedVer) return location.reload();
+document.getElementById("boot").hidden = true;
+document.getElementById("app").hidden = false;   /* before the renders: the map is fitted to its box */
+const _vd = () => DATA.guide;
 function setVersion(v){
   if (!VERSIONS.includes(v)) return;
   if (v === VER){
+    verWanted = ""; verError = null; renderLoadNote();   /* drops a switch still loading */
     /* a sync had lined up the other version for the next load: keep this one */
     if (savedVer !== VER){ savedVer = VER; saveUi(); syncTouch(); }
     return;
   }
-  try { const u = JSON.parse(runGet("ui") || "{}");
-        u.version = v; runSet("ui", JSON.stringify(u));
-        /* a choice like any other: without a newer ts, the next bundle from
-           another device would put the old version back */
-        runSet("ts", String(Date.now())); } catch (e) {}
-  try { localStorage.setItem("lgmax-ver-ts", String(Date.now())); } catch (e) {}
+  openVersion(v);
+}
+/* Fetch the version's file before saving the switch, so one that can't load leaves the
+   player where they were. It is in the browser's caches when the reload asks for it. */
+async function openVersion(v){
+  if (verWanted === v && !verError) return;   /* already on its way */
+  verWanted = v; verError = null; noteShut = ""; renderLoadNote();
+  try { await loadPart(v); }
+  catch (e){ if (verWanted === v){ verError = e; renderLoadNote(); } return; }
+  if (verWanted !== v) return;
+  if (v !== savedVersion()){
+    try { const u = JSON.parse(runGet("ui") || "{}");
+          u.version = v; runSet("ui", JSON.stringify(u));
+          /* a choice like any other: without a newer ts, the next bundle from
+             another device would put the old version back */
+          runSet("ts", String(Date.now())); } catch (e) {}
+    try { localStorage.setItem("lgmax-ver-ts", String(Date.now())); } catch (e) {}
+  }
   location.reload();
 }
+/* The bar over every tab that says a data file is loading or failed, with a retry. */
+let noteShut = "";   /* the message the player closed */
+function renderLoadNote(){
+  const err = verError || (verWanted ? null : coreError), el = document.getElementById("loadNote");
+  const text = err && isStale(err) ? loadErrorText(err)
+    : verError ? `Couldn't load ${VER_NAME[verWanted]}, so this is the ${VER_NAME[VER]} guide. Check your connection and try again.`
+    : verWanted ? `Loading ${VER_NAME[verWanted]}…`
+    : coreError ? "Couldn't load the core sixes, so this shows the Maximalist parties. Check your connection and try again."
+    : coreMissing() ? "Loading the core sixes…" : "";
+  el.hidden = !text || text === noteShut;
+  el.firstElementChild.textContent = text;
+  const btn = document.getElementById("loadNoteBtn");
+  btn.hidden = !err;
+  if (err) btn.textContent = loadErrorBtn(err);
+  btn.onclick = () => {
+    noteShut = "";
+    if (isStale(err)) location.reload();
+    else if (verError) openVersion(verWanted);
+    else { coreWanted = approach === "max"; ensureCore(); }
+  };
+}
+document.getElementById("loadNoteX").addEventListener("click", () => {
+  noteShut = document.getElementById("loadNote").firstElementChild.textContent; renderLoadNote();
+});
 let S = _vd().pool, STAGES = _vd().stages, ENC = _vd().encounters;
 /* Two whole solves: one for a run that never trades, one for a run that will.
    Trading is not a small tweak -- it adds Alakazam, Machamp, Golem and Gengar,
@@ -1263,7 +1430,7 @@ let SECTIONS_BY = _vd().sections, CHOICES_BY = _vd().choices;
 // rebuild that reorders or drops offered sixes never silently swaps your team;
 // a legacy "core:<index>" still reads as a position
 let approach = "max";
-let CORE_OPTS = _vd().coreOptions || {};
+let CORE_OPTS = _vd().coreOptions;   /* a trading choice appears once its part has loaded (ensureCore) */
 /* coreOptions[mode][starter][i] = {s: section rows, team: [name idx], tm: TM plan,
    c: {group: option name}, sum: [lines, training, battle, faints, unanswered, leagueLv,
    sectionsNeedingAnHmHelper, leagueWinPercent, handPicked]}
@@ -1280,6 +1447,45 @@ const coreIdx = () => {
 const coreApproach = i => { const L = coreList(); return L.length ? "core:" + coreSig(L[Math.min(i, L.length - 1)]) : "core:0"; };
 const coreOpt = () => { const i = coreIdx(), L = coreList(); return i >= 0 && L.length ? L[Math.min(i, L.length - 1)] : null; };
 const coreOn = () => !!coreOpt();
+/* "Core six" tapped before its sixes are here: the pick is made, and saved, once they
+   are, so a file that can't load never leaves a run on a six it can't name */
+let coreWanted = false;
+const coreMissing = () => (coreWanted || approach !== "max") && !CORE_OPTS[tradeKey()] && !!corePart(tradeKey());
+/* an older build saved the six by its position in the list, which a rebuild can reorder
+   (and which another version's list doesn't share, after a fallback) */
+function nameCore(){
+  if (VER === savedVer && coreOn() && /^core:\d+$/.test(approach)){ approach = coreApproach(coreIdx()); saveUi(); }
+}
+const coreLoading = new Set();
+/* Call after anything that changes approach or trading. Until the sixes are here the
+   guide shows the maximalist parties; the steps are the same ones, so the play position
+   holds. The redraw runs with syncApplying set: loading data is not a change to sync. */
+async function ensureCore(){
+  const mode = tradeKey();
+  coreError = null;
+  if (!coreMissing()) nameCore();
+  renderMast(); renderLoadNote();
+  /* a pick can also be waiting with the sixes here, if trading was off and on meanwhile */
+  if (!corePart(mode) || (!coreMissing() && !coreWanted) || coreLoading.has(mode)) return;
+  let failed = null;
+  if (!CORE_OPTS[mode]){
+    coreLoading.add(mode);
+    try { CORE_OPTS[mode] = await loadPart(corePart(mode)); } catch (e){ failed = e; }
+    coreLoading.delete(mode);
+  }
+  if (mode !== tradeKey() || (!coreWanted && approach === "max")) return;   /* moved on meanwhile */
+  const picked = coreWanted;
+  coreWanted = false;
+  if (failed){ coreError = failed; renderMast(); renderLoadNote(); return; }
+  if (picked && coreList().length) approach = coreApproach(Math.max(0, coreIdx()));
+  nameCore();
+  syncApplying = true;
+  syncPicksMoved = true;   /* the bill on Money follows the six */
+  syncRerender();
+  syncApplying = false;
+  renderLoadNote();
+  if (picked){ saveUi(); syncTouch(); }
+}
 /* Map images rendered straight from the decomp's tilesets and layouts,
    keyed by map folder name: [width px, height px, base64 png, pretty name]. */
 const MAPART = DATA.mapart || {};
@@ -1756,7 +1962,7 @@ function renderMast(){
     ? "Your six: " + CORE_TEAM().join(", ")
     : "the best party for every section";
   document.querySelectorAll("[data-approach]").forEach(x =>
-    x.setAttribute("aria-pressed", String(x.dataset.approach === (coreOn() ? "core" : "max"))));
+    x.setAttribute("aria-pressed", String(x.dataset.approach === (coreOn() || coreMissing() ? "core" : "max"))));
   renderCorePick();
 }
 /* The core approach's choice of six: every League-viable core offered for this
@@ -1809,14 +2015,16 @@ if (VERSIONS.length > 1){
 
 document.getElementById("approachBtns").addEventListener("click", ev => {
   const b = ev.target.closest("[data-approach]"); if (!b) return;
-  approach = b.dataset.approach === "core" ? coreApproach(Math.max(0, coreIdx())) : "max";
+  if (b.dataset.approach !== "core"){ approach = "max"; coreWanted = false; }
+  else if (!CORE_OPTS[tradeKey()]){ coreWanted = approach === "max"; noteShut = ""; ensureCore(); return; }
+  else approach = coreApproach(Math.max(0, coreIdx()));
   renderMast(); renderList(); renderSecList(); renderTM();
   redrawPanel();
   renderSecPanel(selectedSec, selectedLeg);
   renderPlay();
   if (view === "dex") renderDex();
   if (view === "money") renderMoney();
-  saveUi(); syncTouch();
+  saveUi(); syncTouch(); ensureCore();
 });
 document.getElementById("corePick").addEventListener("click", ev => {
   const b = ev.target.closest("[data-core]"); if (!b) return;
@@ -1829,8 +2037,8 @@ document.getElementById("corePick").addEventListener("click", ev => {
   if (view === "money") renderMoney();
   saveUi(); syncTouch();
 });
-// a payload built without the core pass offers only the maximalist guide
-if (!Object.keys(CORE_OPTS).length){ const el = document.getElementById("approachPick"); if (el) el.hidden = true; }
+// a build without the core pass offers only the maximalist guide
+if (!corePart("no") && !corePart("yes")){ const el = document.getElementById("approachPick"); if (el) el.hidden = true; }
 
 document.getElementById("tradeBtns").addEventListener("click", ev => {
   const b = ev.target.closest("[data-trade]"); if (!b) return;
@@ -1844,7 +2052,7 @@ document.getElementById("tradeBtns").addEventListener("click", ev => {
   if (view === "dex") renderDex();
   if (view === "money") renderMoney();
   if (view === "league") renderLeague();
-  saveUi(); syncTouch();
+  saveUi(); syncTouch(); ensureCore();
 });
 
 /* ---- the "How this works" panel: shown once to a new visitor, and from the
@@ -3480,9 +3688,16 @@ try {
   const pp = validPlay(JSON.parse(runGet("play") || "null"));
   if (pp) PLAY = pp;
 } catch (e) {}
+/* The two versions' routes differ by a step here and there. While the open version isn't
+   the saved one, a position past the end of a section is shown at its last step but kept
+   as it was, {play, shown}, until the player moves. */
+let heldPlay = null;
+const playPos = () => heldPlay && VER !== savedVer && PLAY.sec === heldPlay.play.sec
+  && PLAY.leg === heldPlay.play.leg && PLAY.node === heldPlay.shown ? heldPlay.play : PLAY;
 /* every render of the Play tab saves, so only a real move counts as a change to sync */
 const savePlay = () => {
-  const p = JSON.stringify(PLAY);
+  if (playPos() === PLAY) heldPlay = null;
+  const p = JSON.stringify(playPos());
   try { if (runGet("play") === p) return; runSet("play", p); } catch (e) {}
   syncTouch();
 };
@@ -3652,7 +3867,10 @@ function renderPlay(){
   const ctx = playCtx();
   if (!ctx){ el.innerHTML = "No data."; return; }
   const {L, nodes, node, label} = ctx;
-  PLAY.node = Math.min(PLAY.node, nodes.length - 1);
+  if (PLAY.node > nodes.length - 1){
+    heldPlay = {play: {...PLAY}, shown: nodes.length - 1};
+    PLAY.node = nodes.length - 1;
+  }
   const keys2 = (L.rt || []).map(stopKey);
   const {done: doneCount, total: totalCount} = legProgress(ctx.d, PLAY.leg, L);
 
@@ -4180,7 +4398,7 @@ const validKey = k => /^[A-Za-z0-9_-]{8,64}$/.test(k);
 
 /* The whole of a device's progress, as one portable bundle. */
 const syncBundle = () => ({
-  v: 1, done: [...DONE], play: {sec: PLAY.sec, leg: PLAY.leg, node: PLAY.node},
+  v: 1, done: [...DONE], play: {...playPos()},
   starter, trading, approach, version: savedVer, dex: DEXMANUAL, ts: PROGRESS_TS,
 });
 
@@ -4212,6 +4430,7 @@ function applyBundle(b){
     const play = validPlay(b.play);
     if (play){
       PLAY.sec = play.sec; PLAY.leg = play.leg; PLAY.node = play.node;
+      heldPlay = null;
       selectedSec = PLAY.sec; selectedLeg = PLAY.leg;
     }
     const run = [starter, trading].join(), picks = [run, approach].join();
@@ -4222,7 +4441,10 @@ function applyBundle(b){
     if ([starter, trading, approach].join() !== picks) syncPicksMoved = true;
     // version switching needs a reload, so don't flip it under the user mid-session:
     // just remember a newer device's choice so the next load honours it.
-    if (VERSIONS.includes(b.version)) savedVer = b.version;
+    if (VERSIONS.includes(b.version) && b.version !== savedVer){
+      savedVer = b.version;
+      verWanted = ""; verError = null;   /* a retry would put the older choice back */
+    }
     PROGRESS_TS = remoteTs; changed = true;
   } else if (changed && remoteTs < PROGRESS_TS){
     /* Our choices on top of its extra stops: newer than both. At an equal ts the
@@ -4232,7 +4454,7 @@ function applyBundle(b){
   }
   if (changed) try {
     runSet("done", JSON.stringify([...DONE]));
-    runSet("play", JSON.stringify(PLAY));
+    runSet("play", JSON.stringify(playPos()));
     runSet("dex", JSON.stringify(DEXMANUAL));
     runSet("ui", JSON.stringify(
       {view, starter, trading, approach, version: savedVer, sec: selectedSec, leg: selectedLeg, enc: selected, grindTM, grindMode, pickSpecies}));
@@ -4270,6 +4492,7 @@ function syncAdopt(b){
   syncApplying = true;
   if (applyBundle(b)) syncRerender();
   syncApplying = false;
+  ensureCore();   /* the other device may be on the core approach */
 }
 
 function syncSetStatus(text, cls){
@@ -5126,7 +5349,19 @@ function renderMoney(){
    Pokémon filters go both ways: `inc` sixes must hold every one, `exc` sixes must hold none,
    so "no Zapdos" is one click instead of including everyone else. Birds are tri-state
    ("any" | "none" | "only") because "no birds" and "a bird" are both common asks. */
-let LEAGUE = _vd().leagueSets || {};
+let LEAGUE = null, leagueLoading = false;   /* its own data file, fetched when the tab first opens */
+async function loadLeague(){
+  if (leagueLoading) return;
+  leagueLoading = true;
+  const el = document.getElementById("leaguePanel");
+  el.innerHTML = `<p class="foot">Loading the League sixes…</p>`;
+  try { LEAGUE = await loadPart(VER + "-league"); renderLeague(); }
+  catch (e){
+    el.innerHTML = `<p class="foot">${esc(loadErrorText(e))}</p>
+      <p class="foot"><button class="sync-btn" data-lgload="${isStale(e) ? "reload" : "retry"}">${loadErrorBtn(e)}</button></p>`;
+  }
+  leagueLoading = false;
+}
 const lg = {starter: null, inc: new Set(), exc: new Set(), mode: "inc", find: "",
             trades: null, birds: "any", starterLine: false, max: 75, sort: "clear", dir: 1, show: 100,
             open: new Set(), moves: false};
@@ -5180,8 +5415,8 @@ function leagueRows(blk, st){
 }
 function renderLeague(){
   const el = document.getElementById("leaguePanel");
-  LEAGUE = _vd().leagueSets || {};
-  const st = lg.starter || starter, blk = LEAGUE[st];
+  if (!LEAGUE && MANIFEST.files[VER + "-league"]){ if (view === "league") loadLeague(); return; }
+  const st = lg.starter || starter, blk = (LEAGUE || {})[st];
   if (!blk){ el.innerHTML = `<p class="foot">No League analysis in this build (league_sets.py).</p>`; return; }
   const rows = leagueRows(blk, st);
   const col = LG_COLS.find(c => c[0] === lg.sort) || LG_COLS[0];
@@ -5272,6 +5507,10 @@ function renderLeague(){
 }
 document.getElementById("leaguePanel").addEventListener("click", ev => {
   const t = ev.target.closest("button"); if (!t) return;
+  if (t.dataset.lgload){
+    if (t.dataset.lgload === "reload") location.reload(); else renderLeague();
+    return;
+  }
   if (t.dataset.lgopen){
     // Opening a six's moves only re-renders; it keeps the list length and filters.
     const k = t.dataset.lgopen; lg.open.has(k) ? lg.open.delete(k) : lg.open.add(k);
@@ -5358,6 +5597,16 @@ renderPlay();
 if (introDue){ setIntroSeen("open"); openIntro(); }
 /* boot done — from here a save is a real change, so let it sync */
 syncReady = true;
+if (coreError || verError) renderLoadNote(); else ensureCore();
 if (syncEnabled()) syncPull();  /* adopt anything newer from another device */
+/* Have the service worker keep the guide for offline use, starting with what this
+   visit opened. Again on controllerchange: after an update the first message may
+   have reached the old worker. */
+if ("serviceWorker" in navigator){
+  const keepOffline = () => navigator.serviceWorker.ready.then(r =>
+    r.active.postMessage({store: [...partsUsed]}));
+  keepOffline();
+  navigator.serviceWorker.addEventListener("controllerchange", keepOffline);
+}
 })();
 </script>
