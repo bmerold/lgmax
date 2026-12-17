@@ -2580,8 +2580,7 @@ def keep_known(m, stage, opponents, badges):
     # lists moves it is too young for: those come from a TM, like any it has to buy
     mine = [mv for mv in m.pool
             if mv in own and not specimen_origin(m, mv, stage).startswith("TM")]
-    known = [mv for mv in O.KNOWN.get(C.line_root(m.species), ()) if mv in m.pool]
-    for mv in [*known, *choose_moveset(m.mon, mine, opponents, badges), *mine]:
+    for mv in [*O.KNOWN.get(C.line_root(m.species), ()), *choose_moveset(m.mon, mine, opponents, badges), *mine]:
         if len(m.moves) < 4 and mv not in m.moves: m.teach(mv)
 
 def specimen_origin(m, mv, stage):
@@ -3164,24 +3163,26 @@ MAX_SCARCE_TMS_PER_MON = 3     # four move slots; leave room for level-up moves
 def assign_tms(tm_value, scarce):
     """Spend each single-use TM on the Pokemon that gains most from it over the
     WHOLE run, not the first one it happens to help. A TM handed to an early
-    Pokemon that is benched by Saffron is a TM wasted."""
-    by_move = defaultdict(list)
+    Pokemon that is benched by Saffron is a TM wasted. A Pokemon keeps its moves when
+    it evolves, so its forms share one claim, listed under the form that gains most."""
+    by_line, by_move = defaultdict(list), defaultdict(list)
     for (mv, sp), v in tm_value.items():
-        by_move[mv].append((v, sp))
+        if C.allowed(sp): by_line[mv, C.line_root(sp)].append((v, sp))
+    for (mv, _line), forms in by_line.items():
+        by_move[mv].append((sum(v for v, _ in forms), max(forms)[1]))
 
     owners, load, plan = {}, collections.Counter(), []
     # spend the most contested TMs first: the ones with the biggest single claim
     order = sorted(by_move, key=lambda mv: -max(v for v, _ in by_move[mv]))
     for mv in order:
         copies = scarce[mv]["copies"]
-        cands = [(v, sp) for v, sp in sorted(by_move[mv], reverse=True)
-                 if C.allowed(sp)]
+        cands = sorted(by_move[mv], reverse=True)
         picked = []
         for v, sp in cands:
             if v < 0.25: break                      # not worth a permanent item
-            if load[sp] >= MAX_SCARCE_TMS_PER_MON: continue
+            if load[C.line_root(sp)] >= MAX_SCARCE_TMS_PER_MON: continue
             picked.append((sp, round(v, 1)))
-            load[sp] += 1
+            load[C.line_root(sp)] += 1
             if len(picked) >= copies: break
         owners[mv] = [sp for sp, _ in picked]
         if picked:

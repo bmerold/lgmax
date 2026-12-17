@@ -24,13 +24,13 @@ AVG_ROLL = 0.925        # mean of the 85-100% damage roll
 
 # ------------------------------------------------------------------ move pools
 SCARCE_TM = {}     # move const -> {item, copies, ...}; set by the TM planner
-TM_OWNER = {}      # move const -> set of species allowed to know it
+TM_OWNER = {}      # move const -> line roots allowed to know it (a move survives evolution)
 
 def set_tm_plan(scarce, owners):
     """Restrict single-use TM moves to their assigned holders."""
     SCARCE_TM.clear(); SCARCE_TM.update(scarce or {})
     TM_OWNER.clear()
-    TM_OWNER.update({m: set(v) for m, v in (owners or {}).items()})
+    TM_OWNER.update({m: {C.line_root(sp) for sp in v} for m, v in (owners or {}).items()})
     _pool_cache.clear()
 
 # line root -> {one-copy TM move taught this run: is it still in the moveset?}
@@ -83,7 +83,7 @@ def tm_allowed(move, species, stage=None):
     if owners is None: return True             # no plan in force yet
     if TAUGHT.get(C.line_root(species), {}).get(move) is False:
         return False                           # taught, then dropped: the copy is spent
-    return species in owners
+    return C.line_root(species) in owners
 
 MOVE_MANIAC_STAGE = 28   # Two Island; relearns any level-up move for a mushroom
 

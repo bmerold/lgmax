@@ -353,7 +353,7 @@ for starter, per_stage in raw["sections"].items():
     owned = collections.defaultdict(set)
     for p in plans.get(starter, []):
         for t in p["teach"]:
-            owned[p["move"]].add(t["species"])
+            owned[p["move"]].add(C.line_root(t["species"]))
     for st, sec in per_stage.items():
         if not sec: continue
         for t in sec["team"]:
@@ -365,7 +365,7 @@ for starter, per_stage in raw["sections"].items():
                 if (mv.get("src") or "").split()[0] in ("start", "Lv"): continue
                 ss = scarce[const].get("shopStage")
                 if ss is not None and int(st) >= ss: continue   # buyable now
-                if sp not in owned.get(const, set()):
+                if C.line_root(sp) not in owned.get(const, set()):
                     unassigned.append((starter, int(st), t["name"], mv["name"]))
 check("no party knows a single-use TM move it was not given",
       not unassigned, str(unassigned[:4]))
@@ -1684,13 +1684,27 @@ for run, per_stage in raw["sections"].items():
         if not sec: continue
         for t in sec["team"]:
             for mv in t["moves"]:
-                if mv.get("tm"): _spent[mv["tm"]].add(t["species"])
+                if mv.get("tm"): _spent[mv["tm"]].add(C.line_root(t["species"]))
     for item, sps in _spent.items():
         cop = _copies_of.get(item)
         if cop is not None and len(sps) > cop:
             _over.append((run, item, sorted(sps), cop))
 check("no run spends more copies of a single-use TM than it holds",
       not _over, str(_over[:4]))
+
+# Only a fifth move pushes one out, and evolving pushes out none: a moveset with a slot
+# free still has everything the line was shown with before.
+_lost = []
+for run, per in secs.items():
+    _had = {}
+    for st in sorted(int(k) for k, sec in per.items() if sec):
+        for t in per[str(st)]["team"]:
+            root, now = C.line_root(t["species"]), {mv["name"] for mv in t["moves"]}
+            if len(now) < 4 and _had.get(root, set()) - now:
+                _lost.append((run, st, t["name"], sorted(_had[root] - now)))
+            _had[root] = now
+check("no Pokemon loses a move while it has a slot free, by evolving or otherwise",
+      not _lost, f"{len(_lost)}: {_lost[:4]}")
 
 # A forgotten move needs its TM again, and a single-use one is spent: once a section
 # shows a Pokemon without it, no later section may show it back on that line, until a
