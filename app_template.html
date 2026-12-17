@@ -5012,9 +5012,11 @@ function renderMoney(){
       if (st >= (notBefore || 0) && cum[st] >= cost) return st;
     return null;
   };
-  // this run's purchases: the fixed ones (Porygon, stones) plus the purchasable
-  // TMs this starter/trade combination actually teaches
-  const tmBuys = ((ECON.tmBuys || {})[tradeKey()] || {})[starter] || [];
+  // this run's purchases: the fixed ones (stones) plus the TM copies this
+  // starter/trade/approach combination buys, each in the section that needs it
+  const runBuys = k => ((ECON[k] || {})[tradeKey()] || {})[starter] || [];
+  const tmBuys = coreOn() ? runBuys("coreBuys")[Math.min(coreIdx(), coreList().length - 1)] || []
+                          : runBuys("tmBuys");
   const purchases = [...(ECON.fixed || []), ...tmBuys]
     .map(p => ({...p, at: affordAt(p.yen, p.stage)}))
     .sort((a, b) => b.yen - a.yen);
@@ -5030,12 +5032,14 @@ function renderMoney(){
          ? "The whole run's income doesn't cover that many coins"
          : `This income doesn't cover that many coins until <b>${esc(stageName(gcAll))}</b>`}. In practice you win coins on the slots; the ¥ figure is the
        counter's buy price (${yen(ECON.coinYen)}/coin), a ceiling.`;
-  const rows = purchases.map(p => `<tr>
+  // listed last, and in no total: bought after the League
+  const late = (ECON.endgame || []).map(p => ({...p, late: true}));
+  const rows = [...purchases, ...late].map(p => `<tr>
     <td><b>${esc(p.what)}</b>${p.count > 1 ? ` <span class="coins">×${p.count}</span>` : ""}</td>
-    <td>${esc(p.kind)}${p.teaches ? ` · ${esc(p.teaches.join(", "))}` : ""}</td>
+    <td>${esc(p.kind)}${p.teaches ? ` · ${esc(p.teaches.join(", "))} · for ${esc(stageName(p.stage))}` : ""}</td>
     <td class="r">${yen(p.yen)}${p.coins ? `<span class="coins">${p.coins.toLocaleString()} coins</span>` : ""}</td>
     <td>${esc(p.where || "")}</td>
-    <td>${p.at != null ? esc(stageName(p.at)) : "—"}</td></tr>`).join("");
+    <td>${p.late ? "After the League, not in the bill" : p.at != null ? esc(stageName(p.at)) : "—"}</td></tr>`).join("");
   el.innerHTML = `
     <div class="money-h">
       <div><span class="money-big">${yen(inc.total)}</span>
@@ -5050,8 +5054,8 @@ function renderMoney(){
       from Oak's aide on Route 16. The total assumes it is held by a Pokémon you send out in each battle.
       A battle its holder sits out pays the normal prize.</div>
     <div class="money-note"><b>The Game Corner is the one real money sink.</b> ${verdict}
-      Porygon is the only Pokémon you must buy there — Pinsir and Dratini you catch free in the Safari
-      Zone — but the coin-only TMs (Ice Beam, Thunderbolt, Shadow Ball…) add up.</div>
+      The coin-only TMs (Ice Beam, Thunderbolt, Shadow Ball…) add up. Leave Porygon until after the
+      League: it isn't in this bill. Pinsir and Dratini you catch free in the Safari Zone.</div>
     <div class="ctab-wrap"><table class="ctab">
       <thead><tr><th>Buy</th><th>What / for</th><th class="r">Cost</th><th>Where</th><th>Affordable by</th></tr></thead>
       <tbody>${rows}</tbody></table></div>
@@ -5060,8 +5064,9 @@ function renderMoney(){
       other finds with no other use. A prize is 4 × the trainer's last Pokémon's level × its class
       value (<code>gTrainerMoneyTable</code>), twice that in a double battle, over every trainer the
       route beats, each once. TMs are
-      the ones <b>${esc(starter)}${trading ? ", trading," : ""}</b> actually teaches; a Pokémon that
-      learns a coin/Dept. TM costs one copy. Stones are the Celadon Dept. Store price; Game Corner
+      the copies the <b>${esc(starter)}${trading ? ", trading," : ""}</b> run buys with
+      ${coreOn() ? "your six and their helpers" : "the Maximalist approach"}. A move kept through evolution is
+      one copy, and a move dropped and taught again is another. Free copies are used first. Stones are the Celadon Dept. Store price; Game Corner
       costs are the LeafGreen coin prices at ${yen(ECON.coinYen)}/coin.</p>`;
 }
 

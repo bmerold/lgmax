@@ -1681,14 +1681,76 @@ check("sale-only finds are sold once each, Nugget Bridge's included",
       f"{_sold.count('ITEM_NUGGET')} sold, {_nuggets} on the route")
 # every purchase is a Celadon shop (Game Corner / Dept. Store), so nothing is
 # buyable before that city opens.
-_buys = _econ.get("fixed", []) + _tmbuys
+_corebuys = [b for per in _econ.get("coreBuys", {}).values() for opts in per.values()
+             for buys in opts for b in buys]
+_buys = _econ.get("fixed", []) + _econ.get("endgame", []) + _tmbuys + _corebuys
 check("nothing is buyable before its shop opens",
       all(p.get("stage", 0) >= _econ.get("gcStage", 15) for p in _buys),
       str([p["what"] for p in _buys if p.get("stage", 0) < _econ.get("gcStage", 15)][:5]))
 # the run really does buy the coin-only TMs the model now prices (regression on
 # the Game Corner / Dept. TM gap)
 check("purchasable TMs the run teaches are priced",
-      all(b.get("yen", 0) > 0 and b.get("count", 0) > 0 for b in _tmbuys))
+      all(b["count"] > 0 and b["unitYen"] > 0 and b["yen"] == b["unitYen"] * b["count"]
+          for b in _tmbuys + _corebuys))
+# The bill, worked out again from the movesets: a copy for every TM move a line shows
+# that its last moveset didn't have, less the free copies found by then. Both
+# approaches: every run in `secs`, core options and their helpers included.
+_sup = {r["name"]: r for r in json.load(open(f"{OUT}/tmSupply.json")).values()}
+def _bill_of(per):
+    last, taught, bill = {}, collections.Counter(), collections.Counter()
+    for st in sorted(int(k) for k, sec in per.items() if sec):
+        for t in per[str(st)]["team"]:
+            root = C.line_root(t["species"])
+            for mv in t["moves"]:
+                nm = mv["name"]
+                if nm in last.get(root, []) or not mv["src"].startswith("TM"): continue
+                got = [s for s in _sup[nm]["sources"]
+                       if s["kind"] not in ("shop", "Game Corner") and s["stage"] <= st]
+                if taught[nm] < len(got): taught[nm] += 1
+                elif _sup[nm]["repeatable"] and st >= 15: bill[(st, nm)] += 1
+            last[root] = [mv["name"] for mv in t["moves"]]
+    return bill
+_bills = {f"{m}/{s}": b for m, per in _econ["tmBuys"].items() for s, b in per.items()}
+_bills.update({f"core{i}/{m}/{s}": b for m, per in _econ["coreBuys"].items()
+               for s, opts in per.items() for i, b in enumerate(opts)})
+_bill_bad = [k for k in secs if {(b["stage"], b["what"]): b["count"] for b in _bills.get(k, [])}
+             != dict(_bill_of(secs[k]))]
+check("the TM bill matches the movesets in every run, core options included",
+      set(_bills) == set(secs) and not _bill_bad, str(_bill_bad[:4]))
+# The rules on their own: evolving keeps a move, dropping it costs a copy to get it
+# back, and Dig is free once (Cerulean) and bought after that.
+def _toy(*rows):
+    per = {}
+    for st, sp, *mvs in rows:
+        per.setdefault(str(st), {"team": []})["team"].append(
+            {"species": "SPECIES_" + sp, "moves": [{"name": n, "src": "TM"} for n in mvs]})
+    return [(b["stage"], b["what"], b["count"])
+            for b in EC.tm_ledger(per, EC._tm_supply(_TM.extract()))[0]]
+check("a TM move is billed once through evolution and again when re-taught",
+      _toy((16, "CHARMELEON", "Iron Tail"), (17, "CHARIZARD", "Iron Tail")) == [(16, "Iron Tail", 1)]
+      and _toy((16, "SNORLAX", "Ice Beam"), (17, "SNORLAX", "Shadow Ball"), (18, "SNORLAX", "Ice Beam"))
+      == [(16, "Ice Beam", 1), (17, "Shadow Ball", 1), (18, "Ice Beam", 1)]
+      and _toy((16, "DUGTRIO", "Dig"), (17, "NIDOKING", "Dig")) == [(17, "Dig", 1)])
+# Porygon waits until after the League: listed on its own, in no bill, and suggested
+# by no bench, encounter or one-pick list before then (and by no party).
+_late = {E.SPECIES[sp]["name"] for sp in EC.ENDGAME_ONLY}
+_late_seen = [("bench", k, st) for k, per in
+              [*_pl["sections"].items(), *(("core", {f"{s}{i}": o["s"] for s, os_ in by.items()
+                                                     for i, o in enumerate(os_)})
+                                           for by in _pl.get("coreOptions", {}).values())]
+              for run in per.values() for st, sec in run.items()
+              for b in sec["bench"] if _pool[b[0]] in _late and int(st) <= 32]
+_late_seen += [("encounter", e["id"]) for e in _pl["encounters"] if e["st"] <= 32
+               and any(_pool[r[0]] in _late for r in
+                       e.get("team", []) + [b for c in e.get("cnt", []) for b in c[5]])]
+_late_seen += [("choice", c["id"]) for cs in _pl["choices"].values() for c in cs
+               if c["best"] in _late or any(r["name"] in _late for r in c["rows"])]
+_late_seen += [("party", k, st) for k, per in secs.items() for st, sec in per.items()
+               if sec and int(st) <= 32 and any(t["name"] in _late for t in sec["team"])]
+check("Porygon is an endgame purchase, suggested nowhere before the League",
+      _late == {"Porygon"} == {p["what"] for p in _econ["endgame"]}
+      and not any(p["what"] in _late for p in _econ["fixed"])
+      and all(p["stage"] > 32 for p in _econ["endgame"]) and not _late_seen, str(_late_seen[:4]))
 
 # ------------------------------------------------------------------ danger radar
 # Every fight step carries a risk reading (worst single hit as % of the mon's HP,
