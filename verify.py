@@ -2625,6 +2625,21 @@ _wipes = [(sk, int(st), sec["unanswered"])
           for sk, per in raw["sections"].items()
           for st, sec in per.items()
           if sec and sec.get("unanswered", 0) > 0]
+# The party is chosen by the score each build step gives it, so that score must be the
+# fight the section really gets. Where the finished party is exactly the one the build
+# chose, and every field move was already known, nothing may change between the two: a
+# Nidoking scored with Dig and sent out with the Cut it can't be rid of (stuck_hms) took
+# a clearing party to a 17-foe wipe.
+_est_gap = [(sk, int(st), (_last["failed"], _last["faints"]), (sec["unanswered"], sec["faints"]))
+            for sk, per in raw["sections"].items() for st, sec in per.items()
+            if sec and sec.get("buildOrder")
+            and all("added" in b for b in sec["buildOrder"])
+            and {b["added"] for b in sec["buildOrder"]} == {t["name"] for t in sec["team"]}
+            and all(h.get("how") == "known" for h in sec.get("hms", []))
+            for _last in [sec["buildOrder"][-1]]
+            if (_last["failed"], _last["faints"]) != (sec["unanswered"], sec["faints"])]
+check("a party fights its section as the build scored it, held HM moves included",
+      not _est_gap, f"{len(_est_gap)}: {_est_gap[:4]}")
 check("every stage clears without a full party wipe at its recommended level",
       not _wipes, str(sorted(_wipes, key=lambda x: -x[2])[:6]))
 

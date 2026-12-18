@@ -689,11 +689,16 @@ def threat(opp, pm, badges):
     return hit
 
 # ------------------------------------------------------------------ movesets
-def choose_moveset(pm, pool, opponents, badges):
+def choose_moveset(pm, pool, opponents, badges, keep=()):
     """Greedily pick the 4 moves that most reduce total turns across everything
-    this section throws at you. Submodular, so greedy is near-optimal."""
+    this section throws at you. Submodular, so greedy is near-optimal. `keep` are
+    moves it can't be rid of (an HM before the Move Deleter): they hold their slots
+    and the rest are picked around them, so the party is scored with the moves it
+    will really fight with."""
+    keep = list(keep)[:4]
     scored = []
     for mv in pool:
+        if mv in keep: continue
         tot = 0.0
         for opp in opponents:
             d = O.scalar_damage(pm, opp, mv, badges) * (E.MOVES[mv]["accuracy"] or 100) / 100
@@ -701,13 +706,17 @@ def choose_moveset(pm, pool, opponents, badges):
         if tot > 0: scored.append((tot, mv))
     scored.sort(reverse=True)
     shortlist = [m for _, m in scored[:14]]
-    if not shortlist: return []
+    if not shortlist: return keep
     # each move's own damage output, to break near-ties in the greedy below toward
     # the stronger attack rather than the higher-PP one
     base = {m: t for t, m in scored}
     n_opp = max(1, len(opponents))
 
-    chosen, best_dpt = [], {id(o): 0.0 for o in opponents}
+    chosen, best_dpt = list(keep), {id(o): 0.0 for o in opponents}
+    for mv in keep:
+        for o in opponents:
+            d = O.scalar_damage(pm, o, mv, badges) * (E.MOVES[mv]["accuracy"] or 100) / 100
+            best_dpt[id(o)] = max(best_dpt[id(o)], min(d, o["stats"]["hp"]))
     while len(chosen) < 4 and shortlist:
         gain_best, pick, newbest = -1, None, None
         for mv in shortlist:
@@ -2906,7 +2915,7 @@ def solve_section(stage, encs, starter, avail, tm_value=None, carry=None, moon_u
         lv = own.get(sp, level)
         pm = O.player_mon(sp, lv)
         pool = O.move_pool(sp, lv, stage)
-        mvs = choose_moveset(pm, pool, opponents, badges)
+        mvs = choose_moveset(pm, pool, opponents, badges, keep=stuck_hms(sp, stage))
         if not mvs: continue
         if stage == TAC.LEAGUE_STAGE:
             mvs = league_moveset(pm, mvs, stage, opponents, badges)
