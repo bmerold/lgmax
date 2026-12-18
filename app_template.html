@@ -3237,40 +3237,63 @@ const flyBy = (d, h) => {
 /* d.em = [[move, who does it until the route hands the section's own carrier over, or all
    along where the section has none, section it was caught in or 0 if it has carried or fought
    already, 0 a member / 1 only along for this / 2 a member whose moves here leave it out, stop
-   of its last use, town whose PC it comes out of or 0, [stop, town, member to take out then or
-   -1] it goes back in or 0, 1 the next section wants it too]] (field_moves.py) */
+   of its last use, town whose PC it comes out of or 0, [stop or -1 for a later section's,
+   town, [member to take out then as you have it, as the section calls it] or -1, section] it
+   goes back in or 0, 1 the next section wants it too, what you call it at its first use or -1,
+   [stop it joins at, place in d.pp it takes or -1 for its own, fill-in it keeps in the PC or
+   -1, 1 that fill-in comes in with the party / 0 it is in the PC already] or 0, what you call the section's own carrier when it joins or -1]] (field_moves.py)
+   d.ch = the same rows for a helper an earlier section left in the party until a PC in this
+   one, with [11] the section it helped in */
 const earlyMove = (d, h) => (d.em || []).find(e => e[0] === h[0]);
+const helperRows = d => [...(d && d.em || []), ...(d && d.ch || [])];
+/* the fill-in a helper keeps in the PC while it has the seat */
+const leftOut = e => e[9] && e[9][2] !== -1 ? e[9][2] : -1;
+/* a Pokémon as you have it, with the section's name for it where that differs */
+const asNamed = (name, as) => `<b>${esc(str(name))}</b>${str(name) === str(as) ? "" : ` (your ${esc(str(as))})`}`;
+/* the stop a helper goes back in the PC at; one that rides into a later section leaves after the last */
+const helpBackStop = (d, e) => e[6][0] < 0 ? secStops(d).length - 1 : e[6][0];
 /* what to do about one of them as the section starts; "" for a member that simply knows it */
 function helpText(d, e){
-  const [mv, name, caught, role, last, take, , keep] = e, move = esc(str(mv)), who = `<b>${esc(str(name))}</b>`;
+  const out = leftOut(e) === -1 ? "" : `${e[9][0] ? "When it joins, put" : e[9][3] ? "Put" : "Leave"} <b>${esc(str(leftOut(e)))}</b> in the PC to make room for it.`;
+  const start = e[11] ? `<b>${esc(str(e[1]))}</b> is still in your party from section ${e[11]}, where it carried ${esc(str(e[0]))}.`
+    : helpStart(d, e);
+  return [start, out].filter(Boolean).join(" ");
+}
+/* the same without the fill-in it keeps in the PC */
+function helpStart(d, e){
+  const [mv, name, caught, role, last, take, , keep, now, , ours] = e, move = esc(str(mv)), who = asNamed(str(now) ? now : name, name);
   const own = (d.hm || []).find(h => h[0] === mv), says = [];
   if (own && own[2] !== name) says.push(`${caught ? `Teach ${move} to the ${who} you caught in section ${caught}, and use it` : `Use ${who} for ${move}`
-    } until <b>${esc(str(own[2]))}</b> joins.`);
+    } until ${asNamed(str(ours) ? ours : own[2], own[2])} joins.`);
   else if (role === 1) says.push(`${caught ? `Teach ${move} to the ${who} you caught in section ${caught}` : `${who} is here only for ${move}`}.`);
   if (role === 2) says.push(`Keep ${move} on ${who} until you have done ${esc(stopName(secStops(d)[last]))}: the moves shown for it are for after that.`);
+  const kept = !take && role === 1 && !(d.si && d.si[9]);
   if (take) says.push(`Take ${who} out of the PC in <b>${esc(prettyMap(take))}</b>.`);
-  else if (role === 1 && !(d.si && d.si[9])) says.push("It is already in your party, so keep it there.");
-  if (keep) says.push("The next section needs it too.");
+  else if (kept) says.push(`It is already in your party, so keep it there${keep ? ", into the next section too" : ""}.`);
+  if (keep && !kept) says.push("Keep it in your party into the next section.");
   return says.join(" ");
 }
 function helpBackText(d, e, where){
-  const [stop, town, out] = e[6];
-  return `At the Pokémon Center in <b>${esc(prettyMap(town))}</b>${where ? `, at ${esc(stopName(secStops(d)[stop]))}` : ""}, put <b>${
-    esc(str(e[1]))}</b> in the PC${out === -1 ? "" : ` and take <b>${esc(str(out))}</b> out`}.`;
+  const [stop, town, out, sec] = e[6], fill = leftOut(e);
+  const take = out !== -1 ? asNamed(out[0], out[1]) : fill !== -1 && stop >= 0 ? `<b>${esc(str(fill))}</b>` : "";
+  return `${stop < 0 ? `In section ${sec}, at` : "At"} the Pokémon Center in <b>${esc(prettyMap(town))}</b>${
+    where && stop >= 0 ? `, at ${esc(stopName(secStops(d)[stop]))}` : ""}, put <b>${
+    esc(str(e[1]))}</b> in the PC${take && ` and take ${take} out`}.`;
 }
 const earlyNote = (d, h) => {
   const e = earlyMove(d, h), says = e ? [helpText(d, e), e[6] ? helpBackText(d, e, true) : ""].filter(Boolean) : [];
   return says.length ? `<p class="note kitnote">${says.join(" ")}</p>` : "";
 };
 /* the same for one stop: what to do at the section's first one, and where a helper goes back */
-const helpLines = (d, st, back) => (d && d.em || []).flatMap(e => {
+const helpLines = (d, st, back) => helperRows(d).flatMap(e => {
   const at = secStops(d).indexOf(st);
-  return back ? (e[6] && e[6][0] === at ? [helpBackText(d, e, false)] : []) : at === 0 ? [helpText(d, e)] : [];
+  return back ? (e[6] && helpBackStop(d, e) === at ? [helpBackText(d, e, false)] : []) : at === 0 ? [helpText(d, e)] : [];
 }).filter(Boolean);
 const listOf = xs => xs.length < 2 ? xs.join("") : xs.slice(0, -1).join(", ") + " and " + xs[xs.length - 1];
 const partyMoves = (d, st) => d && d.si ? d.si[11].filter(e => e[0] === secStops(d).indexOf(st)) : [];
 /* who is in the party at a stop: on the way there before its PC visit ("before"), after
-   it ("pc"), or once the stop is done ("done") */
+   it ("pc"), or once the stop is done ("done"); "boxed" (helperSeats) never comes with a
+   stand-in */
 function partyAt(d, st, when){
   const at = secStops(d).indexOf(st), party = new Set(d.si[9]);
   for (const [stop, how, , ins, outs] of d.si[11]){
@@ -3284,10 +3307,25 @@ function partyAt(d, st, when){
 /* the six-slot plan; while a stand-in is needed, the party as it really is at that point */
 function seatPlan(d, st, when){
   const pp = (d && d.pp) || [];
+  if (d && st && !(d.si && d.si[9])) return helperSeats(d, pp, st, when);
   if (!d || !d.si || !d.si[9] || !st) return pp;
   const bird = d.si[0], party = [...partyAt(d, st, when)];
   const seat = n => n === bird ? [n, 3, [], 0, 0, -1] : pp.find(p => p[0] === n) || [n, 2, [], 0, 0, -1];
   return party.map(seat).sort((a, b) => (a[1] === 2) - (b[1] === 2));
+}
+/* the plan with each field-move helper (d.em) in a seat from the stop it joins at until it
+   goes back in the PC (playNodes marks the nodes after that one "boxed") */
+function helperSeats(d, pp, st, when){
+  const at = secStops(d).indexOf(st), out = pp.slice();
+  for (const e of helperRows(d)){
+    const seat = e[9];
+    if (!seat || at < seat[0]) continue;
+    const back = e[6] ? helpBackStop(d, e) : Infinity;
+    if (at > back || (at === back && when === "boxed")) continue;
+    const row = [str(e[8]) ? e[8] : e[1], 1, [e[0]], 0, 0, -1];
+    if (seat[1] < 0) out.push(row); else out[seat[1]] = row;
+  }
+  return out;
 }
 /* one party change as a sentence; `where` false leaves out which stop it comes before */
 function partyMoveText(d, e, sid, where){
@@ -4001,13 +4039,16 @@ function playNodes(L, d){
     // shopping belongs where the walk goes through Celadon, an extra trip to the flight it precedes
     const shop = walked.find(n => n.map === "CeladonCity") || mine[mine.length - 1];
     const there = swap && mine.indexOf(walked.find(n => n.map === swap[2]) || walked[0]);
-    // a field-move helper goes back in the PC where the walk reaches its town
-    (d.em || []).filter(e => e[6] && secStops(d)[e[6][0]] === st).forEach(e => {
-      const n = walked.find(n => n.map === e[6][1]) || mine[mine.length - 1];
+    // a field-move helper goes back in the PC where the walk reaches its town, and leaves
+    // the party strip after that (helperSeats)
+    let boxedAt = Infinity;
+    helperRows(d).filter(e => e[6] && secStops(d)[helpBackStop(d, e)] === st).forEach(e => {
+      const n = (e[6][0] >= 0 && walked.find(n => n.map === e[6][1])) || mine[mine.length - 1];
       (n.help = n.help || []).push(helpBackText(d, e, false));
+      if (e[6][0] >= 0) boxedAt = Math.min(boxedAt, mine.indexOf(n));
     });
     mine.forEach((n, j) => {
-      n.when = n.t === "stop" ? "done" : swap && j >= there ? "pc" : "before";
+      n.when = j > boxedAt ? "boxed" : n.t === "stop" ? "done" : swap && j >= there ? "pc" : "before";
       n.buyTrip = n.t === "fly" && j === 0;
       n.buyHere = n === shop;
       n.moves = moves.filter(e => e[1] ? n.t === "stop" : j === there);
@@ -4214,7 +4255,7 @@ function renderPlay(){
     ? railSection(atStart ? "Flying" : "Change your party", `<div class="po-desc"><div class="po-body">${
         atStart ? standInList(ctx.d, PLAY.sec) : moves.join(" ")}</div></div>`) : "";
   // who does a field move the section's own carrier can't yet: at its start, and going back
-  const help = [...(atStart ? (ctx.d.em || []).map(e => helpText(ctx.d, e)) : []), ...(node && node.help || [])].filter(Boolean);
+  const help = [...(atStart ? helperRows(ctx.d).map(e => helpText(ctx.d, e)) : []), ...(node && node.help || [])].filter(Boolean);
   const helpHtml = help.length
     ? railSection("Field moves", `<div class="po-desc"><div class="po-body">${help.join(" ")}</div></div>`) : "";
   // who holds the Amulet Coin: the whole section's plan at its start, then each fight's
@@ -4272,6 +4313,10 @@ function renderPlayTeam(ctx){
     if (role === 3){
       body = `<span class="pt-mv"><span class="pt-m">Fly</span><span class="pt-role">stand-in: only flies</span></span>`;
       title = `${nm} — carries Fly until one of your six can; it never fights`;
+    } else if (role === 1 && !t){
+      // a field-move helper from outside the section's party (helperSeats)
+      body = `<span class="pt-mv">${hms.map(m => `<span class="pt-m">${esc(m)}</span>`).join("")}<span class="pt-role">field moves only this stretch</span></span>`;
+      title = `${nm} — carried for ${hms.join(" + ")}; it never fights here`;
     } else if (t){
       body = `<span class="pt-mv">${mvRows(t[9] || [])}${role === 1
         ? `<span class="pt-role">field moves only this stretch</span>` : ""}</span>`;
@@ -4306,7 +4351,7 @@ function renderPlayTeam(ctx){
       <span class="pt-left">
         ${spr ? `<img src="data:image/png;base64,${spr}" alt="${esc(nm)}">`
               : `<span style="font-size:26px">◓</span>`}
-        <span class="pt-l">${esc(nm)}${role >= 2 ? "" : " · L" + lvl}</span>${tag}
+        <span class="pt-l">${esc(nm)}${role >= 2 || !lvl ? "" : " · L" + lvl}</span>${tag}
       </span>
       ${body}</span>`;
   }).join("") || `<span class="note" style="padding:6px">no party needed on this stretch</span>`;
