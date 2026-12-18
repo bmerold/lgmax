@@ -104,7 +104,8 @@ def plan(result, route, avail, names, pc_on_walk):
               sent to the PC meanwhile, to take out then, or None
 
     `carried` is {stage: [{by, species, move, from, back, boxed, joins}]}: a helper whose
-    `back` falls in a later section, which that section starts with in the party.
+    `back` falls in a later section, which that section (and any between) starts with in the
+    party.
 
     First choice is a member that knows the move; then whoever last carried it, who keeps
     it a little longer; then the commonest wild catch so far that can learn it."""
@@ -190,11 +191,13 @@ def plan(result, route, avail, names, pc_on_walk):
             if not x["back"] or x["back"][2] not in run: continue
             then = x["back"][2]
             x["boxed"] = boxed(then, x["back"][0])
-            if then != stage:
-                # it is still in the party when that section starts, so that section says so
-                carried.setdefault(then, []).append({
+            # it is still in the party when each later section up to that one starts, so
+            # each says so (one with no PC on the way carries it through)
+            for s in (s for s in order if stage < s <= then):
+                carried.setdefault(s, []).append({
                     "by": x["now"] or x["by"], "species": x["species"], "move": mv_of[id(x)],
-                    "from": stage, "back": x["back"], "boxed": x["boxed"], "joins": 0})
+                    "from": stage, "back": x["back"], "boxed": x["boxed"] if s == then else None,
+                    "joins": 0})
     return out, carried
 
 

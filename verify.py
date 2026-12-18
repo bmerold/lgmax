@@ -2200,13 +2200,20 @@ def _unexplained(rows, pp):
         came = collections.Counter(now) - collections.Counter(was)
         bad += [(k, _pool[n]) for n in gone + came if n not in told]
     return bad
-_misnamed, _no_strip, _no_box, _no_carry, _unexplained_strip = [], [], [], [], []
+_misnamed, _no_strip, _no_box, _no_carry, _unexplained_strip, _wrong_verb = [], [], [], [], [], []
+def _boxed_ok(per_stage, back):
+    """The member a full party sent to the PC, named [as you have it, as the section calls
+    it]: the section it goes back in fields it, and handed it over in the first form."""
+    _sec = per_stage.get(str(back[3])) or {"team": []}
+    _as, _now = _pool[back[2][1]], _pool[back[2][0]]
+    _r = C.line_root(_names[_as])
+    return _as in {t["name"] for t in _sec["team"]} and _now in (_forms_at(_r, back[3]) or ())
 def _pp_role_of(row): return {C.line_root(_names[_pool[p[0]]]): p[1] for p in row.get("pp", [])}
 for run, per_stage in secs.items():
     _part = run.split("/")
     _packed = (_pl["coreOptions"][_part[1]][_part[2]][int(_part[0][4:])]["s"] if run.startswith("core")
                else _pl["sections"][_part[0]][_part[1]])
-    _fielded, _order = {}, sorted(int(k) for k, x in per_stage.items() if x)
+    _fielded, _order, _came_with = {}, sorted(int(k) for k, x in per_stage.items() if x), set()
     for stg in _order:
         sec, row = per_stage[str(stg)], _packed[str(stg)]
         _help = {_pool[x[0]]: x for x in row.get("em", [])}
@@ -2225,30 +2232,37 @@ for run, per_stage in secs.items():
             _ok = (_forms_at(_root, stg) or {_team.get(_root) or _fielded.get(_root)} - {None}
                    or ({_shown} if _caught_as.get(_shown, _at) < _at else set()))
             if _shown not in _ok: _misnamed.append((run, stg, mv, _shown, sorted(_ok)))
-            _out = _x[6] and _x[6][2]
-            if _out and _out != -1:
-                _r = C.line_root(_names[_pool[_out[1]]])
-                if _pool[_out[1]] != _team.get(_r) or _pool[_out[0]] not in (_forms_at(_r, stg) or ()):
-                    _misnamed.append((run, stg, mv, "boxed", [_pool[n] for n in _out]))
+            if _x[6] and _x[6][2] != -1 and not _boxed_ok(per_stage, _x[6]):
+                _misnamed.append((run, stg, mv, "boxed", [_pool[n] for n in _x[6][2]]))
             if _x[3] != 1 or _told: continue
             if not _x[9] and _pp_role.get(_root) not in (0, 1):
                 _no_strip.append((run, stg, mv, _shown))
             if not (_x[6] or _x[7]) and stg != _order[-1]: _no_box.append((run, stg, mv, _shown))
             if _x[6] and _x[6][0] < 0:
-                # it rides into a later section: that one seats it until the PC it goes back at
-                _then = _packed[str(_x[6][3])]
-                _ride = [c for c in _then.get("ch", []) if c[11] == stg and c[0] == _x[0]]
-                if (len(_ride) != 1 or _ride[0][6][0] < 0 or _then.get("si") and _then["si"][9]
-                        or _pool[_ride[0][1]] != _shown
-                        or not _ride[0][9] and _pp_role_of(_then).get(_root) not in (0, 1)):
-                    _no_carry.append((run, stg, mv, _shown, _x[6][3]))
+                # it rides into a later section: that one, and any between with no PC, seats
+                # it until the PC it goes back at
+                _via = [s2 for s2 in _order if stg < s2 <= _x[6][3]]
+                if not _via or _via[-1] != _x[6][3]: _no_carry.append((run, stg, mv, _shown, _x[6][3]))
+                for s2 in _via:
+                    _then = _packed.get(str(s2)) or {}
+                    _ride = [c for c in _then.get("ch", []) if c[11] == stg and c[0] == _x[0]]
+                    if (len(_ride) != 1 or (_ride[0][6][0] < 0) != (s2 != _x[6][3])
+                            or _then.get("si") and _then["si"][9] or _pool[_ride[0][1]] != _shown
+                            or not _ride[0][9] and _pp_role_of(_then).get(_root) not in (0, 1)):
+                        _no_carry.append((run, stg, mv, _shown, s2))
         for _c in row.get("ch", []):
-            _out = _c[6][2]
-            if _out != -1:
-                _r = C.line_root(_names[_pool[_out[1]]])
-                if _pool[_out[1]] != _team.get(_r) or _pool[_out[0]] not in (_forms_at(_r, stg) or ()):
-                    _misnamed.append((run, stg, "carried", "boxed", [_pool[n] for n in _out]))
+            if _c[6][2] != -1 and not _boxed_ok(per_stage, _c[6]):
+                _misnamed.append((run, stg, "carried", "boxed", [_pool[n] for n in _c[6][2]]))
         _rows = row.get("em", []) + row.get("ch", [])
+        # a fill-in the helper keeps out is "put" in the PC if it comes in with the party
+        for _e in _rows:
+            if _e[9] and _e[9][2] != -1 and not _e[9][0]:
+                _in = C.line_root(_names[_pool[_e[9][2]]]) in _came_with
+                if _e[9][3] != int(_in): _wrong_verb.append((run, stg, _pool[_e[9][2]], "put" if _in else "leave"))
+        _came_with = ({C.line_root(t["species"]) for t in sec["team"]}
+                      | {C.line_root(_names[_pool[p[0]]]) for p in row.get("pp", [])})
+        _came_with -= {C.line_root(_names[_pool[_e[9][2]]]) for _e in _rows
+                       if _e[9] and _e[9][2] != -1 and not (_e[6] and _e[6][0] >= 0)}
         if len(_pp) + sum(1 for x in _rows if x[9] and x[9][1] < 0) > 6:
             _no_strip.append((run, stg, "seven seats"))
         if not _told and (_bad := _unexplained(_rows, [p[0] for p in row.get("pp", [])])):
@@ -2264,6 +2278,8 @@ check("a helper told to go back in a later section's PC sits in that section's s
       not _no_carry, f"{len(_no_carry)}: {_no_carry[:4]}")
 check("every change Play's party strip makes from stop to stop is one a guide line explains",
       not _unexplained_strip, f"{len(_unexplained_strip)}: {_unexplained_strip[:3]}")
+check("a fill-in a helper keeps out is put in the PC if it comes in with the party, else left there",
+      not _wrong_verb, f"{len(_wrong_verb)}: {_wrong_verb[:4]}")
 # Each of Oak's aides hands his item over only at a number of caught species (his
 # scripts.inc, compared with GetPokedexCount). Count what each run has by his stop: the
 # route's catch stops, gifts and trades, plus the evolutions of the parties fielded before.

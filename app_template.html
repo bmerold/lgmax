@@ -3241,7 +3241,7 @@ const flyBy = (d, h) => {
    town, [member to take out then as you have it, as the section calls it] or -1, section] it
    goes back in or 0, 1 the next section wants it too, what you call it at its first use or -1,
    [stop it joins at, place in d.pp it takes or -1 for its own, fill-in it keeps in the PC or
-   -1] or 0, what you call the section's own carrier when it joins or -1]] (field_moves.py)
+   -1, 1 that fill-in comes in with the party / 0 it is in the PC already] or 0, what you call the section's own carrier when it joins or -1]] (field_moves.py)
    d.ch = the same rows for a helper an earlier section left in the party until a PC in this
    one, with [11] the section it helped in */
 const earlyMove = (d, h) => (d.em || []).find(e => e[0] === h[0]);
@@ -3254,7 +3254,7 @@ const asNamed = (name, as) => `<b>${esc(str(name))}</b>${str(name) === str(as) ?
 const helpBackStop = (d, e) => e[6][0] < 0 ? secStops(d).length - 1 : e[6][0];
 /* what to do about one of them as the section starts; "" for a member that simply knows it */
 function helpText(d, e){
-  const out = leftOut(e) === -1 ? "" : `${e[9][0] ? "When it joins, put" : "Leave"} <b>${esc(str(leftOut(e)))}</b> in the PC to make room for it.`;
+  const out = leftOut(e) === -1 ? "" : `${e[9][0] ? "When it joins, put" : e[9][3] ? "Put" : "Leave"} <b>${esc(str(leftOut(e)))}</b> in the PC to make room for it.`;
   const start = e[11] ? `<b>${esc(str(e[1]))}</b> is still in your party from section ${e[11]}, where it carried ${esc(str(e[0]))}.`
     : helpStart(d, e);
   return [start, out].filter(Boolean).join(" ");
