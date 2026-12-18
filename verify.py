@@ -555,16 +555,22 @@ check("no section claims a Teleport carrier while Teleport is disabled",
 # same stage, so they're legal at their pickup stage.
 _HM_MOVE_KEY = {"Fly": "FLY", "Cut": "CUT", "Surf": "SURF", "Strength": "STRENGTH",
                 "Flash": "FLASH", "Rock Smash": "ROCK_SMASH", "Waterfall": "WATERFALL"}
-_hm_early = []
-for _sk, _per in raw["sections"].items():
-    for _st, _sec in _per.items():
-        if not _sec:
-            continue
-        for _m in _sec.get("team", []):
-            for _mv in _m.get("moves", []):
-                _hm = _HM_MOVE_KEY.get(_mv.get("name"))
-                if _hm and int(_st) < P.HM_STAGE[_hm]:
-                    _hm_early.append((_sk, int(_st), _m["species"], _mv["name"]))
+# A badge gates an HM's field use, not its battle use, so a Pokemon that learns the
+# move by its own level-up may carry it (src/data/pokemon/level_up_learnsets.h: Seaking
+# learns Waterfall at 41). A copy only the HM can teach stays gated.
+import optimize as _O
+def _hm_too_early(sp, level, name, st):
+    _hm = _HM_MOVE_KEY.get(name)
+    return bool(_hm and st < P.HM_STAGE[_hm]
+                and "MOVE_" + _hm not in _O.levelup_known(sp, level, av))
+check("an HM move before its HM is allowed only by the Pokemon's own level-up",
+      not _hm_too_early("SPECIES_SEAKING", 41, "Waterfall", 23)
+      and _hm_too_early("SPECIES_SEAKING", 40, "Waterfall", 23)
+      and _hm_too_early("SPECIES_LAPRAS", 41, "Waterfall", 23))
+_hm_early = [(_sk, int(_st), _m["species"], _mv["name"])
+             for _sk, _per in raw["sections"].items() for _st, _sec in _per.items() if _sec
+             for _m in _sec.get("team", []) for _mv in _m.get("moves", [])
+             if _hm_too_early(_m["species"], _m["level"], _mv.get("name"), int(_st))]
 check("no party carries an HM move before that HM is usable",
       not _hm_early, str(_hm_early[:4]))
 
