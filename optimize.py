@@ -8,13 +8,14 @@ Ruleset: natural playthrough levels (no grinding), no in-battle items.
 Two-phase for speed: a cheap scalar pass ranks every candidate, then the exact
 Gen 3 damage distribution and turn DP run only on the finalists.
 """
-import json, os, math
+import collections, json, os, math
 from collections import defaultdict
 import engine as E
 import progression as P
 import build_graph as G
 import constraints as C
 import trainer_items as TI
+import training_cost as TC
 
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
 FINALISTS = 22          # how many candidates get the exact treatment
@@ -24,16 +25,85 @@ AVG_ROLL = 0.925        # mean of the 85-100% damage roll
 
 # ------------------------------------------------------------------ move pools
 SCARCE_TM = {}     # move const -> {item, copies, ...}; set by the TM planner
-TM_OWNER = {}      # move const -> set of species allowed to know it
+TM_OWNER = {}      # move const -> line roots allowed to know it (a move survives evolution)
 
 def set_tm_plan(scarce, owners):
     """Restrict single-use TM moves to their assigned holders."""
     SCARCE_TM.clear(); SCARCE_TM.update(scarce or {})
     TM_OWNER.clear()
-    TM_OWNER.update({m: set(v) for m, v in (owners or {}).items()})
+    TM_OWNER.update({m: {C.line_root(sp) for sp in v} for m, v in (owners or {}).items()})
     _pool_cache.clear()
 
+# line root -> {one-copy TM move taught this run: is it still in the moveset?}
+TAUGHT = {}
+# line root -> the form the run last fielded, and the moves it was shown with
+FORM = {}
+KNOWN = {}
+# form -> the level it was first fielded at: from there on it learns as that form
+EVOLVED = {}
+# (line root, move) -> how many times the run has taught it since a shop sold it
+BOUGHT = collections.Counter()
+# line root -> the level-up moves it has passed up: learnt by then, but not in the moveset
+FORGOT = {}
+
+def remember_team(team, stage):
+    """Record a solved section's party, [(species, level, moves)], for the sections
+    after it: the form and moves each line has, the level-up moves it let go, and
+    which spent TMs are still with their Pokemon. Teaching one uses up the item
+    (ItemUseCB_TMHM, src/party_menu.c), so a move that leaves the moveset is gone, for
+    the line's evolved forms too. Only a full moveset pushes one out: with a slot
+    free, sections.keep_known has already put it back. The measuring passes have no
+    owner plan and leave every TM open, so they record nothing. That includes forms:
+    those passes only price TMs and pick the one-time choices, and no guide shows
+    their parties."""
+    if not TM_OWNER: return
+    for species, level, moves in team:
+        line, own = C.line_root(species), own_moves(species, level, stage)
+        EVOLVED.setdefault(species, level)
+        BOUGHT.update((line, mv) for mv in moves
+                      if sold(mv, stage) and mv not in own and mv not in KNOWN.get(line, ()))
+        rec = {mv: mv in moves for mv in TAUGHT.get(line, {})}
+        rec.update({mv: True for mv in moves if mv in SCARCE_TM and mv not in own})
+        TAUGHT[line] = rec
+        FORM[line], KNOWN[line] = species, tuple(moves)
+        FORGOT[line] = frozenset(_levelup_pool(species, level, stage)) - set(moves)
+    _pool_cache.clear()
+
+def memory():
+    """The record so far, to hand back to set_memory."""
+    return dict(TAUGHT), dict(FORM), dict(FORGOT), dict(KNOWN), dict(EVOLVED), dict(BOUGHT)
+
+def set_memory(taught=(), form=(), forgot=(), known=(), evolved=(), bought=()):
+    """Put the record back to an earlier point of the run (none starts a new one)."""
+    TAUGHT.clear(); TAUGHT.update(taught)
+    FORM.clear(); FORM.update(form)
+    FORGOT.clear(); FORGOT.update(forgot)
+    KNOWN.clear(); KNOWN.update(known)
+    EVOLVED.clear(); EVOLVED.update(evolved)
+    BOUGHT.clear(); BOUGHT.update(bought)
+    _pool_cache.clear()
+
+SHOP_TM = {}       # move -> the section a shop first sells its TM in
+# The shop copies this solve may teach, as {(line root, move): [sections]}, or None for
+# all of them, and the last section each line uses a move in (budget.settle sets both)
+STORE = None
+LAST_USE = {}
+
+def set_store(copies, last_use=()):
+    global STORE
+    STORE = None if copies is None else dict(copies)
+    LAST_USE.clear(); LAST_USE.update(last_use)
+    _pool_cache.clear()
+
+def sold(move, stage):
+    """Whether a shop sells this move's TM by `stage`."""
+    return SHOP_TM.get(move, 99) <= stage
+
 def tm_allowed(move, species, stage=None):
+    if STORE is not None and stage is not None and sold(move, stage):
+        line = C.line_root(species)            # known already, or a copy paid for by now
+        return (move in KNOWN.get(line, ())
+                or BOUGHT[line, move] < sum(st <= stage for st in STORE.get((line, move), ())))
     rec = SCARCE_TM.get(move)
     if rec is None: return True                # HM, shop-only TM, or a level-up move
     ss = rec.get("shopStage")
@@ -41,9 +111,9 @@ def tm_allowed(move, species, stage=None):
         return True                            # buyable again -- no owner needed
     owners = TM_OWNER.get(move)
     if owners is None: return True             # no plan in force yet
-    return species in owners
-
-MOVE_MANIAC_STAGE = 28   # Two Island; relearns any level-up move for a mushroom
+    if TAUGHT.get(C.line_root(species), {}).get(move) is False:
+        return False                           # taught, then dropped: the copy is spent
+    return C.line_root(species) in owners
 
 def _avail():
     if not _AVAIL_CACHE:
@@ -65,11 +135,16 @@ def _levelup_pool(species, level, stage):
     crowded out by the time you catch it (a wild Dugtrio's Tri Attack) is
     simply gone. From there it learns each new move as it levels, by whatever
     form is active at that level, so an evolved form's level-1-only moves
-    (Gyarados's Thrash) never appear either. Only the Two Island Move Maniac
-    (stage 28) restores any of it."""
-    if stage >= MOVE_MANIAC_STAGE:
-        return E.learnable_by(species, level)
-    av = _avail()
+    (Gyarados's Thrash) never appear either. The Two Island Move Maniac could restore
+    one, but he takes a Big Mushroom or two Tiny ones per move
+    (data/maps/TwoIsland_House/scripts.inc) and the route finds a single Big one
+    (Pokemon Tower 5F), so no plan counts on him: that one is the player's to spend."""
+    return levelup_known(species, level, _avail(), EVOLVED)
+
+def levelup_known(species, level, av, evolved=()):
+    """_levelup_pool against a given availability (`av`, full_availability's records),
+    with `evolved` the run's form -> level first fielded. The grind simulator calls it
+    once per version, before any run exists."""
     global _TO_HOP
     if _TO_HOP is None:
         _TO_HOP = {}
@@ -94,12 +169,16 @@ def _levelup_pool(species, level, stage):
             in_battle = False
             if P.evo_delay(frm, cur):      # a held stone/trade waits for its move
                 join, in_battle = max(join, P.evo_delay(frm, cur)), True
+            # the section's level is only a guess: a party that fielded it lower has
+            # an evolved Pokemon from that level on
+            join = min(join, dict(evolved).get(cur, join) + 1)
         chain.append((cur, join, in_battle))
         cur = frm
     chain.reverse()          # caught base first
     base = chain[0][0]
-    catch_stage = (av.get(base) or {}).get("stage", stage)
-    catch_lvl = P.STAGE_BY_ID.get(catch_stage, {}).get("level", 1)
+    # at its own level, not the section's, and no higher than it is fielded at: a
+    # Voltorb caught at 16 has yet to learn Spark (21)
+    catch_lvl = min(TC.obtained_level(base, av), level)
     # the initial moveset on capture -- the game's last-four-at-catch walk
     out = list(E.default_moveset(base, catch_lvl))
     # then every move learned as it levels from capture to `level`, by the
@@ -123,13 +202,13 @@ def move_pool(species, level, stage):
     key = (species, level, stage)
     if key in _pool_cache: return _pool_cache[key]
     moves = learnable(species, level, stage)
-    own = own_moves(species, level, stage)
+    own, taught = own_moves(species, level, stage), machine_moves(species, stage)
     dmg = []
     for mv in moves:
         m = E.MOVES.get(mv)
         if not m: continue
         if m["effect"] in E.UNUSABLE_EFFECTS: continue
-        if mv not in own and not tm_allowed(mv, species, stage): continue
+        if mv not in own and not (mv in taught and tm_allowed(mv, species, stage)): continue
         if m["power"] > 0 or m["effect"] in ("DRAGON_RAGE", "SONICBOOM",
                                              "LEVEL_DAMAGE", "PSYWAVE", "SUPER_FANG"):
             dmg.append(mv)
@@ -138,25 +217,25 @@ def move_pool(species, level, stage):
 
 def setup_pool(species, level, stage, is_setup):
     """The stat-boosting moves (tactics.is_setup) this species could know here."""
-    own = own_moves(species, level, stage)
+    own, taught = own_moves(species, level, stage), machine_moves(species, stage)
     return sorted(mv for mv in learnable(species, level, stage)
                   if mv in E.MOVES and is_setup(mv)
-                  and (mv in own or tm_allowed(mv, species, stage)))
+                  and (mv in own or mv in taught and tm_allowed(mv, species, stage)))
 
 def own_moves(species, level, stage):
     """Moves this specimen has without spending a TM: by level-up (as it actually
     levelled) and, from Two Island on, the move tutors. A single-copy TM's owner
     rule must not take these away -- an Alakazam learns Psychic by level whoever
-    holds TM29, and a Pikachu held to L26 keeps its own Thunderbolt."""
-    out = set(_levelup_pool(species, level, stage))
+    holds TM29, and a Pikachu held to L26 keeps its own Thunderbolt. One the run has
+    already let go (FORGOT) can come back only by a TM."""
+    out = set(_levelup_pool(species, level, stage)) - FORGOT.get(C.line_root(species), frozenset())
     if stage >= 28:
         out.update("MOVE_" + t for t in E.TUTOR.get(species, []))
     return out
 
-def learnable(species, level, stage):
-    """Every move this species could know at this point, damaging or not:
-    level-up moves learned by `level`, plus TMs/HMs/tutor moves obtainable by `stage`."""
-    moves = set(_levelup_pool(species, level, stage))
+def machine_moves(species, stage):
+    """The moves this species could be taught from the TMs and HMs found by `stage`."""
+    moves = []
     tms = G.tm_moves_by_stage(stage)
     for item in E.TMHM.get(species, []):
         const = "ITEM_" + item.split("_")[0] if item.startswith(("TM", "HM")) else None
@@ -171,9 +250,16 @@ def learnable(species, level, stage):
             # (tm_moves_by_stage) would teach it a stage early. Gate HMs on
             # HM_STAGE; ordinary TMs stay gated on the item.
             if stage >= P.HM_STAGE.get(mv.replace("MOVE_", ""), 99):
-                moves.add(mv)
+                moves.append(mv)
         elif mv in tms:
-            moves.add(mv)
+            moves.append(mv)
+    return moves
+
+def learnable(species, level, stage):
+    """Every move this species could know at this point, damaging or not:
+    level-up moves learned by `level`, plus TMs/HMs/tutor moves obtainable by `stage`."""
+    moves = set(_levelup_pool(species, level, stage))
+    for mv in machine_moves(species, stage): moves.add(mv)
     if stage >= 28:      # Move tutors live on Two Island (post-Blaine)
         for t in E.TUTOR.get(species, []):
             mv = "MOVE_" + t
@@ -419,6 +505,10 @@ UNCATCHABLE = {"SPECIES_MAROWAK"}   # the Pokemon Tower ghost is not obtainable 
 LATE_LEGENDS = {"SPECIES_ARTICUNO", "SPECIES_ZAPDOS", "SPECIES_MOLTRES"}
 
 ALLOW_TRADE = False
+# line root -> the stage whose walk first hands the line over (sections.handover). The
+# route catches where the hunt is cheapest, which can be stages after the line could
+# first be had: Grimer is on Celadon's super-rod table from 19, caught at 23.
+HANDED_STAGE = {}
 def set_allow_trade(on):
     """Whether the run is willing to trade. Off, the four trade evolutions
     (Alakazam, Machamp, Golem, Gengar) simply do not exist for it."""
@@ -436,10 +526,13 @@ def candidates(stage, allow_trade=None):
     out = []
     for sp, rec in AVAIL.items():
         gate = rec["stage"] + 1 if sp in LATE_LEGENDS else rec["stage"]
+        gate = max(gate, HANDED_STAGE.get(C.line_root(sp), 0))
         if gate > stage: continue
         if sp not in E.SPECIES: continue
         if not allow_trade and rec.get("requiresTrade"): continue
         if not C.allowed(sp): continue        # contradicts a one-time choice
+        # the run's own one has evolved: this form could only be a second catch
+        if C.evolves_into(sp, FORM.get(C.line_root(sp))): continue
         if sp in UNCATCHABLE and rec["kind"] == "static": continue
         out.append(sp)
     return out

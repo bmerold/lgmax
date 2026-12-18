@@ -217,12 +217,13 @@ def _tm_renewable(item):
     return bool(s and (s.get("copies") is None or s.get("repeatable")))
 
 
-def build_pool(species, level, stage, toggle):
-    """The moves this mon could grind with at `stage`: its level-up moves, every
-    HM it can field by now (reusable, so always offered), and TMs per `toggle`
-    (none / renewable-only / any). Damaging moves are picked from this by the
-    engine; teaching an HM or TM here models "give it a stronger attack to grind"."""
-    moves = set(E.learnable_by(species, level))
+def build_pool(species, level, stage, toggle, known):
+    """The moves this mon could grind with at `stage`: `known`, the level-up moves it
+    really has (optimize.levelup_known: no Move Maniac, no evolved form's moves before
+    it evolves), every HM it can field by now (reusable, so always offered), and TMs
+    per `toggle` (none / renewable-only / any). Damaging moves are picked from this by
+    the engine; teaching an HM or TM here models "give it a stronger attack to grind"."""
+    moves = set(known)
     for h, mv in _HM_MOVES:
         if P.HM_STAGE.get(h, 99) <= stage and HM.can_learn(species, mv):
             moves.add(mv)
@@ -240,7 +241,9 @@ def build_pool(species, level, stage, toggle):
             if toggle == "renew" and not _tm_renewable(item):
                 continue
             moves.add(mv)
-    return list(moves)
+    # a move that faints its user earns nothing: Cmd_getexp skips a Pokemon at 0 HP
+    # (src/battle_script_commands.c)
+    return [mv for mv in moves if E.MOVES[mv]["effect"] != "EXPLOSION"]
 
 
 def _ungrindable(node):
@@ -449,22 +452,22 @@ def area_grind(species, level, stage, pool, node, badges, pp_aware=True, obey=No
 FLOOR_SLACK = 1e-9
 
 
-def best_grind(species, level, stage, toggle, encounters, badges, obey=None):
+def best_grind(species, level, stage, toggle, encounters, badges, known, obey=None):
     """The reachable wild area with the least EFFECTIVE grind time (fights plus
     heal round-trips), or None. Ranking by effective time is what folds
     sustainability into the recommendation."""
     return best_grind_versions(species, level, stage, toggle, {"_": encounters},
-                               badges, obey)["_"]
+                               badges, known, obey)["_"]
 
 
-def best_grind_versions(species, level, stage, toggle, area_lists, badges, obey=None):
+def best_grind_versions(species, level, stage, toggle, area_lists, badges, known, obey=None):
     """best_grind for several versions at once: {version: area list} -> {version:
     result or None}. Each version keeps its own winner (least effective time, the
     earliest area in ITS list on a tie), but an area both versions share -- the
     same node object, i.e. the same slots -- is fought once. The version is only
     a filter over which areas exist."""
     out = {v: None for v in area_lists}
-    pool = build_pool(species, level, stage, toggle)
+    pool = build_pool(species, level, stage, toggle, known)
     if not pool:
         return out
     # Visit the areas cheapest-floor first and stop once no remaining area can
@@ -563,8 +566,8 @@ def stage_for_level(level):
 # other grind input -- story stages, badges, HM/rod gates, TM timing -- is the
 # same in FireRed and LeafGreen, so it is shared. Set in main() before forking.
 VERSIONS = ("lg", "fr")
-# version -> {"areas": [wild nodes, encounters.json order], "avail": {species:
-# {"stage", "source"}}}
+# version -> {"areas": [wild nodes, encounters.json order], "avail": its
+# full_availability()}
 _VERS = None
 
 # The two itineraries we build per species (the app shows one at a time):
@@ -610,18 +613,20 @@ def _clamp(r):
 
 def _clamped_versions(species, level, mode, versions):
     """All three TM policies at one level for one mode, per version. Versions that
-    agree on the grind stage and obedience share one search over their areas."""
+    agree on the grind stage, obedience and the moves it has share one search over
+    their areas."""
     groups = {}
     for v in versions:
         avail = _VERS[v]["avail"]
         stage = _grind_stage(species, level, mode, avail)
         ob = _obey(species, level, O.badges_for(stage), avail)
-        groups.setdefault((stage, ob), []).append(v)
+        known = tuple(sorted(set(O.levelup_known(species, level, avail))))
+        groups.setdefault((stage, ob, known), []).append(v)
     out = {}
-    for (stage, ob), vs in sorted(groups.items()):
+    for (stage, ob, known), vs in sorted(groups.items()):
         badges = O.badges_for(stage)
         lists = {v: _VERS[v]["areas"] for v in vs}
-        per_tg = {tg: best_grind_versions(species, level, stage, tg, lists, badges, ob)
+        per_tg = {tg: best_grind_versions(species, level, stage, tg, lists, badges, known, ob)
                   for tg in TOGGLES}
         for v in vs:
             out[v] = _clamp({tg: per_tg[tg][v] for tg in TOGGLES})
@@ -721,7 +726,11 @@ for e in G.build_wild_encounters():
     if e["id"] not in seen:
         seen.add(e["id"]); wild.append(e)
 wild.sort(key=lambda e: (e["stage"], e["name"]))
-av = {k: {"stage": r["stage"], "source": r.get("source")} for k, r in P.full_availability().items()}
+av = P.full_availability()       # optimize.levelup_known reads the catch level and source
+# the catch level from this version's map scripts (training_cost reads them for the
+# version its process runs as): FireRed's Game Corner Porygon is L26, LeafGreen's L18
+import training_cost as TC
+for sp, rec in av.items(): rec["obtainedLevel"] = TC.obtained_level(sp, av)
 items = {k: {"stage": v[0], "where": v[1]} for k, v in G.item_stage_table().items()}
 print(json.dumps({"areas": wild, "avail": av, "items": items}))
 """

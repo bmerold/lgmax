@@ -5,8 +5,8 @@ inputs are unchanged (inputs_hash).
   1. Every line the player can hold before the League (trades on, the legendary
      birds included, no starter required) fights every Elite Four and Champion
      Pokemon one on one at each level 45..60, each fight with the single best
-     move the line could possibly know: its own and its pre-evolutions'
-     level-up moves, every TM/HM, the Two Island tutors.
+     move the line could know by then: its own and its pre-evolutions'
+     level-up moves (none relearned), every TM/HM, the Two Island tutors.
   2. The lines that win at least one of those fights are the pool.
   3. Every legal six (one starter line, one Eevee, one fossil, one Dojo prize,
      the Moon-Stone budget) that covers every foe at some level <= 60 is found,
@@ -38,6 +38,7 @@ import sections as S
 import tactics as TAC
 import tms as TM
 import core as K
+import training_cost as TC
 
 LEVELS = range(45, 61)
 STAGE = TAC.LEAGUE_STAGE
@@ -49,14 +50,12 @@ SIM_MAX_LEVEL = 75          # stop raising a six here
 _PRE = {ev["to"]: f for f, evs in E.EVOS.items() for ev in evs}
 
 def _levelup_any(species, level):
-    """Level-up moves of this form and every earlier form, up to `level`: a
-    pre-evolution can be held back to learn one (delayed evolution), and the
-    Move Maniac teaches the form's own."""
-    out, sp = set(), species
-    while sp:
-        out.update(E.learnable_by(sp, level))
-        sp = _PRE.get(sp)
-    return out
+    """Level-up moves this species can still have at `level`, as one Pokemon holds them:
+    an earlier form's only up to the level it evolves at, then the later form's
+    (optimize.levelup_known, the solver's own rule). Joining every form's moves offered
+    sets nobody could hold together, a Nidoking with Thrash (22) and Horn Drill (Nidorino,
+    53). No relearning: the route finds one mushroom for the Move Maniac."""
+    return set(O.levelup_known(species, level, O._avail()))
 
 # The League simulation (step 4) must field the same moves the screen assumed.
 _orig_levelup = O._levelup_pool
@@ -397,7 +396,8 @@ def _clears(six, starter, lv, plan):
     try:
         forms = [K.core_form(t, STAGE, lv, avail) or t for t in six]
         res = S.solve_section(STAGE, S._SECTIONS_GRAPH.get(STAGE, []), starter, avail,
-                              core=forms, specialists=False, level_override=lv)
+                              core=forms, specialists=False, level_override=lv,
+                              idle_share=None)      # 200 replays a solve, and the tab has no bill
     finally:
         C.set_commitments({})
         O.set_tm_plan(S.SCARCE, _owners({}))

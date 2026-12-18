@@ -3,11 +3,11 @@
 
 build.sh runs the whole pipeline once per game version (LGMAX_VERSION=lg|fr),
 each producing data/payload_<v>.json. This folds them into a single
-data/payload.json the page inlines: the heavy, version-identical assets (map art,
-front sprites, trainer pics, overworld graphics) are shared once; everything
+data/payload.json, which inject.py splits into the page's data files: the heavy,
+version-identical assets (map art, front sprites, trainer pics, overworld graphics) are shared once; everything
 pool-indexed and solve-derived -- the string pool itself, encounters, sections,
 teams, the Dex, economy, trades, grind -- is nested under byVersion[<v>] with
-that version's own pool, exactly how the app's _vd()/VER switch reads it.
+that version's own pool, so split_payload.py can give each version its own file.
 """
 import json, os
 import script_json
@@ -40,7 +40,7 @@ def main():
     out["versions"] = versions
     out["defaultVersion"] = "lg" if "lg" in versions else versions[0]
 
-    script_json.dump(out, f"{OUT}/payload.json")   # inlined in a <script> element
+    script_json.dump(out, f"{OUT}/payload.json")
     mb = os.path.getsize(f"{OUT}/payload.json") / 1e6
     print(f"merged payload.json: {mb:.2f} MB  (versions: {', '.join(versions)})")
 

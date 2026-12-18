@@ -179,17 +179,16 @@ STATIC_SOURCES = [
     ("SPECIES_SQUIRTLE",   0, "starter",  "Starter choice, Oak's Lab"),
     ("SPECIES_MAGIKARP",   5, "purchase", "Route 4 salesman, 500"),
     # Abra and Clefairy are also Game Corner prizes, but they're wild earlier
-    # (Route 24 / Mt. Moon) so the wild source wins. Dratini and Pinsir are wild
-    # too — Safari Zone super-rod / grass — just later than the prize, so they are
-    # deliberately NOT listed here: a completionist catches them free rather than
-    # paying ~9,100 coins. Porygon is the only genuinely Game-Corner-exclusive one.
+    # (Route 24 / Mt. Moon) so the wild source wins. Dratini and the version's bug,
+    # Pinsir in LeafGreen and Scyther in FireRed, are wild too — Safari Zone
+    # super-rod / grass (sSafariZoneCenter_*, src/data/wild_encounters.json) — just
+    # later than the prize, so they are deliberately NOT listed here: a completionist
+    # catches them free rather than paying 8,300 coins for the pair in FireRed or 7,100
+    # in LeafGreen (CeladonCity_GameCorner_PrizeRoom/scripts.inc). Porygon is the only
+    # genuinely Game-Corner-exclusive one.
     ("SPECIES_ABRA",      15, "prize",    "Celadon Game Corner prize"),
     ("SPECIES_CLEFAIRY",  15, "prize",    "Celadon Game Corner prize"),
     ("SPECIES_PORYGON",   15, "prize",    "Celadon Game Corner prize"),
-    # FireRed's version-exclusive Scyther is Game-Corner-only (LeafGreen's Pinsir is
-    # wild in the Safari Zone, so it rides the wild filter instead of a prize entry).
-    *(((("SPECIES_SCYTHER", 15, "prize", "Celadon Game Corner prize (FireRed)"),))
-      if E.VERSION == "fr" else ()),
     ("SPECIES_EEVEE",     15, "gift",     "Celadon Condominiums roof, L25"),
     ("SPECIES_HYPNO",     18, "static",   "Pokemon Tower, L30"),
     # The Ghost Marowak on Pokemon Tower 6F can't be caught (a scripted fight, kept as
@@ -307,9 +306,18 @@ def base_availability():
     avail = wild_availability()
     for sp, stage, kind, note in STATIC_SOURCES:
         _record(avail, sp, stage, note, kind)
-    for sp, want, stage, where in INGAME_TRADES:
-        _record(avail, sp, stage, f"In-game trade for {E.SPECIES[want]['name']} ({where})", "ingame_trade")
     return avail
+
+def trade_availability(held):
+    """What the in-game trades add to `held` (an availability without them). A trade
+    waits for the Pokemon it asks for: Cerulean's house can be entered at 14, but the
+    first Poliwhirl is on the Super Rod, at 19."""
+    out = {sp: dict(rec) for sp, rec in held.items() if rec["kind"] != "evolution"}
+    for sp, want, stage, where in INGAME_TRADES:
+        if want in held:
+            _record(out, sp, max(stage, held[want]["stage"]),
+                    f"In-game trade for {E.SPECIES[want]['name']} ({where})", "ingame_trade")
+    return out
 
 # National Dex number per species, parsed from the decomp's pokedex order.
 # In FRLG a Kanto Pokémon whose evolution lands OUTSIDE the Kanto dex (#152+)
@@ -381,7 +389,13 @@ def full_availability():
     """Propagate evolutions forward. Returns species -> record with the earliest
     stage the player could actually have that species in hand (under the
     evolution-timing plan, when one is in use)."""
-    avail = base_availability()
+    avail = _evolve_forward(trade_availability(_evolve_forward(base_availability())))
+    for rec in avail.values():
+        rec.setdefault("requiresTrade", False)
+    return avail
+
+def _evolve_forward(avail):
+    """Add to `avail` every form its species evolve into, at the earliest stage."""
     changed = True
     while changed:
         changed = False
@@ -459,8 +473,6 @@ def full_availability():
                         avail[tgt]["holdTo"] = hold["level"]
                         avail[tgt]["holdMove"] = hold["move"]
                     changed = True
-    for rec in avail.values():
-        rec.setdefault("requiresTrade", False)
     return avail
 
 def _stage_reaching_level(_unused, need_level, from_stage):

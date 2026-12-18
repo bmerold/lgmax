@@ -14,7 +14,7 @@ It's for the kind of player who wants to move through the whole game deliberatel
 backtracking, no wasted grinding, nothing missed — and for anyone curious what falls out
 when you treat a 20-year-old cartridge as a dataset and a solver problem.
 
-One self-contained page (~14 MB), installable, works offline, and syncs your progress
+One installable page that loads the version you play (about 3.5 MB over the network), works offline, and syncs your progress
 across devices with no account.
 
 ---
@@ -62,8 +62,8 @@ survives there, so a frail catch is never sent somewhere it faints.
 
 **Reproducible, parallel, self-contained.** The three starter solves fork across processes
 with strictly isolated memoization caches and a pinned hash seed, so the build is byte-for-byte
-reproducible. The result packs into array-encoded payloads (~25 MB → ~5 MB) and ships as a
-single offline-capable page with cross-device sync through a tiny Cloudflare Worker — an
+reproducible. The result packs into array-encoded data files and ships as a static,
+offline-capable page with cross-device sync through a tiny Cloudflare Worker — an
 anonymous key, a conflict-resolving merge, no account and no tracking.
 
 ---
@@ -81,7 +81,7 @@ anonymous key, a conflict-resolving merge, no account and no tracking.
 | **The route** | one continuous ~33,000-step walk through the whole game — every item ball, hidden item, trainer, one-off and first-catch, ordered by a travelling-salesman pass over the real tile graph and drawn onto the maps |
 | **Catching & Dex** | the GBA's own capture math per target (catch rate, ball, HP, status) and legendary playbooks, plus a National Dex that registers each species only when you check its own obtain step — catch, evolve or gift — so completion reflects what you've actually done, not an auto-chain |
 | **Cross-device sync** | check-off progress and play position follow you between devices via an anonymous **sync key** — no account, no personal data. Backed by a free Cloudflare Worker (see [`sync/`](sync/README.md)); an offline copy-paste **sync code** works with no backend at all |
-| **Money** | prize-money income over the whole run (Gen 3's `4 × last-mon level × class value`) vs what it can buy — Celadon stones and the Game Corner's coin-only Pokémon — each with the earliest stage the run can afford it |
+| **Money** | income over the whole run (prize money at Gen 3's `4 × last-mon level × class value`, the Amulet Coin, sold finds) vs what the chosen approach buys — Celadon stones and every TM copy — in section order, with the money left after each purchase, what to skip when it runs out, and the shortfall |
 
 Toggles for **starter** and **trading on/off** re-solve the recommendations rather than
 filtering them.
@@ -106,8 +106,10 @@ export LGMAX_POKEFIRERED=~/pokefirered      # optional; this is the default
 ```
 
 Python 3.10+, no third-party packages. `build.sh` runs the whole pipeline and finishes with
-`verify.py`, which must print **87 OKs**. The output is `app.html` — one self-contained file,
-no server needed. The per-starter solves run in parallel (one process each) and the build pins
+`verify.py`, which must print **87 OKs**. The output is `app.html` plus the data files
+it fetches, `app-data/`. The page needs a web server, because browsers block fetches on `file://`:
+run `python3 -m http.server` in the repo and open <http://localhost:8000/app.html>.
+(`./deploy.sh --stage DIR` lays out the site as deployed, service worker included.) The per-starter solves run in parallel (one process each) and the build pins
 `PYTHONHASHSEED=0`, so it's byte-reproducible. The map-geometry TSP skips with
 `LGMAX_REUSE_ROUTE=1` (set it only when `tour.py`/`world.py`/routing inputs are unchanged). The
 grind simulator (`training.py`) runs once for both versions from the wild matchup tables,
@@ -119,7 +121,7 @@ The build checkpoints after every step (`data/.ckpt/`). Stop it any way you like
 clears the checkpoints and starts fresh. Resume trusts the checkpoints, so after editing code a
 finished step depends on, do a fresh build.
 
-`./deploy.sh` publishes the current `app.html` to
+`./deploy.sh` publishes the current `app.html` and `app-data/` to
 **https://lgmax.arcane-collectibles.com/** (GitHub Pages, `gh-pages` branch, kept at a single
 amended commit so the page never piles up in history).
 
@@ -139,7 +141,9 @@ amended commit so the page never piles up in history).
 | `hms.py` | field obstacles per map → which HMs each section demands |
 | `constraints.py` | evolution lines, one-of groups, run-wide commitments, outgrown forms |
 | `optimize.py` | per-encounter optimizer (scalar screen → exact turn DP), double-battle model |
-| `economy.py` | prize-money income by stage vs the run's purchases and their affordability |
+| `stones.py` | which evolution stones a run must buy, and which found ones its other evolutions wait for |
+| `celadon.py` | when the route is in Celadon before a section needs something, and the money in hand there |
+| `economy.py` | income by stage, per run, vs the run's purchases, each at the Celadon visit that makes it |
 | `world.py` | the game as one walkable graph: every tile, ledge, spin floor, warp, ferry and elevator, stage-gated |
 | `tour.py` | the completionist route: a gated travelling-salesman pass that collects every item, fights every trainer, catches every new species |
 | `wild_matchups.py` | every fight against a wild Pokémon, version-free (with and without badge boosts) |
@@ -148,7 +152,14 @@ amended commit so the page never piles up in history).
 | `render_maps.py` | renders each section's maps to PNG from the decomp's tilesets/layouts, and pins every trainer and interacted NPC to the tile its object event stands on |
 | `sections.py` | two-pass per-section party optimizer + choice evaluation; pass 3 solves the core approach |
 | `core.py` | the core approach: one fixed six chosen backwards from the League, levelled by an XP ledger, specialists only where it can't clear |
-| `compact.py` | array-encoded payload (~25 MB → ~5 MB) |
+| `standin.py` | who flies in a core run until one of the six can: a caught bird, and whose party slot it takes |
+| `field_moves.py` | who uses a field move until the route hands the section's own carrier over, or where the section has none |
+| `aides.py` | how many caught species each of Oak's aides asks for, and how many the route and a run have by his stop |
+| `amulet.py` | who holds the Amulet Coin in each battle after its pickup, when to pass it on, and which battles pay the normal prize |
+| `compact.py` | array-encoded payload, one per version |
+| `merge_versions.py` | folds the two versions' payloads into one, sharing the map art |
+| `split_payload.py` | splits it into the files the page fetches: shared art, each version, its core sixes, its League sixes |
+| `inject.py` | writes `app.html` (CSP script hashes, data file names) and `app-data/` |
 | `verify.py` | **87 guard rails; all must pass after every rebuild** |
 | `tools/setup_study.py` | standalone: does setting up beat hit-and-switch? (it does not) |
 | `tools/measure_overlap.py` | standalone: how much solving a `LGMAX_MEASURE=1` build repeats (recorded by `measure.py`) |
@@ -250,6 +261,19 @@ See `docs/` for the working notes behind each of these.
   one the game would send you to. Because the route heals as it passes each Center, the nearest open
   one is almost always that spot anyway. Teleport is treated like an optional HM — a spare slot or a
   dedicated carrier takes it, never a sacrificed attack.
+
+## How the page loads
+
+`index.html` is ~0.3 MB and carries the names of its data files. At boot it fetches the shared
+art and your version's guide; the core sixes load when you pick that approach, and the League
+sixes when you open that tab. Each name includes a hash of the file's content, so a page can
+only read the data it was built with. A deploy keeps the previous build's files for one more
+deploy, because the CDN can serve the old page for a while, and removes older ones. A page that
+old asks you to reload.
+
+After the page opens, the service worker stores the rest in the background (both versions, the
+core sixes and the League), so all of it works offline once that finishes. With the browser's
+Data Saver on it stores only what you open.
 
 ## License
 

@@ -47,6 +47,10 @@ def line_members(root):
     """Every form in an evolution line, given its base form."""
     return tuple(sorted(sp for sp in LINE_ROOT if LINE_ROOT[sp] == root)) or (root,)
 
+def evolves_into(species, later):
+    """True if `species` is an earlier form of `later`."""
+    return any(e["to"] == later or evolves_into(e["to"], later) for e in E.EVOS.get(species, []))
+
 def form_at(root, stage, avail):
     """The form of this line you would actually be holding at this section --
     the most evolved one that is reachable and that you have not levelled past."""

@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
-"""Compact the analysis into an array-based payload small enough to inline in a
-single self-contained page. Same information, far fewer bytes: repeated object
+"""Compact the analysis into an array-based payload small enough for a page to
+fetch. Same information, far fewer bytes: repeated object
 keys become positional arrays, and shared strings become indices into pools.
 """
-import base64, json, os, re, sys
-import engine, progression, capture
+import base64, functools, json, os, re, sys
+import aides, engine, progression, capture, stones
+import constraints as C
+import hms as HM
+from economy import COIN_MAP, ENDGAME_ONLY, suggestible
 import script_json
 progression.use_evo_timing()     # the evolution-timing plan sections.py solved under
 
@@ -16,6 +19,58 @@ OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
 # the leg badge and the per-step markers can never disagree. See sections.py for
 # the per-step worstTaken/ohkoRisk/faint the run simulator records.
 CLOSE_HP_PCT = 34
+PARTY_SIZE = 6      # include/constants/global.h
+
+
+def _seat(sec, x):
+    """(place in the section's six-slot plan, the fill-in it keeps in the PC or None) for a
+    field-move helper (field_moves.py), or None where the plan already has its line fighting
+    or carrying. It takes its own line's fill-in seat (shown for its field move while along),
+    else the seat of the member a full party sent to the PC for it, else a seat of its own
+    (-1) while the plan has one free, else the plan's last fill-in (the one needed latest)."""
+    plan = sec.get("partyPlan", [])
+    lines = [C.line_root(p["species"]) for p in plan]
+    root = C.line_root(x["species"])
+    if root in lines and plan[lines.index(root)]["role"] != "next": return None
+    names = [p["name"] for p in plan]
+    fill = [k for k, p in enumerate(plan) if p["role"] == "next" and len(plan) >= PARTY_SIZE]
+    if root in lines: return lines.index(root), None
+    if x["boxed"] and x["boxed"][1] in names: return names.index(x["boxed"][1]), None
+    return (fill[-1], plan[fill[-1]]) if fill else (-1, None)
+
+
+def _helpers(sec):
+    """The section's field-move helpers from outside its party (field_moves.py), those an
+    earlier section left in it included; none where the stand-in's own party changes say it."""
+    if (sec.get("standIn") or {}).get("start") is not None: return []
+    return [x for k in ("earlyMoves", "walkMoves") for x in (sec.get(k) or {}).values()
+            if x["how"] in ("kept", "caught")] + sec.get("carriedHelpers", [])
+
+
+def coming_in(prev, stage):
+    """Line roots in the party as the next section starts: the previous section's own and its
+    six-slot plan's, less a fill-in one of its helpers kept in the PC to the end. `prev` is
+    the section before, `stage` its number."""
+    if not prev: return set()
+    out = {C.line_root(m["species"]) for m in [*prev["team"], *prev.get("partyPlan", [])]}
+    for x in _helpers(prev):
+        seat = _seat(prev, x)
+        if seat and seat[1] and not (x["back"] and x["back"][2] == stage):
+            out.discard(C.line_root(seat[1]["species"]))
+    return out
+
+
+def helper_seat(sec, x, at, S, here):
+    """[stop, place in the section's six-slot plan, fill-in it keeps in the PC or -1, 1 that
+    fill-in is in the party coming in (`here`, so the guide says to put it in the PC) or 0
+    (it is there already, so the guide says to leave it)] a helper holds while it is along,
+    or 0 where the plan already has its line (_seat). The guide tells the player to take the
+    fill-in out when the helper goes back."""
+    seat = _seat(sec, x)
+    if not seat: return 0
+    place, left = seat
+    return [at[x["joins"]] if x["joins"] else 0, place, S(left["name"]) if left else -1,
+            1 if left and C.line_root(left["species"]) in here else 0]
 
 def main():
     graph = json.load(open(f"{OUT}/encounters.json"))
@@ -103,11 +158,13 @@ def main():
         if rec:
             node["pl"] = rec["playerLevel"]
             node["bg"] = rec["badges"]
-            node["team"] = [team_row(t) for t in rec["team"]]
+            node["team"] = [team_row(t) for t in rec["team"]
+                            if suggestible(t["species"], e["stage"])]
             node["cnt"] = [[S(c["opponent"]), c["level"],
                             [S(x) for x in c["types"]], c["hp"],
                             c["chance"] if c["chance"] is not None else -1,
-                            [counter_row(b) for b in c["best"]]]
+                            [counter_row(b) for b in c["best"]
+                             if suggestible(b["species"], e["stage"])]]
                            for c in rec["counters"]]
             # a double battle's two-vs-two recommendation (optimize.double_plan):
             # node["dbl"] = [rounds, takenPct, survives(0/1), faints, members],
@@ -311,6 +368,31 @@ def main():
                 "at": [hx, hy], "walk": hwalk,
                 "path": [[m, x, y] for m, x, y in hpath]}
 
+    def late_note(s):
+        """The prize desk is a Celadon stop, but Porygon waits: say so on the spot."""
+        late = " and ".join(engine.SPECIES[sp]["name"] for sp in ENDGAME_ONLY)
+        return (f"Leave {late} until after the League."
+                if s["map"] == "CeladonCity_GameCorner_PrizeRoom" and late else None)
+
+    _species = {v["name"]: k for k, v in engine.SPECIES.items()}
+    _avail = progression.full_availability()
+    _runs = [(st, r) for by in secs["sections"].values() for st, r in by.items()] + [
+        (st, o["result"]) for by in ((secs.get("core") or {}).get("options") or {}).values()
+        for st, opts in by.items() for o in opts]
+    def aide_note(s):
+        """What an Oak's aide asks for, and what his coin does. Who holds the coin differs
+        by run, so the app says that from the section's "ac" row."""
+        if not aides.is_aide(s): return None
+        need, got = aides.species_needed(s["map"]), aides.species_caught(route, _species, s["map"])
+        note = (f"Oak's aide gives it once you have caught {need} species. "
+                f"This route's catches, gifts and trades come to {got} by here")
+        if got < need:
+            least = min(aides.caught_in_run(r, st, route, _species, _avail, s["map"]) for st, r in _runs)
+            note += f", and your party's evolutions bring it to {least} or more"
+            if least < need: note += f": check your Pokédex, and catch up to {need - least} more first"
+        return note + "." + (" It doubles prize money, but only in a battle where its holder "
+                             "is sent out." if s["map"] == COIN_MAP else "")
+
     def pack_stop(s):
         # [kind, what, map, x, y, walk, flyLanding, pathRuns, species, buried,
         #  renewable, hunt, note, huntHi, teleportLanding, digLanding, boulderPaths,
@@ -329,7 +411,7 @@ def main():
                 path_runs(s["path"]),
                 [S(x) for x in s.get("species", [])],
                 1 if s.get("underfoot") else 0,
-                S(s.get("renewable")), s.get("hunt", 0), S(s.get("note")),
+                S(s.get("renewable")), s.get("hunt", 0), S(s.get("note") or late_note(s) or aide_note(s)),
                 s.get("huntHi", 0),
                 s["teleport"] if isinstance(s.get("teleport"), str) else 0,
                 s["dig"] if isinstance(s.get("dig"), str) else 0,
@@ -424,10 +506,28 @@ def main():
             })
         return out
 
-    def pack_run(per_stage):
+    def stop_places(row, stage):
+        """Route step -> its stop, counted through the section's legs, which add heal stops."""
+        rt = [x for leg in row["legs"] for x in leg["rt"]]
+        at, j = [], 0
+        for x in route_steps_by_stage[stage]:
+            while rt[j][:5] != pack_stop(x)[:5]: j += 1
+            at.append(j); j += 1
+        return at
+
+    def pack_run(per_stage, purchases):
         rows = {}
+        # a stone evolution waits until its stone is bought or found (stones.py)
+        evos = stones.dex_rows(per_stage, *stones.plan(per_stage, route), route)
+        order = sorted(int(k) for k, v in per_stage.items() if v)
+        def before(stage):
+            """The section the player comes into this one from, and its number."""
+            k = order.index(int(stage))
+            if not k: return None, None
+            return per_stage.get(order[k - 1], per_stage.get(str(order[k - 1]))), order[k - 1]
         for stage, sec in per_stage.items():
             if not sec: continue
+            here = coming_in(*before(stage))
             rows[str(stage)] = {
                 "lv": sec["level"], "bg": sec["badges"], "b": sec["battles"],
                 "wb": sec.get("wildBattles", 0), "wt": sec.get("wildTurns", 0),
@@ -437,7 +537,7 @@ def main():
                 # (sections.price_dex_evos)
                 "de": [[S(r["from"]), S(r["to"]), S(r["how"]), S(r.get("note")),
                         r.get("sec", 0)]
-                       for r in sec.get("dexEvos", [])],
+                       for r in evos[int(stage)]],
                 "wp": [[S(w["map"]), S(w["lead"]), w["battles"],
                         [[S(r["name"]), r["level"], r["share"], S(r["by"]),
                           r["turns"], r["dmg"], r["hp"],
@@ -466,7 +566,8 @@ def main():
                         [S(h) for h in p["hms"]], p.get("nextStage", 0), p["level"],
                         S(p.get("becomes"))]
                        for p in sec.get("partyPlan", [])],
-                "bench": [bench_row(b) for b in sec["bench"]],
+                "bench": [bench_row(b) for b in sec["bench"]
+                          if suggestible(b["species"], stage)],
                 "legs": leg_rows(sec, int(stage)),
                 # least-training objective: who has to be ground up to field this
                 # party -- [name, fromLevel, toLevel, grindTurns, returning 0/1,
@@ -481,9 +582,108 @@ def main():
                 #                      [specialist names]] (core.solve_core_run)
                 rows[str(stage)]["ap"] = [ap["ledgerLevel"], ap["levelAfter"],
                                           [S(engine.SPECIES[sp]["name"]) for sp in ap["specialists"]]]
+            coin = sec.get("amulet")
+            if coin:
+                # who holds the Amulet Coin (amulet.py), from its pickup on, in both
+                # approaches: [holder at the section's start or -1, moves, fights that pay
+                # the normal prize, the pickup's stop or -1]. A move is [stop (-1: as the
+                # section starts), to, from, 1 the old holder goes in the PC there]; to or
+                # from is -1 for the bag. Stops and fights count through the section's legs.
+                stops = route_steps_by_stage[int(stage)]
+                at = stop_places(rows[str(stage)], int(stage))
+                rows[str(stage)]["ac"] = [
+                    S(coin["holds"]),
+                    [[-1 if x["i"] < 0 else at[x["i"]], S(x["to"]), S(x["from"]),
+                      1 if x["leaves"] else 0] for x in coin["moves"]],
+                    [at[i] for i, x in enumerate(stops) if x.get("enc") in coin["plain"]],
+                    next((at[i] for i, x in enumerate(stops) if x["map"] == COIN_MAP), -1)]
+            if sec.get("earlyFly"):
+                # maximalist approach only: [who makes the section's first flights, how many],
+                # before the route hands the section's own Fly carrier over
+                rows[str(stage)]["ef"] = [S(sec["earlyFly"]["by"]), sec["earlyFly"]["hops"]]
+            helpers = {**(sec.get("earlyMoves") or {}), **(sec.get("walkMoves") or {})}
+            if helpers:
+                # who does a field move until the route hands the section's carrier over
+                # (field_moves.py), or one it has no carrier for: [move, who, section it was
+                # caught in or 0 if already used, 0 a member / 1 only along to do it / 2 a
+                # member whose moves here leave it out, stop of its last use, town whose PC it
+                # comes out of or 0, [stop or -1 for a later section's, town, [member to take
+                # out as you have it, as the section calls it] or -1, section] it goes back in
+                # or 0, 1 the next section wants it too, what you call it at its first use or
+                # -1 for `who`, [stop it joins at, place in pp it takes or -1 for a seat of its
+                # own, fill-in it keeps in the PC or -1, 1 that fill-in comes in with the
+                # party so it is put in the PC, 0 it is there already] or 0 where pp already
+                # has its line,
+                # what you call the section's own carrier when it joins or -1 where that is
+                # its name]. take, back, keep and the seat stay 0 where the stand-in's own
+                # party changes (si) already say so.
+                at = stop_places(rows[str(stage)], int(stage))
+                told = (sec.get("standIn") or {}).get("start") is not None
+                rows[str(stage)]["em"] = [
+                    [S(engine.MOVES[mv]["name"]), S(x["by"]), x["caught"] or 0, {"known": 0, "holds": 2}.get(x["how"], 1),
+                     at[x["at"][-1][0]], 0 if told else x["take"] or 0,
+                     [at[x["back"][0]] if x["back"][2] == int(stage) else -1, x["back"][1],
+                      [S(n) for n in x["boxed"]] if x["boxed"] else -1, x["back"][2]] if x["back"] and not told else 0,
+                     1 if x["keep"] and not told else 0, S(x["now"]),
+                     0 if told or x["how"] in ("known", "holds") else helper_seat(sec, x, at, S, here),
+                     S(x.get("ours"))]
+                    for mv, x in helpers.items()]
+                # a move with no carrier gets its own row in the field-move table
+                rows[str(stage)]["hm"] += [
+                    [S(engine.MOVES[mv]["name"]), S(HM.HM_ITEM[HM._hm_of(mv)].replace("ITEM_", "")), S(x["by"]),
+                     S("along" if x["how"] in ("kept", "caught") else "known"), -1, S(HM.HM_BADGE[HM._hm_of(mv)]),
+                     S("on the way through " + ", ".join(dict.fromkeys(map(_BG.pretty_location, x["maps"])))), -1, 0]
+                    for mv, x in (sec.get("walkMoves") or {}).items()]
+            if sec.get("carriedHelpers"):
+                # a helper an earlier section left in the party until a PC in this one, or
+                # in a later one when this has none: em's layout, so the app seats it and
+                # says where it goes back the same way, plus [11] the section it helped in
+                at = stop_places(rows[str(stage)], int(stage))
+                rows[str(stage)]["ch"] = [
+                    [S(engine.MOVES[x["move"]]["name"]), S(x["by"]), 0, 1, -1, 0,
+                     [at[x["back"][0]] if x["back"][2] == int(stage) else -1, x["back"][1],
+                      [S(n) for n in x["boxed"]] if x["boxed"] else -1, x["back"][2]], 0, -1, helper_seat(sec, x, at, S, here), -1, x["from"]]
+                    for x in sec["carriedHelpers"]]
+            fly = sec.get("standIn")
+            if fly:
+                # core approach only: who flies while none of the six can (standin.py).
+                # [bird or -1, caughtAt, how, encounterShare, caughtStage, firstStage,
+                #  lastStage or 0, takeover 0 | [stage, name], hops, party at the start
+                #  or 0, left in the PC at the start, events]
+                # hop = [landingMap, 1 fly / 0 walk]: one per ✈ stop of the section, in
+                # route order, up to the one a member of the six makes.
+                # event = [stop, 0 swap at a PC / 1 joins / 2 sent to the PC, map or 0,
+                #  [[name, the section's name for it]] in, out, 1 the bird
+                #  learns Fly]: a party change on the way
+                # to a stop, counted through the section's legs.
+                at = stop_places(rows[str(stage)], int(stage))
+                bird = fly["bird"] or {}
+                rows[str(stage)]["si"] = [
+                    S(bird.get("name")), S(_BG.pretty_location(bird["map"])) if bird else -1,
+                    S(bird.get("how")), bird.get("share", 0), bird.get("caught", 0),
+                    fly["first"], fly["last"] or 0,
+                    [fly["then"][0], S(fly["then"][1])] if fly["then"] else 0,
+                    [[h["to"], 1 if h["ok"] else 0] for h in fly["hops"]],
+                    0 if fly["start"] is None else [S(n) for n in fly["start"]],
+                    [S(n) for n in fly["away"]],
+                    [[at[e["i"]], ("pc", "joins", "boxed").index(e["how"]), e["at"] or 0,
+                      [[S(x["name"]), S(x["as"])] for x in e["in"]], [S(n) for n in e["out"]],
+                      1 if e["teach"] else 0]
+                     for e in fly["events"]]]
+        # the app finds a purchase by its stop, like every other line
+        place = functools.lru_cache(maxsize=None)(lambda s: stop_places(rows[str(s)], s))
+        for p in purchases:
+            p["at"] = [[s, place(s)[i], *rest] for s, i, *rest in p["at"]]
         return rows
 
-    out_sections = {m: {st: pack_run(per) for st, per in by.items()}
+    # The money model is small (an income curve + a shopping list), so it ships
+    # as-is rather than through the string pool.
+    economy = json.load(open(f"{OUT}/economy.json"))
+    def purchases(stones_key, tms_key, mode, starter, i=None):
+        both = [economy[k][mode][starter] for k in (stones_key, tms_key)]
+        return [p for b in both for p in (b if i is None else b[i])]
+
+    out_sections = {m: {st: pack_run(per, purchases("stoneBuys", "tmBuys", m, st)) for st, per in by.items()}
                     for m, by in secs["sections"].items()}
     # the core approach (core.py): per run, the League-viable sixes offered to the
     # player, each with its own section rows. Field map per option:
@@ -492,7 +692,7 @@ def main():
     #     "sum": [lines, trainingTurns, battleTurns, faints, unanswered, leagueLevel,
     #             sectionsNeedingAnHmHelper, leagueWinPercent, handPicked 0/1]}
     _core = (secs.get("core") or {}).get("options") or {}
-    core_options = {m: {st: [{"s": pack_run(o["result"]),
+    core_options = {m: {st: [{"s": pack_run(o["result"], purchases("coreStoneBuys", "coreBuys", m, st, i)),
                               "team": [S(engine.SPECIES[sp]["name"]) for sp in o["team"]],
                               "tm": o["tmPlan"],
                               "c": {g: engine.SPECIES[sp]["name"] for g, sp in o["picks"].items()},
@@ -501,10 +701,13 @@ def main():
                                                                  "leagueLevel", "hmHelped")]
                                      + [round(o["summary"]["clearRate"] * 100),
                                         1 if o["picked"] else 0]}
-                             for o in opts]
+                             for i, o in enumerate(opts)]
                         for st, opts in by.items()}
                     for m, by in _core.items()}
 
+    # A one-pick comparison is made at the section the choice comes up in, where an
+    # endgame purchase isn't an option.
+    late_names = {engine.SPECIES[sp]["name"] for sp in ENDGAME_ONLY}
     choices = {}
     for _mode, _cl in secs["choices"].items():
       choices[_mode] = []
@@ -519,7 +722,7 @@ def main():
                 "soloClears": r.get("soloClears"), "soloRatio": r.get("soloRatio"),
                 "totalTurns": r.get("totalTurns"), "gymsCarried": r.get("gymsCarried"),
                 "via": r["obtainedVia"],
-            } for r in c["rows"]]
+            } for r in c["rows"] if r["name"] not in late_names]
         })
 
     # ---- the map images the legs reference, embedded so the page stays
@@ -569,7 +772,9 @@ def main():
         _frm = _r.get("from")
         dex.append([
             progression.NAT_DEX.get(_sp, 0), S(_info["name"]), [S(t) for t in _types],
-            _r.get("stage"), S(_r.get("source") or ""), S(_r.get("kind") or ""),
+            _r.get("stage"),
+            S((_r.get("source") or "") + (", after the League" if _sp in ENDGAME_ONLY else "")),
+            S(_r.get("kind") or ""),
             1 if _r.get("requiresTrade") else 0,
             S(engine.SPECIES[_frm]["name"]) if _frm in engine.SPECIES else -1,
             _info.get("catchRate", 0),
@@ -617,10 +822,6 @@ def main():
         "level": _lvl, "where": _where, "setup": _setup,
         "master": _sp == "SPECIES_MEWTWO",
     } for _sp, _lvl, _where, _setup in _PLAYBOOK if _sp in engine.SPECIES]
-
-    # The money model is small (an income curve + a shopping list), so it ships
-    # as-is rather than through the string pool.
-    economy = json.load(open(f"{OUT}/economy.json")) if os.path.exists(f"{OUT}/economy.json") else {}
 
     # ---- grind calculator (training.py): per species, TWO leveling ITINERARIES
     # ("journey" while playing through, "postgame" fully unlocked), each with one
@@ -711,7 +912,7 @@ def main():
                "wildLoad": secs.get("wildLoad", {}),
                "leagueSets": league_sets}
     path = f"{OUT}/payload.json"
-    # escaped for the <script> element the page inlines it in (script_json.py)
+    # escaped so it stays safe to inline in a <script> element (script_json.py)
     script_json.dump(payload, path)
     print(f"pool strings: {len(pool)}")
     print(f"encounters: {len(out_encs)}")

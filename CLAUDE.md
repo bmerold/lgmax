@@ -1,7 +1,7 @@
 # Working in this repo
 
-LeafGreen Maximizer: a Python pipeline that turns the pret/pokefirered decompilation into one
-self-contained `app.html`. Read `README.md` for the domain and the pipeline table; this file is
+LeafGreen Maximizer: a Python pipeline that turns the pret/pokefirered decompilation into a static
+page, `app.html`, and the data files it fetches (`app-data/`). Read `README.md` for the domain and the pipeline table; this file is
 the working contract for changing the code.
 
 ## Cardinal rules
@@ -24,7 +24,8 @@ the working contract for changing the code.
 ## Pipeline order (build.sh)
 
 `extract.py` → (once, both versions) `wild_matchups.py` → `training.py` → per version: `build_graph.py` → `tour.py` → `evo_timing.py` → `sections.py` → `league_sets.py` → `optimize.py` → `economy.py` → `render_maps.py` →
-`compact.py` → inject into `app_template.html` → `verify.py`. Each stage reads the previous stage's
+`compact.py` → `verify.py`; then once, `merge_versions.py` → `inject.py` (`app_template.html` → `app.html`,
+and `split_payload.py` → `app-data/`). Each stage reads the previous stage's
 JSON in `data/`. `tour.py` runs before `sections.py`, so `sections.py` may read `data/route.json`.
 
 ## Conventions the code already follows — keep them
@@ -43,10 +44,21 @@ JSON in `data/`. `tour.py` runs before `sections.py`, so `sections.py` may read 
   This is an implicit contract across two files and two languages: when you add a field, append it
   at the **end** of the packer AND update every reader index, and re-check the field-map comment
   above each packer. Off-by-one here is silent.
+- **The page fetches its data; it isn't inlined.** `split_payload.py` lists the parts (shared, each
+  version, its core sixes per trading choice, its League sixes) and names each by content hash;
+  `app.html` carries those names, which is what keeps an old page off new positional arrays. Never
+  fetch a part by a fixed name. The boot waits for `shared` + the version (+ the sixes on a core
+  run, which may fail alone); a version that can't load falls back to a stored one, and `savedVer`
+  keeps the player's choice so the fallback is never saved or synced. Fetch a version or the sixes
+  before saving the pick. `ensureCore()` runs after anything that changes `approach` or `trading`;
+  the League loads when its tab opens. `deploy.sh` keeps the previous build's files for one more
+  deploy; a 404 means the page is older still (offer a reload), anything else offers a retry.
+  `pwa/sw.js` `store()` swaps the stored page and its data as a set. Index + boot data must stay
+  under 20 MB raw. The page needs a server: `file://` can't fetch.
 - **`sections.py` is the largest module and does the most** (moveset choice, HM assignment, the
   section simulator, dex/wild plans). Add to it carefully; a new concern probably wants its own
   function, and the `assign_hms` loop mutates a shared `uncovered` list — guard every `.remove`.
-- **`app_template.html` is authored, not generated.** `app.html`/`data/` are build outputs and are
+- **`app_template.html` is authored, not generated.** `app.html`/`app-data/`/`data/` are build outputs and are
   gitignored; commit source (`app_template.html`, the `.py` files), never the built artifacts.
 - **Abilities: `abilities.py` is the registry; `engine.base_damage` owns the stat mults.** Every
   ability is a function in `abilities.py`, and the engine reads its effects through consumer helpers
@@ -91,11 +103,13 @@ JSON in `data/`. `tour.py` runs before `sections.py`, so `sections.py` may read 
   your six"). Each run offers up to `CORE_OPTIONS` distinct sixes that clear the League, picked
   backwards from it with every route HM learnable inside each and no legendary bird; each makes
   its own Eevee/fossil/Dojo choice (`core_commitments`) and is solved in full, and the player
-  picks one (app `approach` = `"max"` or `"core:<i>"`, synced as an opaque string). A core is seated in every section once held (`solve_section(core=…)` — never pruned,
+  picks one (app `approach` = `"max"` or `"core:"` plus the six's names, never its position; synced as an opaque string). A core is seated in every section once held (`solve_section(core=…)` — never pruned,
   swapped, or evicted for an HM carrier; it gives up a move instead). Its levels come from
   `core.CoreLedger` (trainer XP actually earned, pooled to the laggard), not the curve; a
   section the six can't clear at that level gets the cheaper of a specialist or a grind, and
-  nothing else. Fly is required only once a core member can carry it. The user approved
+  nothing else. Fly is required only once a core member can carry it;
+  before that `standin.py` names a bird the route has caught to make the flights (annotation only,
+  after the solve: it never fights, so it must not change a party, level or battle). The user approved
   "one curve per approach"; the maximalist curve stays shared across all its combinations.
   The core's League level is set by real-roll replays (`core.league_replays`: the lowest level
   winning `LEAGUE_RATE` of 200 and holding above it), not the typical run; where that run isn't a
@@ -148,9 +162,22 @@ JSON in `data/`. `tour.py` runs before `sections.py`, so `sections.py` may read 
   actually levelled, plus tutors) bypasses the one-copy TM owner rule; an Alakazam's level-up
   Psychic must not depend on who holds TM29. A pre-evolution learns its evolution-level moves
   before evolving (`_levelup_pool`'s `in_battle`).
+- **A dropped one-copy TM move is gone.** `optimize.TAUGHT` carries each line's single-use TM
+  moves from section to section (`sections.remember_party` after every solved section), and
+  `tm_allowed` never offers one the line has dropped again. `optimize.FORM` carries the form the
+  same way: `candidates` offers no earlier form of a line already fielded evolved. `optimize.FORGOT`
+  does it for level-up moves: `own_moves` leaves out what a fielded line had learnt and was not shown
+  with (a free slot pushes nothing out: `keep_known` fills it; a TM can still bring one back,
+  labelled and billed as the TM). The Move Maniac isn't used: the route finds one mushroom. All are
+  per-run state: `reset_hm_held` clears them and `_solve_run`'s snapshots restore them. Pass 1 and the core's
+  measuring run have no owner plan, so they record nothing.
+- **Nothing fights before the route hands it over.** An in-game trade waits for the Pokémon it asks
+  for (`progression.trade_availability`), and `sections.line_joins` gives the trainer ordinal of the
+  first stop (catch, gift, trade, fossil lab) that hands a line over, read from `data/route.json`.
 - **Game Corner TMs are a store** (`tms.GAME_CORNER_STORE`): the prize room sets no flag, so
   Thunderbolt, Ice Beam, Flamethrower, Shadow Ball and Iron Tail are unlimited from Celadon;
-  `economy.py` prices each copy.
+  `economy.py` prices each copy. A section buys one only if it uses it (`drop_idle_buys`): the freed
+  slot keeps the move the Pokémon arrived with.
 - **The League tab** (`league_sets.py`, ~3 h/version, cached on an inputs hash;
   `LGMAX_FORCE_LEAGUE=1` reruns, `LGMAX_LEAGUE=0` skips) lists legal sixes that clear the Elite
   Four: a generous 1v1 screen (best learnable move, pre-evolution moves, birds allowed, one-copy TMs
