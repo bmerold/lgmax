@@ -429,6 +429,35 @@ def line_joins(avail):
                 if seen: _LINE_JOINS[st["stage"]][root] = seen
     return _LINE_JOINS
 
+_HANDOVER = None
+def handover(avail):
+    """(line root -> (stage, step) of the first route stop that hands it over, stage ->
+    step of the stage's first flight), read from the walk as line_joins reads it. A line
+    no stop hands over (the starter, a prize) isn't listed."""
+    global _HANDOVER
+    if _HANDOVER is not None: return _HANDOVER
+    import standin
+    handed, first_fly = {}, {}
+    path = f"{OUT}/route.json"
+    if os.path.exists(path):
+        names = {v["name"]: k for k, v in E.SPECIES.items()}
+        waiting = {C.line_root(sp) for sp in avail}
+        for st in json.load(open(path))["stages"]:
+            for i, s in enumerate(st["steps"]):
+                if s.get("fly"): first_fly.setdefault(st["stage"], i)
+                for root in [r for r in waiting if standin.gives(s, r, names, avail)]:
+                    waiting.discard(root)
+                    handed[root] = (st["stage"], i)
+    _HANDOVER = (handed, first_fly)
+    return _HANDOVER
+
+def flies_in_hand(species, stage, avail):
+    """Is this line in hand for the section's first flight? Section 26 of FireRed flies
+    to Cinnabar first, and the Aerodactyl revived there can't be the one that flew."""
+    handed, first_fly = handover(avail)
+    at, fly = handed.get(C.line_root(species)), first_fly.get(stage)
+    return at is None or fly is None or at < (stage, fly)
+
 _LATE_LINES = None
 def late_lines(avail):
     """(stage, map) -> the line roots not yet in hand when the stage's walk first enters
@@ -859,6 +888,7 @@ def move_value(pm, move, opponents, badges):
 # Deleter, who lives in Fuchsia City House 3. So an HM taught before Fuchsia is
 # stuck on that Pokemon, and this model has to carry it forward rather than
 # quietly handing the Pokemon four fresh moves next section.
+FLY_MOVE = "MOVE_FLY"
 MOVE_DELETER_STAGE = 21     # Fuchsia City House 3
 
 HM_HELD = defaultdict(set)  # line root -> HM moves it is stuck with, this run
@@ -979,8 +1009,13 @@ def assign_hms(team, stage, level, badges, avail, opponents, starter,
                 if mv in HM.HM_MOVE.values(): HM_HELD[C.line_root(m.species)].add(mv)
         return plan, extra
 
+    # Fly goes only to a member the walk has handed over by the section's first flight;
+    # one that knows it but joins later flies only if no member in hand can take it
+    def fits(sp, mv):
+        return mv != FLY_MOVE or flies_in_hand(sp, stage, avail)
     def holder(mv):
-        return next((m for m in team + extra if mv in m.moves), None)
+        return next((m for m in team + extra if mv in m.moves and fits(m.species, mv)), None)
+    late_fly = next((m for m in team if FLY_MOVE in m.moves), None)
 
     # ---- 1 & 2: what the party can already do
     uncovered = []
@@ -992,7 +1027,7 @@ def assign_hms(team, stage, level, badges, avail, opponents, starter,
                          "permanent": False})
             continue
         free = [m for m in team + extra
-                if field_can_learn(m.species, mv) and len(m.moves) < 4]
+                if field_can_learn(m.species, mv) and len(m.moves) < 4 and fits(m.species, mv)]
         if free:
             m = min(free, key=lambda x: (len(x.moves), x.name))
             m.teach(mv)
@@ -1033,7 +1068,7 @@ def assign_hms(team, stage, level, badges, avail, opponents, starter,
         for sp in pool:
             if C.conflicts(sp, roots, groups): continue
             if not moon_ok(sp, stage, live_moon): continue
-            covers = [mv for mv in uncovered if field_can_learn(sp, mv)]
+            covers = [mv for mv in uncovered if field_can_learn(sp, mv) and fits(sp, mv)]
             if not covers: continue
             pm = O.player_mon(sp, level)
             fight = max((move_value(pm, mv, opponents, badges)
@@ -1066,8 +1101,18 @@ def assign_hms(team, stage, level, badges, avail, opponents, starter,
     # ---- 4: last resort, someone gives up a move
     for mv in list(uncovered):
         if mv not in uncovered: continue   # a prior swap already covered it
-        cands = [m for m in team + extra
-                 if HM.can_learn(m.species, mv) and overwritable(m, stage)]
+        able = [m for m in team + extra if HM.can_learn(m.species, mv) and overwritable(m, stage)]
+        cands = [m for m in able if fits(m.species, mv)]
+        if not cands and mv == FLY_MOVE and late_fly:
+            # nobody in hand can take it: the one that knows it keeps it, and an
+            # earlier bird makes the first flights (standin.early_flyers, standin.plan)
+            plan.append({"move": mv, "by": late_fly.name, "species": late_fly.species,
+                         "how": "known", "gave": None, "gaveBack": None,
+                         "permanent": False})
+            uncovered.remove(mv)
+            continue
+        if not cands and mv == FLY_MOVE:
+            cands = able          # likewise, one that joins later learns it
         if not cands and len(team) + len(extra) >= MAX_TEAM:
             # A full party where nobody can even learn the move -- Silph Co.
             # fills all six before the field moves are handed out, and not one
@@ -1083,7 +1128,7 @@ def assign_hms(team, stage, level, badges, avail, opponents, starter,
                 if sp in NO_TEAM_SPECIES: continue
                 if C.starter_of(sp) not in (None, starter): continue
                 if C.outgrown(sp, stage, avail): continue
-                if not HM.can_learn(sp, mv): continue
+                if not HM.can_learn(sp, mv) or not fits(sp, mv): continue
                 # same stone budget as the carrier step: a swapped-in body that is
                 # a Moon-Stone evolution still needs a stone the run has by now.
                 if not moon_ok(sp, stage, (moon_used or set()) |
@@ -1108,7 +1153,7 @@ def assign_hms(team, stage, level, badges, avail, opponents, starter,
                     default=0.0))
                 team.remove(worst)
                 if worst.species in chosen: chosen.remove(worst.species)
-                mine = [x for x in uncovered if HM.can_learn(sp, x)]
+                mine = [x for x in uncovered if HM.can_learn(sp, x) and fits(sp, x)]
                 mvs = list(dict.fromkeys([*mine, *stuck_hms(sp, stage),
                                           *choose_moveset(pm, mpool, opponents, badges)]))
                 m = Member(pm, mvs[:4], mpool, obey_factor(sp, level, badges, avail))
@@ -3441,6 +3486,16 @@ _AVAIL_TABLE = None
 def _set_solve_inputs(sections, avail):
     global _SECTIONS_GRAPH, _AVAIL_TABLE
     _SECTIONS_GRAPH, _AVAIL_TABLE = sections, avail
+    # nothing is a candidate before the walk hands its line over (optimize.candidates)
+    O.HANDED_STAGE.clear()
+    # (evo_timing.py passes no table: the lines are the same in the current one)
+    O.HANDED_STAGE.update({r: at[0] for r, at in handover(avail or O.AVAIL)[0].items()})
+    # Porygon waits for the endgame by the player's choice, not by anything on the route:
+    # its coins would come out of the TM money (economy.ENDGAME_ONLY)
+    import economy
+    for sp, st in economy.ENDGAME_ONLY.items():
+        root = C.line_root(sp)
+        O.HANDED_STAGE[root] = max(O.HANDED_STAGE.get(root, 0), st)
 
 def _solve_run(starter, tm_value, roster=None, plan=None):
     """Every stage for one starter, threading carry-over, the Moon-Stone budget

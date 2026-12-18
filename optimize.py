@@ -480,6 +480,10 @@ UNCATCHABLE = {"SPECIES_MAROWAK"}   # the Pokemon Tower ghost is not obtainable 
 LATE_LEGENDS = {"SPECIES_ARTICUNO", "SPECIES_ZAPDOS", "SPECIES_MOLTRES"}
 
 ALLOW_TRADE = False
+# line root -> the stage whose walk first hands the line over (sections.handover). The
+# route catches where the hunt is cheapest, which can be stages after the line could
+# first be had: Grimer is on Celadon's super-rod table from 19, caught at 23.
+HANDED_STAGE = {}
 def set_allow_trade(on):
     """Whether the run is willing to trade. Off, the four trade evolutions
     (Alakazam, Machamp, Golem, Gengar) simply do not exist for it."""
@@ -497,6 +501,7 @@ def candidates(stage, allow_trade=None):
     out = []
     for sp, rec in AVAIL.items():
         gate = rec["stage"] + 1 if sp in LATE_LEGENDS else rec["stage"]
+        gate = max(gate, HANDED_STAGE.get(C.line_root(sp), 0))
         if gate > stage: continue
         if sp not in E.SPECIES: continue
         if not allow_trade and rec.get("requiresTrade"): continue
