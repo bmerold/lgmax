@@ -532,6 +532,45 @@ check("each section plans for exactly the HMs its maps demand",
 check("the Pokemon assigned an HM can actually learn it",
       not cant_learn, str(cant_learn[:4]))
 
+# A field-move row speaks of the moves the player sees change (sections.as_played):
+# what the line had going in is the moveset it was last shown with, or for a line
+# fielded here first the last four level-up moves at its level
+# (GiveBoxMonInitialMoveset, src/pokemon.c). A row that gives a move up must name
+# one of those that the section's moveset no longer has, and a move the line
+# already knew costs nothing.
+_bad_gave = []
+for starter, per_stage in raw["sections"].items():
+    _last = {}
+    for st in sorted((s for s in per_stage if per_stage[s]), key=int):
+        sec = per_stage[st]
+        _now = {t["species"]: [m["name"] for m in t["moves"]] for t in sec["team"]}
+        _lv = {t["species"]: t["level"] for t in sec["team"]}
+        for p in sec.get("hms", []):
+            if p["how"] != "sacrifice" or p.get("species") not in _now: continue
+            sp = p["species"]
+            before = _last.get(C.line_root(sp)) or [
+                E.MOVES[mv]["name"] for mv in E.default_moveset(sp, _lv[sp])]
+            if p["name"] in before or p["gave"] not in before or p["gave"] in _now[sp]:
+                _bad_gave.append((starter, int(st), p["by"], p["name"], p["gave"], before))
+        _last.update({C.line_root(sp): mv for sp, mv in _now.items()})
+check("every move a field-move row gives up is one its carrier had going in",
+      not _bad_gave, f"{len(_bad_gave)} rows, e.g. {_bad_gave[:2]}")
+
+# The battle log and the moveset beside it are the same fight: every move the log
+# has a Pokemon pick, including one it faints before using, is in the moves the
+# section shows for it (sections.logged_moves keeps it there).
+_off_log = []
+for starter, per_stage in raw["sections"].items():
+    for st, sec in per_stage.items():
+        if not sec: continue
+        _now = {t["species"]: {m["name"] for m in t["moves"]} for t in sec["team"]}
+        _off_log += [(starter, int(st), f["enc"], x["by"], x["move"])
+                     for f in sec.get("log", []) for x in f["steps"]
+                     if x.get("bySpecies") in _now and x.get("move")
+                     and x["move"] not in _now[x["bySpecies"]]]
+check("every move a battle log picks is in that Pokemon's shown moveset",
+      not _off_log, f"{len(_off_log)} picks, e.g. {_off_log[:2]}")
+
 # ------------------------------------------------------------------ Teleport
 # Teleport is DISABLED as a routing shortcut: the suggested party isn't guaranteed
 # to carry it, and its real destination (the last-healed Center, not the nearest
