@@ -8,7 +8,7 @@ Ruleset: natural playthrough levels (no grinding), no in-battle items.
 Two-phase for speed: a cheap scalar pass ranks every candidate, then the exact
 Gen 3 damage distribution and turn DP run only on the finalists.
 """
-import json, os, math
+import collections, json, os, math
 from collections import defaultdict
 import engine as E
 import progression as P
@@ -41,6 +41,8 @@ FORM = {}
 KNOWN = {}
 # form -> the level it was first fielded at: from there on it learns as that form
 EVOLVED = {}
+# (line root, move) -> how many times the run has taught it since a shop sold it
+BOUGHT = collections.Counter()
 # line root -> the level-up moves it has passed up: learnt by then, but not in the moveset
 FORGOT = {}
 
@@ -58,6 +60,8 @@ def remember_team(team, stage):
     for species, level, moves in team:
         line, own = C.line_root(species), own_moves(species, level, stage)
         EVOLVED.setdefault(species, level)
+        BOUGHT.update((line, mv) for mv in moves
+                      if sold(mv, stage) and mv not in own and mv not in KNOWN.get(line, ()))
         rec = {mv: mv in moves for mv in TAUGHT.get(line, {})}
         rec.update({mv: True for mv in moves if mv in SCARCE_TM and mv not in own})
         TAUGHT[line] = rec
@@ -67,18 +71,39 @@ def remember_team(team, stage):
 
 def memory():
     """The record so far, to hand back to set_memory."""
-    return dict(TAUGHT), dict(FORM), dict(FORGOT), dict(KNOWN), dict(EVOLVED)
+    return dict(TAUGHT), dict(FORM), dict(FORGOT), dict(KNOWN), dict(EVOLVED), dict(BOUGHT)
 
-def set_memory(taught=(), form=(), forgot=(), known=(), evolved=()):
+def set_memory(taught=(), form=(), forgot=(), known=(), evolved=(), bought=()):
     """Put the record back to an earlier point of the run (none starts a new one)."""
     TAUGHT.clear(); TAUGHT.update(taught)
     FORM.clear(); FORM.update(form)
     FORGOT.clear(); FORGOT.update(forgot)
     KNOWN.clear(); KNOWN.update(known)
     EVOLVED.clear(); EVOLVED.update(evolved)
+    BOUGHT.clear(); BOUGHT.update(bought)
     _pool_cache.clear()
 
+SHOP_TM = {}       # move -> the section a shop first sells its TM in
+# The shop copies this solve may teach, as {(line root, move): [sections]}, or None for
+# all of them, and the last section each line uses a move in (budget.settle sets both)
+STORE = None
+LAST_USE = {}
+
+def set_store(copies, last_use=()):
+    global STORE
+    STORE = None if copies is None else dict(copies)
+    LAST_USE.clear(); LAST_USE.update(last_use)
+    _pool_cache.clear()
+
+def sold(move, stage):
+    """Whether a shop sells this move's TM by `stage`."""
+    return SHOP_TM.get(move, 99) <= stage
+
 def tm_allowed(move, species, stage=None):
+    if STORE is not None and stage is not None and sold(move, stage):
+        line = C.line_root(species)            # known already, or a copy paid for by now
+        return (move in KNOWN.get(line, ())
+                or BOUGHT[line, move] < sum(st <= stage for st in STORE.get((line, move), ())))
     rec = SCARCE_TM.get(move)
     if rec is None: return True                # HM, shop-only TM, or a level-up move
     ss = rec.get("shopStage")
@@ -114,7 +139,12 @@ def _levelup_pool(species, level, stage):
     one, but he takes a Big Mushroom or two Tiny ones per move
     (data/maps/TwoIsland_House/scripts.inc) and the route finds a single Big one
     (Pokemon Tower 5F), so no plan counts on him: that one is the player's to spend."""
-    av = _avail()
+    return levelup_known(species, level, _avail(), EVOLVED)
+
+def levelup_known(species, level, av, evolved=()):
+    """_levelup_pool against a given availability (`av`, full_availability's records),
+    with `evolved` the run's form -> level first fielded. The grind simulator calls it
+    once per version, before any run exists."""
     global _TO_HOP
     if _TO_HOP is None:
         _TO_HOP = {}
@@ -141,7 +171,7 @@ def _levelup_pool(species, level, stage):
                 join, in_battle = max(join, P.evo_delay(frm, cur)), True
             # the section's level is only a guess: a party that fielded it lower has
             # an evolved Pokemon from that level on
-            join = min(join, EVOLVED.get(cur, join) + 1)
+            join = min(join, dict(evolved).get(cur, join) + 1)
         chain.append((cur, join, in_battle))
         cur = frm
     chain.reverse()          # caught base first
@@ -475,6 +505,10 @@ UNCATCHABLE = {"SPECIES_MAROWAK"}   # the Pokemon Tower ghost is not obtainable 
 LATE_LEGENDS = {"SPECIES_ARTICUNO", "SPECIES_ZAPDOS", "SPECIES_MOLTRES"}
 
 ALLOW_TRADE = False
+# line root -> the stage whose walk first hands the line over (sections.handover). The
+# route catches where the hunt is cheapest, which can be stages after the line could
+# first be had: Grimer is on Celadon's super-rod table from 19, caught at 23.
+HANDED_STAGE = {}
 def set_allow_trade(on):
     """Whether the run is willing to trade. Off, the four trade evolutions
     (Alakazam, Machamp, Golem, Gengar) simply do not exist for it."""
@@ -492,6 +526,7 @@ def candidates(stage, allow_trade=None):
     out = []
     for sp, rec in AVAIL.items():
         gate = rec["stage"] + 1 if sp in LATE_LEGENDS else rec["stage"]
+        gate = max(gate, HANDED_STAGE.get(C.line_root(sp), 0))
         if gate > stage: continue
         if sp not in E.SPECIES: continue
         if not allow_trade and rec.get("requiresTrade"): continue

@@ -482,7 +482,7 @@ def solve_core_run(starter, targets, avail, tm_value=None):
             to it (a raise lifts the laggards first -- the cheapest levels)."""
             return {t: max(lv, floor) for t, lv in own.items()}
 
-        def attempt(floor, specialists, replay_seed=None, drop_idle=True):
+        def attempt(floor, specialists, replay_seed=None, idle_share=S.LEAGUE_THROW_SHARE):
             S.HM_HELD.clear(); S.HM_HELD.update({k: set(v) for k, v in snap_hm.items()})
             lv_of = levels_at(floor)
             forms = {t: core_form(t, stage, lv, avail) for t, lv in lv_of.items()}
@@ -507,7 +507,7 @@ def solve_core_run(starter, targets, avail, tm_value=None):
                 hm_helpers=tuple(helpers),
                 skip_hms=frozenset() if fly_ok else frozenset({"MOVE_FLY"}),
                 member_levels={f: lv_of[t] for t, f in forms.items()},
-                replay_seed=replay_seed, drop_idle=drop_idle)
+                replay_seed=replay_seed, idle_share=idle_share)
             cost = res["turns"] + sum(b["turns"] for b in res.get("training", []))
             held = {k: set(v) for k, v in S.HM_HELD.items()}
             return (res["unanswered"], round(cost, 1)), res, held, lv_of, specialists
@@ -519,7 +519,7 @@ def solve_core_run(starter, targets, avail, tm_value=None):
             def rated(floor, need):
                 if (floor, need) not in memo:
                     S.LAST_SOLVE.clear()
-                    t = attempt(floor, False, drop_idle=False)
+                    t = attempt(floor, False, idle_share=None)
                     memo[floor, need] = t, league_replays(targets, need) if S.LAST_SOLVE else (0.0, None)
                 return memo[floor, need]
             for floor in [0] + raise_floors(own, base):
@@ -531,7 +531,13 @@ def solve_core_run(starter, targets, avail, tm_value=None):
                 if good:
                     show = t[0][0] or league_idle(targets, t[1]["log"])
                     expected = t[1]["foeItemUses"]
-                    t = attempt(floor, False, replay_seed=seed if show else None)
+                    # a shop TM few of the replays throw isn't bought, if they still win
+                    # without it
+                    for share in (S.LEAGUE_THROW_SHARE, 0):
+                        t = attempt(floor, False, replay_seed=seed if show else None, idle_share=share)
+                        left, _seed = league_replays(targets, LEAGUE_RATE)
+                        if left >= LEAGUE_RATE: break
+                    rate = left
                     # a replay is one game, in which the Elite Four may never drop low
                     # enough to heal: keep what the model expects them to spend too
                     if show: t[1]["expectedFoeItemUses"] = expected

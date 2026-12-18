@@ -555,16 +555,22 @@ check("no section claims a Teleport carrier while Teleport is disabled",
 # same stage, so they're legal at their pickup stage.
 _HM_MOVE_KEY = {"Fly": "FLY", "Cut": "CUT", "Surf": "SURF", "Strength": "STRENGTH",
                 "Flash": "FLASH", "Rock Smash": "ROCK_SMASH", "Waterfall": "WATERFALL"}
-_hm_early = []
-for _sk, _per in raw["sections"].items():
-    for _st, _sec in _per.items():
-        if not _sec:
-            continue
-        for _m in _sec.get("team", []):
-            for _mv in _m.get("moves", []):
-                _hm = _HM_MOVE_KEY.get(_mv.get("name"))
-                if _hm and int(_st) < P.HM_STAGE[_hm]:
-                    _hm_early.append((_sk, int(_st), _m["species"], _mv["name"]))
+# A badge gates an HM's field use, not its battle use, so a Pokemon that learns the
+# move by its own level-up may carry it (src/data/pokemon/level_up_learnsets.h: Seaking
+# learns Waterfall at 41). A copy only the HM can teach stays gated.
+import optimize as _O
+def _hm_too_early(sp, level, name, st):
+    _hm = _HM_MOVE_KEY.get(name)
+    return bool(_hm and st < P.HM_STAGE[_hm]
+                and "MOVE_" + _hm not in _O.levelup_known(sp, level, av))
+check("an HM move before its HM is allowed only by the Pokemon's own level-up",
+      not _hm_too_early("SPECIES_SEAKING", 41, "Waterfall", 23)
+      and _hm_too_early("SPECIES_SEAKING", 40, "Waterfall", 23)
+      and _hm_too_early("SPECIES_LAPRAS", 41, "Waterfall", 23))
+_hm_early = [(_sk, int(_st), _m["species"], _mv["name"])
+             for _sk, _per in raw["sections"].items() for _st, _sec in _per.items() if _sec
+             for _m in _sec.get("team", []) for _mv in _m.get("moves", [])
+             if _hm_too_early(_m["species"], _m["level"], _mv.get("name"), int(_st))]
 check("no party carries an HM move before that HM is usable",
       not _hm_early, str(_hm_early[:4]))
 
@@ -877,6 +883,25 @@ if os.path.exists(_lsp):
                          or not any(_b[3] == 1 for _m in _r["team"] for _b in _m["beats"]))]
     check("every League-tab six that clears carries its members' moves and finishes",
           not _ls_nodetail, str(_ls_nodetail[:3]))
+    # Each member's level-up moves are ones a single Pokemon of that species holds at
+    # the clear level (optimize.levelup_known); the rest are TMs or HMs it can learn.
+    import build_graph as _BG
+    _ls_mv = {m["name"]: k for k, m in E.MOVES.items()}
+    def _ls_can(sp, mv, lv):
+        return (mv in _O.levelup_known(sp, lv, av)
+                or any(_BG.TMHM_MOVE.get("ITEM_" + t.split("_")[0]) == mv for t in E.TMHM.get(sp, [])))
+    _ls_cant = [(_st, _r["six"], _m["name"], _n) for _st, _blk in json.load(open(_lsp))["starters"].items()
+                for _r in _blk["sixes"] if _r["clearLevel"] for _m in _r.get("team", [])
+                for _n, _u in _m["moves"] if not _ls_can(_m["species"], _ls_mv[_n], _r["clearLevel"])]
+    # A listing built by older code is checked once it is rerun (league_sets caches on its
+    # inputs). Until then it passes only where this build chose to skip the League.
+    import league_sets as _LS
+    _ls_fresh = json.load(open(_lsp)).get("inputsHash") == _LS.inputs_hash()
+    _ls_skipped = os.environ.get("LGMAX_LEAGUE") == "0"
+    check("every League-tab member's moves are ones one Pokemon can hold at its level"
+          + ("" if _ls_fresh else "  (League listing predates this code; rerun with #12)"),
+          not _ls_cant if _ls_fresh else _ls_skipped,
+          f"{len(_ls_cant)}: {_ls_cant[:3]}" if _ls_fresh else "stale listing, and the League was not skipped")
     _ls_boom = [(_st, _r["six"], _m["name"], _mv, _u)
                 for _st, _blk in json.load(open(_lsp))["starters"].items()
                 for _r in _blk["sixes"] for _m in _r.get("team", [])
@@ -2128,10 +2153,8 @@ _won = {s["what"].removeprefix("Leader "): (st["stage"], i) for st in _routej["s
         for i, s in enumerate(st["steps"]) if s["what"].startswith("Leader ")}
 _hm_early = [(a, E.MOVES[mv]["name"]) for a, ms in _moves_at.items() for mv in ms
              if max(_hm_got.get(mv, (99, 0)), _won.get(_gym_of.get(HM.HM_BADGE[HM._hm_of(mv)]), (99, 0))) >= a]
-# Two walks on Kindle Road wait for the next solve (world.KEEP_SOLVED_WALKS)
-_hm_known = [((28, i), "Rock Smash") for i in (2, 3)] if WORLD.KEEP_SOLVED_WALKS else []
 check("the walk uses a field move only once its HM and badge are in hand",
-      len(_won) == 8 and len(_hm_got) == 6 and _hm_early == _hm_known, f"{len(_won)} {len(_hm_got)} {_hm_early[:6]}")
+      len(_won) == 8 and len(_hm_got) == 6 and not _hm_early, f"{len(_won)} {len(_hm_got)} {_hm_early[:6]}")
 check("a helper brought along for a field move has a seat, and stays until its last use",
       not _no_seat, str(_no_seat[:4]))
 # Each of Oak's aides hands his item over only at a number of caught species (his
@@ -2265,8 +2288,10 @@ def _uses(run, st, name, mv):
         for t in run[str(s)]["team"]:
             if C.line_root(t["species"]) != line: continue
             if mv not in [m["name"] for m in t["moves"]]: return line, total
+            # a League backup counts by how many replays throw it, as economy prices it
             total += sum(m["used"] or 0 for m in t["moves"] if m["name"] == mv) or sum(
-                x["move"] == mv and x.get("bySpecies") == t["species"] for f in run[str(s)]["log"] for x in f["steps"])
+                x["move"] == mv and x.get("bySpecies") == t["species"] for f in run[str(s)]["log"] for x in f["steps"]
+            ) or sum(m.get("replayUse", 0) for m in t["moves"] if m["name"] == mv)
     return line, total
 # (yen, coins) a copy costs: the prize counter's coins, else the item's price
 _price = {E.ITEMS[i]["name"]: (E.ITEMS[i]["price"], 0) for i in _SHOP}
@@ -2450,6 +2475,33 @@ for run, per in secs.items():
             _had[root] = {mv["name"] for mv in t["moves"]}
 check("no shop TM is bought for a Pokemon that never uses it in that section",
       not _idle_buys, f"{len(_idle_buys)}: {_idle_buys[:4]}")
+# The money reaches every copy (budget.py): what place_purchases skips, or lists as
+# optional, is a move the plan shows and the player can't have.
+_unpaid = [(run, b["what"], b["teaches"], b["stage"])
+           for keys in (("tmBuys", "coreBuys"), ("stoneBuys", "coreStoneBuys"))
+           for run, rows in _per_run(*keys).items() for b in rows if any(x[-1] != EC.BUY for x in b["at"])]
+check("every shop TM and stone a run uses is paid for by what it has earned by then",
+      not _unpaid, f"{len(_unpaid)}: {_unpaid[:4]}")
+# A fight the money costs a run (budget.py marks the section budgetLost) is one no copy
+# could have won back: each shop copy its unbudgeted solve fought that section with,
+# priced after everything the run does buy, is one the money doesn't reach.
+_eco_sup = EC._tm_supply(json.load(open(f"{OUT}/tmSupply.json")))
+_lost_buyable = []
+for _k, _run in secs.items():
+    _m = _k.split("/")
+    _six = _core_raw[_m[1]][_m[2]][int(_m[0][4:])]["team"] if _k.startswith("core") else ()
+    for _st, _sec in _run.items():
+        for _c in (_sec or {}).get("budgetLost", []):
+            _row = {"what": E.MOVES[_c["move"]]["name"], "stage": int(_st),
+                    "rank": [(EC.UNUSED - 1, 1)], "yen": _c["yen"]}
+            EC.place_purchases(EC.stone_ledger(_run, _routej), EC.tm_ledger(_run, _eco_sup, _six)[0] + [_row],
+                               _routej, EC.earned(graph, _routej, _m[-1], _run), _run)
+            _at = _row["at"][0]
+            if _at[-1] == EC.BUY:
+                _lost_buyable.append((_k, int(_st), f"{E.SPECIES[_c['line']]['name']} {_row['what']}",
+                                      f"¥{_at[4]:,} left after it at {tuple(_at[:2])}"))
+check("every fight the money costs a run is one no copy it skipped could have won back",
+      not _lost_buyable, f"{len(_lost_buyable)}: {_lost_buyable[:4]}")
 # The rules on their own: evolving keeps a move, dropping it costs a copy to get it
 # back, and Dig is free once (Cerulean) and bought after that.
 def _toy(*rows):
@@ -2515,6 +2567,56 @@ def _all_legs(pl):
 # step_row indices (compact.py): hpLeft=8, worstTaken=14, ohkoRisk=15, faint=16.
 _steps = [(s[14], s[15], s[16]) for leg in _all_legs(_pl)
           for lg in leg.get("log", []) for s in lg[4]]
+# "Worst hit taken" is the foe's top roll against the member as fielded (sections.threat).
+# Its cache once left the foe's stats out of the key, so a Koffing 26 took whichever
+# trainer's Koffing was worked out first in that worker. Outside the League nothing is
+# boosted, so each logged value must match a fresh calculation against that trainer's
+# own Pokemon (one of them, where a party repeats a name and level).
+_wt_memo, _wt_bad, _wt_n = {}, [], 0
+for _wt_run, _wt_per in secs.items():
+    for _wt_st, _wt_sec in _wt_per.items():
+        if not _wt_sec or int(_wt_st) >= _SEC.TAC.LEAGUE_STAGE: continue
+        _wt_lvs = {t["species"]: t["level"] for t in _wt_sec["team"]}
+        for _wt_f in _wt_sec.get("log", []):
+            if not _wt_f["id"].startswith("trainer:"): continue
+            _wt_tc = _wt_f["id"][len("trainer:"):]
+            for _wt_x in _wt_f["steps"]:
+                _wt_sp, _wt_pl = _wt_x.get("bySpecies"), _wt_lvs.get(_wt_x.get("bySpecies"))
+                if _wt_pl is None or "worstTaken" not in _wt_x: continue
+                _wt_k = (_wt_tc, _wt_x["opp"], _wt_x["lvl"], _wt_sp, _wt_pl, int(_wt_st))
+                if _wt_k not in _wt_memo:
+                    _wt_pm, _wt_b, _wt_got = E.make_mon(_wt_sp, _wt_pl), _O.badges_for(int(_wt_st)), set()
+                    for _wt_i in range(len(E.TRAINERS[_wt_tc]["party"])):
+                        _wt_o = E.realize_trainer_mon(_wt_tc, _wt_i)
+                        if (_wt_o["name"], _wt_o["level"]) != (_wt_x["opp"], _wt_x["lvl"]): continue
+                        _wt_o2, _wt_p2 = E.with_entry_boosts(_wt_o, _wt_pm)
+                        _wt_t = E.best_move(_wt_o2, _wt_p2, badges={"def": _wt_b["def"], "spdef": _wt_b["spdef"]},
+                                         moves=_wt_o["moves"])
+                        _wt_got.add(round(_wt_t["max"] / _wt_pm["stats"]["hp"] * 100) if _wt_t else 0)
+                    _wt_memo[_wt_k] = _wt_got
+                _wt_n += 1
+                if _wt_x["worstTaken"] not in _wt_memo[_wt_k]:
+                    _wt_bad.append((_wt_run, _wt_st, _wt_f["enc"], _wt_x["opp"], _wt_x["by"], _wt_x["worstTaken"], sorted(_wt_memo[_wt_k])))
+check("every logged worst hit is the foe's own, as a fresh calculation gives it",
+      _wt_n > 0 and not _wt_bad, f"{len(_wt_bad)} of {_wt_n}: {_wt_bad[:3]}")
+# ... and the cache itself can't mix them up, in whichever order they come
+_wt_twins = {}
+for _wt_tc in E.TRAINERS:
+    for _wt_i in range(len(E.TRAINERS[_wt_tc]["party"])):
+        _wt_o = E.realize_trainer_mon(_wt_tc, _wt_i)
+        _wt_twins.setdefault((_wt_o["species"], _wt_o["level"], tuple(_wt_o["moves"])), []).append(_wt_o)
+_wt_twins = [g for g in _wt_twins.values() if len({tuple(sorted(o["stats"].items())) for o in g}) > 1]
+_wt_pm, _wt_b, _wt_mixed = E.make_mon("SPECIES_SQUIRTLE", 30), _O.badges_for(15), 0
+for _wt_g in _wt_twins:
+    for _wt_order in (_wt_g, _wt_g[::-1]):
+        _SEC._threat_cache.clear()
+        for _wt_o in _wt_order:
+            _wt_o2, _wt_p2 = E.with_entry_boosts(_wt_o, _wt_pm)
+            _wt_t = E.best_move(_wt_o2, _wt_p2, badges={"def": _wt_b["def"], "spdef": _wt_b["spdef"]}, moves=_wt_o["moves"])
+            _wt_mixed += (_wt_t["max"] if _wt_t else 0) != _SEC.threat(_wt_o, _wt_pm, _wt_b)["max"]
+_SEC._threat_cache.clear()
+check("the threat cache keeps trainer Pokemon with different stats apart",
+      bool(_wt_twins) and not _wt_mixed, f"{_wt_mixed} wrong over {len(_wt_twins)} groups")
 check("every fight step carries a consistent danger reading",
       all(o in (0, 1) and f in (0, 1) and w >= 0 and (o == 0 or w >= 100)
           for w, o, f in _steps),
@@ -2556,6 +2658,21 @@ _wipes = [(sk, int(st), sec["unanswered"])
           for sk, per in raw["sections"].items()
           for st, sec in per.items()
           if sec and sec.get("unanswered", 0) > 0]
+# The party is chosen by the score each build step gives it, so that score must be the
+# fight the section really gets. Where the finished party is exactly the one the build
+# chose, and every field move was already known, nothing may change between the two: a
+# Nidoking scored with Dig and sent out with the Cut it can't be rid of (stuck_hms) took
+# a clearing party to a 17-foe wipe.
+_est_gap = [(sk, int(st), (_last["failed"], _last["faints"]), (sec["unanswered"], sec["faints"]))
+            for sk, per in raw["sections"].items() for st, sec in per.items()
+            if sec and sec.get("buildOrder")
+            and all("added" in b for b in sec["buildOrder"])
+            and {b["added"] for b in sec["buildOrder"]} == {t["name"] for t in sec["team"]}
+            and all(h.get("how") == "known" for h in sec.get("hms", []))
+            for _last in [sec["buildOrder"][-1]]
+            if (_last["failed"], _last["faints"]) != (sec["unanswered"], sec["faints"])]
+check("a party fights its section as the build scored it, held HM moves included",
+      not _est_gap, f"{len(_est_gap)}: {_est_gap[:4]}")
 check("every stage clears without a full party wipe at its recommended level",
       not _wipes, str(sorted(_wipes, key=lambda x: -x[2])[:6]))
 
@@ -2811,6 +2928,32 @@ _ko_grind = [(_nm, _mode, _tg, _s["from"])
              if _KO_NAMES & {_s["move"], *(_m[3] for _m in _s["mons"])}]
 check("no grind plan farms with a move that faints its user",
       not _ko_grind, f"{len(_ko_grind)}: {_ko_grind[:4]}")
+# A grind uses only moves the Pokemon has at that level (optimize.levelup_known, as
+# training.build_pool offers them: no Move Maniac), an HM, or a TM where its policy
+# allows one. The grind runs before the evolution plan, so it is checked without it.
+import optimize as _O
+_held = dict(P.EVO_DELAYS); P.use_evo_timing({}); _av0 = P.full_availability()
+_spn = {E.SPECIES[k]["name"]: k for k in E.SPECIES}
+import build_graph as _BG
+_MV_BY_NAME = {m["name"]: k for k, m in E.MOVES.items()}
+def _grind_ok(sp, lv, mv, tg):
+    if mv in _O.levelup_known(sp, lv, _av0): return True
+    for tag in E.TMHM.get(sp, []):
+        if _BG.TMHM_MOVE.get("ITEM_" + tag.split("_")[0]) == mv:
+            return tag.startswith("HM") or tg != "none"
+    return False
+_no_move = sorted({(_nm, _mode, _tg, _s["from"], _s["to"], _x)
+                   for _nm, _modes in json.load(open(f"{OUT}/training_{E.VERSION}.json"))["itineraries"].items()
+                   if _spn.get(_nm) in _av0
+                   for _mode, _tgs in _modes.items() for _tg, _segs in _tgs.items() for _s in _segs
+                   # the segment's move at every level of it; its breakdown (`mons`) is
+                   # the fights at the top level (training._segments)
+                   for _x, _lvs in [(_s["move"], range(_s["from"], _s["to"] + 1)),
+                                    *((_m[3], [_s["to"]]) for _m in _s["mons"])]
+                   if _x and not all(_grind_ok(_spn[_nm], _lv, _MV_BY_NAME[_x], _tg) for _lv in _lvs)})
+P.use_evo_timing(_held)
+check("every grind uses a move the Pokemon has at that level",
+      not _no_move, f"{len(_no_move)}: {_no_move[:4]}")
 _it_missing = [E.SPECIES[_sp]["name"] for _sp in av
                if _sp in E.SPECIES
                and (E.SPECIES[_sp]["name"] not in _itin
@@ -2851,7 +2994,7 @@ for _node in _areas[:20]:
         _stg = _TR.stage_for_level(_lv)
         _bd = _O.badges_for(_stg)
         for _sp in _probe_sp:
-            _pool = _TR.build_pool(_sp, _lv, _stg, "any")
+            _pool = _TR.build_pool(_sp, _lv, _stg, "any", _O.levelup_known(_sp, _lv, av))
             if not _pool:
                 continue
             _fast = _TR.area_grind(_sp, _lv, _stg, _pool, _node, _bd, pp_aware=True)

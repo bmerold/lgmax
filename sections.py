@@ -429,6 +429,35 @@ def line_joins(avail):
                 if seen: _LINE_JOINS[st["stage"]][root] = seen
     return _LINE_JOINS
 
+_HANDOVER = None
+def handover(avail):
+    """(line root -> (stage, step) of the first route stop that hands it over, stage ->
+    step of the stage's first flight), read from the walk as line_joins reads it. A line
+    no stop hands over (the starter, a prize) isn't listed."""
+    global _HANDOVER
+    if _HANDOVER is not None: return _HANDOVER
+    import standin
+    handed, first_fly = {}, {}
+    path = f"{OUT}/route.json"
+    if os.path.exists(path):
+        names = {v["name"]: k for k, v in E.SPECIES.items()}
+        waiting = {C.line_root(sp) for sp in avail}
+        for st in json.load(open(path))["stages"]:
+            for i, s in enumerate(st["steps"]):
+                if s.get("fly"): first_fly.setdefault(st["stage"], i)
+                for root in [r for r in waiting if standin.gives(s, r, names, avail)]:
+                    waiting.discard(root)
+                    handed[root] = (st["stage"], i)
+    _HANDOVER = (handed, first_fly)
+    return _HANDOVER
+
+def flies_in_hand(species, stage, avail):
+    """Is this line in hand for the section's first flight? Section 26 of FireRed flies
+    to Cinnabar first, and the Aerodactyl revived there can't be the one that flew."""
+    handed, first_fly = handover(avail)
+    at, fly = handed.get(C.line_root(species)), first_fly.get(stage)
+    return at is None or fly is None or at < (stage, fly)
+
 _LATE_LINES = None
 def late_lines(avail):
     """(stage, map) -> the line roots not yet in hand when the stage's walk first enters
@@ -660,11 +689,16 @@ def duel_cost(pm, opp, moves, badges):
     first = 1.0 if pm["stats"]["speed"] > opp["stats"]["speed"] else 0.0
     return max(0.0, t - first) * thr / pm["stats"]["hp"], best
 
+def _mon_key(m):
+    """Everything about one side the damage calculation reads. Trainer Pokemon of the
+    same species, level and moves still differ in IVs and nature (Koffing 26 for
+    Bikers Lukas and Ernest), so the stats are part of it."""
+    return (m["species"], m["level"], tuple(sorted(m["stats"].items())), m.get("ability"),
+            m.get("item"), tuple(sorted((m.get("boosts") or {}).items())))
+
 def threat(opp, pm, badges):
     """Damage the opponent deals to this player Pokemon per turn."""
-    key = (opp["species"], opp["level"], tuple(opp["moves"]), pm["species"],
-           pm["level"], badges["def"], badges["spdef"],
-           tuple(sorted((pm.get("boosts") or {}).items())))
+    key = (_mon_key(opp), tuple(opp["moves"]), _mon_key(pm), badges["def"], badges["spdef"])
     hit = _threat_cache.get(key)
     if hit is None:
         MEAS.note("threat", key)
@@ -684,11 +718,16 @@ def threat(opp, pm, badges):
     return hit
 
 # ------------------------------------------------------------------ movesets
-def choose_moveset(pm, pool, opponents, badges):
+def choose_moveset(pm, pool, opponents, badges, keep=()):
     """Greedily pick the 4 moves that most reduce total turns across everything
-    this section throws at you. Submodular, so greedy is near-optimal."""
+    this section throws at you. Submodular, so greedy is near-optimal. `keep` are
+    moves it can't be rid of (an HM before the Move Deleter): they hold their slots
+    and the rest are picked around them, so the party is scored with the moves it
+    will really fight with."""
+    keep = list(keep)[:4]
     scored = []
     for mv in pool:
+        if mv in keep: continue
         tot = 0.0
         for opp in opponents:
             d = O.scalar_damage(pm, opp, mv, badges) * (E.MOVES[mv]["accuracy"] or 100) / 100
@@ -696,13 +735,17 @@ def choose_moveset(pm, pool, opponents, badges):
         if tot > 0: scored.append((tot, mv))
     scored.sort(reverse=True)
     shortlist = [m for _, m in scored[:14]]
-    if not shortlist: return []
+    if not shortlist: return keep
     # each move's own damage output, to break near-ties in the greedy below toward
     # the stronger attack rather than the higher-PP one
     base = {m: t for t, m in scored}
     n_opp = max(1, len(opponents))
 
-    chosen, best_dpt = [], {id(o): 0.0 for o in opponents}
+    chosen, best_dpt = list(keep), {id(o): 0.0 for o in opponents}
+    for mv in keep:
+        for o in opponents:
+            d = O.scalar_damage(pm, o, mv, badges) * (E.MOVES[mv]["accuracy"] or 100) / 100
+            best_dpt[id(o)] = max(best_dpt[id(o)], min(d, o["stats"]["hp"]))
     while len(chosen) < 4 and shortlist:
         gain_best, pick, newbest = -1, None, None
         for mv in shortlist:
@@ -845,6 +888,7 @@ def move_value(pm, move, opponents, badges):
 # Deleter, who lives in Fuchsia City House 3. So an HM taught before Fuchsia is
 # stuck on that Pokemon, and this model has to carry it forward rather than
 # quietly handing the Pokemon four fresh moves next section.
+FLY_MOVE = "MOVE_FLY"
 MOVE_DELETER_STAGE = 21     # Fuchsia City House 3
 
 HM_HELD = defaultdict(set)  # line root -> HM moves it is stuck with, this run
@@ -868,6 +912,7 @@ def set_repeatable(supply):
                      if s.get("kind") in ("shop", "Game Corner")
                      and s.get("stage") is not None]
             REPEATABLE_TM[v["move"]] = (item, min(shops) if shops else 0)
+    O.SHOP_TM.clear(); O.SHOP_TM.update({mv: st for mv, (_item, st) in REPEATABLE_TM.items()})
 
 def move_recovery(species, move, level, stage):
     """If an HM takes this move's slot, can you ever get the move back?
@@ -965,8 +1010,13 @@ def assign_hms(team, stage, level, badges, avail, opponents, starter,
                 if mv in HM.HM_MOVE.values(): HM_HELD[C.line_root(m.species)].add(mv)
         return plan, extra
 
+    # Fly goes only to a member the walk has handed over by the section's first flight;
+    # one that knows it but joins later flies only if no member in hand can take it
+    def fits(sp, mv):
+        return mv != FLY_MOVE or flies_in_hand(sp, stage, avail)
     def holder(mv):
-        return next((m for m in team + extra if mv in m.moves), None)
+        return next((m for m in team + extra if mv in m.moves and fits(m.species, mv)), None)
+    late_fly = next((m for m in team if FLY_MOVE in m.moves), None)
 
     # ---- 1 & 2: what the party can already do
     uncovered = []
@@ -978,7 +1028,7 @@ def assign_hms(team, stage, level, badges, avail, opponents, starter,
                          "permanent": False})
             continue
         free = [m for m in team + extra
-                if field_can_learn(m.species, mv) and len(m.moves) < 4]
+                if field_can_learn(m.species, mv) and len(m.moves) < 4 and fits(m.species, mv)]
         if free:
             m = min(free, key=lambda x: (len(x.moves), x.name))
             m.teach(mv)
@@ -1019,7 +1069,7 @@ def assign_hms(team, stage, level, badges, avail, opponents, starter,
         for sp in pool:
             if C.conflicts(sp, roots, groups): continue
             if not moon_ok(sp, stage, live_moon): continue
-            covers = [mv for mv in uncovered if field_can_learn(sp, mv)]
+            covers = [mv for mv in uncovered if field_can_learn(sp, mv) and fits(sp, mv)]
             if not covers: continue
             pm = O.player_mon(sp, level)
             fight = max((move_value(pm, mv, opponents, badges)
@@ -1052,8 +1102,18 @@ def assign_hms(team, stage, level, badges, avail, opponents, starter,
     # ---- 4: last resort, someone gives up a move
     for mv in list(uncovered):
         if mv not in uncovered: continue   # a prior swap already covered it
-        cands = [m for m in team + extra
-                 if HM.can_learn(m.species, mv) and overwritable(m, stage)]
+        able = [m for m in team + extra if HM.can_learn(m.species, mv) and overwritable(m, stage)]
+        cands = [m for m in able if fits(m.species, mv)]
+        if not cands and mv == FLY_MOVE and late_fly:
+            # nobody in hand can take it: the one that knows it keeps it, and an
+            # earlier bird makes the first flights (standin.early_flyers, standin.plan)
+            plan.append({"move": mv, "by": late_fly.name, "species": late_fly.species,
+                         "how": "known", "gave": None, "gaveBack": None,
+                         "permanent": False})
+            uncovered.remove(mv)
+            continue
+        if not cands and mv == FLY_MOVE:
+            cands = able          # likewise, one that joins later learns it
         if not cands and len(team) + len(extra) >= MAX_TEAM:
             # A full party where nobody can even learn the move -- Silph Co.
             # fills all six before the field moves are handed out, and not one
@@ -1069,7 +1129,7 @@ def assign_hms(team, stage, level, badges, avail, opponents, starter,
                 if sp in NO_TEAM_SPECIES: continue
                 if C.starter_of(sp) not in (None, starter): continue
                 if C.outgrown(sp, stage, avail): continue
-                if not HM.can_learn(sp, mv): continue
+                if not HM.can_learn(sp, mv) or not fits(sp, mv): continue
                 # same stone budget as the carrier step: a swapped-in body that is
                 # a Moon-Stone evolution still needs a stone the run has by now.
                 if not moon_ok(sp, stage, (moon_used or set()) |
@@ -1094,7 +1154,7 @@ def assign_hms(team, stage, level, badges, avail, opponents, starter,
                     default=0.0))
                 team.remove(worst)
                 if worst.species in chosen: chosen.remove(worst.species)
-                mine = [x for x in uncovered if HM.can_learn(sp, x)]
+                mine = [x for x in uncovered if HM.can_learn(sp, x) and fits(sp, x)]
                 mvs = list(dict.fromkeys([*mine, *stuck_hms(sp, stage),
                                           *choose_moveset(pm, mpool, opponents, badges)]))
                 m = Member(pm, mvs[:4], mpool, obey_factor(sp, level, badges, avail))
@@ -2730,13 +2790,29 @@ def drop_idle_buys(team, stage, thrown):
     would have to buy for this section and never uses. choose_moveset fills four slots
     whether or not the fourth is thrown, and each copy is a Game Corner prize or a Dept.
     Store purchase. A move the Pokemon arrived with or learns itself costs nothing and
-    stays. `thrown` holds the (species, move) pairs the League's replays use."""
+    stays. `thrown` holds the (species, move) pairs enough of the League's replays use."""
     for m in team:
         known = O.KNOWN.get(C.line_root(m.species), ())
         m.moves = [mv for mv in m.moves
                    if mv in known or (m.species, mv) in thrown or round(m.used[mv], 1) > 0
                    or mv not in REPEATABLE_TM or stage < REPEATABLE_TM[mv][1]
                    or not specimen_origin(m, mv, stage).startswith("TM")]
+
+def hold_bought(m, stage, opponents, badges):
+    """Keep a shop TM move the run uses again later (optimize.LAST_USE, from the solve
+    before this one) in a slot this section has no use for, rather than buy it twice."""
+    line = C.line_root(m.species)
+    later = lambda mv: O.LAST_USE.get((line, mv), 0) > stage
+    for mv in O.KNOWN.get(line, ()):
+        if mv in m.moves or not O.sold(mv, stage) or not later(mv): continue
+        spare = [x for x in m.moves if round(m.used[x], 1) <= 0 and not later(x)
+                 and x not in HM.HM_MOVE.values() and x != TELE_MOVE]
+        if len(m.moves) < 4: m.teach(mv)
+        elif spare:
+            m.teach(mv, replacing=min(spare, key=lambda x: drop_key(m, x, m.level, stage, opponents, badges)))
+
+# A backup move is worth a shop TM at the League when this share of the replays throws it
+LEAGUE_THROW_SHARE = 0.05
 
 def league_throws():
     """(species, move) -> share of the League's real-roll replays that throw it. Faints and
@@ -2755,7 +2831,7 @@ LAST_SOLVE = {}
 def solve_section(stage, encs, starter, avail, tm_value=None, carry=None, moon_used=None,
                   level_override=None, heal_override=None, train_roster=None, plan=None,
                   bill_weight=1.0, core=None, specialists=True, skip_hms=frozenset(),
-                  hm_helpers=(), member_levels=None, replay_seed=None, drop_idle=True):
+                  hm_helpers=(), member_levels=None, replay_seed=None, idle_share=LEAGUE_THROW_SHARE):
     """One section's party. `core` (the core approach) is a list of species that
     are always fielded -- never pruned, swapped or evicted for an HM carrier --
     and `specialists` says whether anything else may join them for this section.
@@ -2764,7 +2840,8 @@ def solve_section(stage, encs, starter, avail, tm_value=None, carry=None, moon_u
     and a newcomer joins at the level it was caught, not ground to the team's.
     `replay_seed` reports that real-roll replay of the chosen party instead of its
     typical outcome (core.league_replays); the choice itself is unaffected.
-    `drop_idle` off leaves idle shop TMs on, for a League level only being tried out."""
+    `idle_share` is the share of the League's replays that must throw a shop TM for it to
+    be bought; None leaves every idle one on, for a League level only being tried out."""
     st = P.STAGE_BY_ID[stage]
     # level_override lets the recommended-level calculator try a candidate level
     # without touching the progression curve; badges stay stage-based.
@@ -2901,7 +2978,7 @@ def solve_section(stage, encs, starter, avail, tm_value=None, carry=None, moon_u
         lv = own.get(sp, level)
         pm = O.player_mon(sp, lv)
         pool = O.move_pool(sp, lv, stage)
-        mvs = choose_moveset(pm, pool, opponents, badges)
+        mvs = choose_moveset(pm, pool, opponents, badges, keep=stuck_hms(sp, stage))
         if not mvs: continue
         if stage == TAC.LEAGUE_STAGE:
             mvs = league_moveset(pm, mvs, stage, opponents, badges)
@@ -3012,9 +3089,12 @@ def solve_section(stage, encs, starter, avail, tm_value=None, carry=None, moon_u
                       heal_idx=heal_idx, carry=carry, stage=stage)
     league_use = {}
     if O.TM_OWNER:      # the measuring passes keep no memory of the moves, and price every TM
-        if drop_idle:
+        if idle_share is not None:
             if stage == TAC.LEAGUE_STAGE: league_use = league_throws()
-            drop_idle_buys(final["team"], stage, league_use)
+            drop_idle_buys(final["team"], stage, {k for k, v in league_use.items() if v >= idle_share})
+            # what the replays have left to throw, for core.py to rate again
+            for kept, m in zip(LAST_SOLVE["team"], final["team"]): kept.moves = list(m.moves)
+            for m in final["team"]: hold_bought(m, stage, opponents, badges)
         for m in final["team"]: keep_known(m, stage, opponents, badges)
 
     # ---- bench: strong candidates that didn't make the cut
@@ -3427,6 +3507,16 @@ _AVAIL_TABLE = None
 def _set_solve_inputs(sections, avail):
     global _SECTIONS_GRAPH, _AVAIL_TABLE
     _SECTIONS_GRAPH, _AVAIL_TABLE = sections, avail
+    # nothing is a candidate before the walk hands its line over (optimize.candidates)
+    O.HANDED_STAGE.clear()
+    # (evo_timing.py passes no table: the lines are the same in the current one)
+    O.HANDED_STAGE.update({r: at[0] for r, at in handover(avail or O.AVAIL)[0].items()})
+    # Porygon waits for the endgame by the player's choice, not by anything on the route:
+    # its coins would come out of the TM money (economy.ENDGAME_ONLY)
+    import economy
+    for sp, st in economy.ENDGAME_ONLY.items():
+        root = C.line_root(sp)
+        O.HANDED_STAGE[root] = max(O.HANDED_STAGE.get(root, 0), st)
 
 def _solve_run(starter, tm_value, roster=None, plan=None):
     """Every stage for one starter, threading carry-over, the Moon-Stone budget
@@ -3591,7 +3681,11 @@ def _worker_pass2(args):
     O.set_tm_plan(SCARCE, owners)
     reset_hm_held()
     MEAS.reset()
-    result = _solve_all_stages(starter, None)
+    import budget
+    def solve():
+        reset_hm_held()
+        return _solve_all_stages(starter, None)
+    result = budget.settle(solve, f"{'trades' if trading else 'no trades'}/{starter}", starter)
     MEAS.dump(f"p2_{starter}_{'yes' if trading else 'no'}")
     build_party_plans(result, _AVAIL_TABLE)
     return trading, starter, result, plan
@@ -3617,6 +3711,28 @@ def _worker_core_pick(args):
     mine = [set(t) for t in picked]
     return trading, starter, [t for t in K.choose_cores(starter, _AVAIL_TABLE)
                               if set(t) not in mine] + picked
+
+def annotate(result, route, avail, core):
+    """What a solved run needs said about its walk. Pure annotation: it reads the parties
+    and battle logs and adds keys, and no fight changes."""
+    import amulet, field_moves, standin, stones
+    names = {v["name"]: k for k, v in E.SPECIES.items()}
+    # Whoever does a field move early needs a seat too, so that is settled first
+    field_moves.note(result, route, avail, names, pc_on_walk)
+    if core:
+        # Who flies while none of the six can (standin.py)
+        for stage, rec in standin.plan(result, route, avail, names, R.battle_key, pc_on_walk).items():
+            result[stage]["standIn"] = rec
+    else:
+        # A maximalist section has its own carrier, but may fly before it is handed over.
+        for stage, (bird, hops) in standin.early_flyers(result, route, avail, names).items():
+            result[stage]["earlyFly"] = {"by": bird, "hops": hops}
+    # Who holds the Amulet Coin (amulet.py). After the stand-in: a member in the PC for it
+    # can't be the holder. Waiting seats get the form really held first (stones.py), so the
+    # holder is named as the party shows it.
+    stones.seat_forms(result, route)
+    for stage, rec in amulet.plan(result, route, avail, names, R.battle_key).items():
+        result[stage]["amulet"] = rec
 
 def _league_log(result):
     """The League section's battle log of a solved run (stage keys may be ints or,
@@ -3646,7 +3762,11 @@ def _worker_core_solve(args):
     O.set_tm_plan(SCARCE, owners)
     reset_solve_caches()
     reset_hm_held()
-    result = K.solve_core_run(starter, team, _AVAIL_TABLE)
+    import budget
+    def solve():
+        reset_hm_held()
+        return K.solve_core_run(starter, team, _AVAIL_TABLE)
+    result = budget.settle(solve, f"{'trades' if trading else 'no trades'}/{starter} #{idx}", starter, team)
     build_party_plans(result, _AVAIL_TABLE)
     return trading, starter, idx, {"team": team, "picks": own, "result": result,
                                    "tmPlan": plan,
@@ -3762,6 +3882,10 @@ if __name__ == "__main__":
     MODES = (("no", False), ("yes", True))
     mode_of = {tr: m for m, tr in MODES}
     _set_solve_inputs(sections, avail)   # shared across modes -> set once, pre-fork
+    with open(f"{OUT}/route.json") as f:
+        route = json.load(f)
+    import budget
+    budget.bind(sys.modules[__name__], graph, route, avail, supply)
     O.set_tm_plan(SCARCE, None)
 
     # ---- pass 1 (both modes at once): options on even footing ----
@@ -3834,9 +3958,6 @@ if __name__ == "__main__":
         if mode == "no":
             with open(f"{OUT}/commitments.json", "w") as f:
                 json.dump({"picks": picks_by_mode["no"], "labels": all_commits["no"]}, f)
-    with open(f"{OUT}/route.json") as f:
-        route = json.load(f)
-    names = {v["name"]: k for k, v in E.SPECIES.items()}
     # ---- pass 3 (core approach): a few League-viable sixes per run, each solved ----
     core_options = {m: {} for m, _ in MODES}
     if "core" in os.environ.get("LGMAX_APPROACHES", "max core").split():
@@ -3894,31 +4015,10 @@ if __name__ == "__main__":
                 picked = [o for o in clean if o["picked"]]
                 core_options[mode][st] = ([o for o in clean if not o["picked"]][:K.CORE_OPTIONS]
                                           + picked)
-        # Who flies while none of the six can (standin.py). Pure annotation on the
-        # solved runs: it reads their parties and battle logs and adds one key. Whoever
-        # does a field move early needs a seat too, so that is settled first.
-        import field_moves, standin
-        for by in core_options.values():
-            for opt in (o for opts in by.values() for o in opts):
-                field_moves.note(opt["result"], route, avail, names, pc_on_walk)
-                part = standin.plan(opt["result"], route, avail, names, R.battle_key, pc_on_walk)
-                for stage, rec in part.items():
-                    opt["result"][stage]["standIn"] = rec
-    # A maximalist section has its own carrier, but may fly before it is handed over.
-    import field_moves, standin
-    for result in (r for by in all_sections.values() for r in by.values()):
-        field_moves.note(result, route, avail, names, pc_on_walk)
-        for stage, (bird, hops) in standin.early_flyers(result, route, avail, names).items():
-            result[stage]["earlyFly"] = {"by": bird, "hops": hops}
-    # Who holds the Amulet Coin (amulet.py), in both approaches. Annotation again, after
-    # the stand-in: a member in the PC for it can't be the holder. Waiting seats get the
-    # form really held first (stones.py), so the holder is named as the party shows it.
-    import amulet, stones
-    for result in ([r for by in all_sections.values() for r in by.values()]
-                   + [o["result"] for by in core_options.values() for opts in by.values() for o in opts]):
-        stones.seat_forms(result, route)
-        for stage, rec in amulet.plan(result, route, avail, names, R.battle_key).items():
-            result[stage]["amulet"] = rec
+    for core, results in ((False, [r for by in all_sections.values() for r in by.values()]),
+                          (True, [o["result"] for by in core_options.values()
+                                  for opts in by.values() for o in opts])):
+        for result in results: annotate(result, route, avail, core)
     O.set_allow_trade(False)
     C.load_commitments(f"{OUT}/commitments.json")
     with open(f"{OUT}/sections.json", "w") as f:

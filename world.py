@@ -615,11 +615,6 @@ UNLISTED_HM_DETOUR = 40
 OBSTACLE_COST = 1 << 12  # dwarfs any real detour too, but never worth walking over a body for
 _OBSTACLE_PRICE = 0      # what stepping onto one of those costs while drawing a way around
 DETOUR_WILD_BATTLES = 0.5    # ... and if it adds fewer wild battles than this on any map
-# Only here to keep the parties solved before #109 valid: two better walks meet a different
-# number of wild Pokémon, so they wait for the next solve. Section 18 goes around Route 8's
-# trees (2 battles fewer) and section 28 around Kindle Road's rocks until it has HM06 (1
-# more). Set this to False when the sections are solved again; nothing else has to change.
-KEEP_SOLVED_WALKS = True
 # A drawn leg is a pure function of its endpoints, the stage, and which gates are
 # open (barrier doors, the Rocket lift, the tower stairs) -- body avoidance is
 # always on inside draw_path, so it isn't part of the key. tour's aggro-reorder
@@ -654,7 +649,6 @@ def _way_around(a, b, stage, direct):
         return direct
     was, now = _wild_battles(direct), _wild_battles(p)
     if any(now[m] - was.get(m, 0) >= DETOUR_WILD_BATTLES for m in now): return direct
-    if KEEP_SOLVED_WALKS and any(was[m] - now.get(m, 0) >= DETOUR_WILD_BATTLES for m in was): return direct
     return p
 def draw_path(a, b, stage, direct=False):
     """The walk a -> b as drawn; `direct` keeps to the shortest even across a tree or

@@ -1023,7 +1023,6 @@ def gates_before(steps, k, opened):
     """The gates open on the walk to step `k`, as build_steps tracks them: `opened` before
     the stage, then whatever each earlier stop opens. A leg redrawn without them crosses
     Kindle Road's rocks before the Ember Spa hands over Rock Smash."""
-    if WD.KEEP_SOLVED_WALKS: return None             # every gate open, as before
     out = set(opened)
     if any(s["map"] in WD._VR_FLOORS for s in steps): out.add(WD.VR_SWITCH_GATE)
     for s in steps[:k]:
