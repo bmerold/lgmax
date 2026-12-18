@@ -2170,7 +2170,38 @@ def _forms_at(root, stg):
                                   if C.line_root(_names[n]) == root}
 _caught_as = {n: (st["stage"], i) for st in reversed(_routej["stages"]) for i, s in reversed(list(enumerate(st["steps"])))
               for n in _standin.received(s, _names)}
-_misnamed, _no_strip, _no_box = [], [], []
+def _strip_at(rows, pp, k):
+    """Play's party strip at stop k, as the app's helperSeats builds it from the six-slot
+    plan and the helper rows (em, ch): a helper sits from its join stop to its return."""
+    out = list(pp)
+    for e in rows:
+        if not e[9] or k < e[9][0] or (e[6] and 0 <= e[6][0] < k): continue
+        name = e[1] if e[8] == -1 else e[8]
+        if e[9][1] < 0: out.append(name)
+        else: out[e[9][1]] = name
+    return out
+def _unexplained(rows, pp):
+    """Every change the strip makes from one stop to the next (from the plan to stop 0
+    first) that no guide line explains. A helper's arrival has its section-start line and
+    its departure its return line; the member whose seat it takes must be named in them,
+    as the fill-in it leaves in the PC or the catch a full party sent there."""
+    bad, last = [], max([e[9][0] for e in rows if e[9]] + [e[6][0] + 1 for e in rows if e[9] and e[6]] + [0])
+    for k in range(last + 1):
+        was, now = _strip_at(rows, pp, k - 1) if k else list(pp), _strip_at(rows, pp, k)
+        told = set()
+        for e in rows:
+            if not e[9] or k not in (e[9][0], e[6][0] + 1 if e[6] and e[6][0] >= 0 else None): continue
+            told.add(e[1] if e[8] == -1 else e[8])
+            seat = pp[e[9][1]] if e[9][1] >= 0 else None
+            if seat is None: continue
+            named = {e[9][2]} | ({e[6][2][1]} if e[6] and e[6][2] != -1 else set())
+            if seat in named or C.line_root(_names[_pool[seat]]) == C.line_root(_names[_pool[e[1]]]): told.add(seat)
+        gone = collections.Counter(was) - collections.Counter(now)
+        came = collections.Counter(now) - collections.Counter(was)
+        bad += [(k, _pool[n]) for n in gone + came if n not in told]
+    return bad
+_misnamed, _no_strip, _no_box, _no_carry, _unexplained_strip = [], [], [], [], []
+def _pp_role_of(row): return {C.line_root(_names[_pool[p[0]]]): p[1] for p in row.get("pp", [])}
 for run, per_stage in secs.items():
     _part = run.split("/")
     _packed = (_pl["coreOptions"][_part[1]][_part[2]][int(_part[0][4:])]["s"] if run.startswith("core")
@@ -2203,8 +2234,25 @@ for run, per_stage in secs.items():
             if not _x[9] and _pp_role.get(_root) not in (0, 1):
                 _no_strip.append((run, stg, mv, _shown))
             if not (_x[6] or _x[7]) and stg != _order[-1]: _no_box.append((run, stg, mv, _shown))
-        if len(_pp) + sum(1 for x in row.get("em", []) if x[9] and x[9][1] < 0) > 6:
+            if _x[6] and _x[6][0] < 0:
+                # it rides into a later section: that one seats it until the PC it goes back at
+                _then = _packed[str(_x[6][3])]
+                _ride = [c for c in _then.get("ch", []) if c[11] == stg and c[0] == _x[0]]
+                if (len(_ride) != 1 or _ride[0][6][0] < 0 or _then.get("si") and _then["si"][9]
+                        or _pool[_ride[0][1]] != _shown
+                        or not _ride[0][9] and _pp_role_of(_then).get(_root) not in (0, 1)):
+                    _no_carry.append((run, stg, mv, _shown, _x[6][3]))
+        for _c in row.get("ch", []):
+            _out = _c[6][2]
+            if _out != -1:
+                _r = C.line_root(_names[_pool[_out[1]]])
+                if _pool[_out[1]] != _team.get(_r) or _pool[_out[0]] not in (_forms_at(_r, stg) or ()):
+                    _misnamed.append((run, stg, "carried", "boxed", [_pool[n] for n in _out]))
+        _rows = row.get("em", []) + row.get("ch", [])
+        if len(_pp) + sum(1 for x in _rows if x[9] and x[9][1] < 0) > 6:
             _no_strip.append((run, stg, "seven seats"))
+        if not _told and (_bad := _unexplained(_rows, [p[0] for p in row.get("pp", [])])):
+            _unexplained_strip.append((run, stg, _bad[:3]))
         _fielded.update(_team)
 check("every field-move note names a Pokémon as the player has it at that stop",
       not _misnamed, f"{len(_misnamed)}: {_misnamed[:4]}")
@@ -2212,6 +2260,10 @@ check("a field-move helper from outside the party sits in Play's party strip whi
       not _no_strip, f"{len(_no_strip)}: {_no_strip[:4]}")
 check("a field-move helper the next section doesn't want is told which PC it goes back in",
       not _no_box, f"{len(_no_box)}: {_no_box[:4]}")
+check("a helper told to go back in a later section's PC sits in that section's strip until then",
+      not _no_carry, f"{len(_no_carry)}: {_no_carry[:4]}")
+check("every change Play's party strip makes from stop to stop is one a guide line explains",
+      not _unexplained_strip, f"{len(_unexplained_strip)}: {_unexplained_strip[:3]}")
 # Each of Oak's aides hands his item over only at a number of caught species (his
 # scripts.inc, compared with GetPokedexCount). Count what each run has by his stop: the
 # route's catch stops, gifts and trades, plus the evolutions of the parties fielded before.

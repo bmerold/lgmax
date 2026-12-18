@@ -81,8 +81,8 @@ def held_as(got, steps, names):
 
 
 def plan(result, route, avail, names, pc_on_walk):
-    """{stage: {move: {by, now, ours, species, how, at, maps, caught, joins, take, back,
-    keep, boxed, listed}}}: who does
+    """({stage: {move: {by, now, ours, species, how, at, maps, caught, joins, take, back,
+    keep, boxed, listed}}}, carried): who does
     each field move the route uses before it hands the section's carrier over (`listed`), or
     that the section names no carrier for.
 
@@ -102,6 +102,9 @@ def plan(result, route, avail, names, pc_on_walk):
               later), so it isn't put back at all
       boxed   [as the player has it, as the section calls it] of the member a full party
               sent to the PC meanwhile, to take out then, or None
+
+    `carried` is {stage: [{by, species, move, from, back, boxed, joins}]}: a helper whose
+    `back` falls in a later section, which that section starts with in the party.
 
     First choice is a member that knows the move; then whoever last carried it, who keeps
     it a little longer; then the commonest wild catch so far that can learn it."""
@@ -162,7 +165,17 @@ def plan(result, route, avail, names, pc_on_walk):
         return ({C.line_root(m["species"]) for m in sec["team"] if held(m["species"], (stage, 0))}
                 | {C.line_root(p["species"]) for p in sec.get("partyPlan", []) if held(p["species"], (stage, 0))}
                 | {C.line_root(x["species"]) for x in out.get(stage, {}).values()})
-    order = sorted(run)
+    def boxed(stage, step):
+        """[as the player has it, as the section calls it] of the member that a catch or gift
+        found six along and sent to the PC (GiveMonToPlayer, src/pokemon.c), by this step of
+        the section, or None. It went in the form the route hands it over in."""
+        here = sorted((got.get(C.line_root(m["species"]), (-1, 0)), m["name"], C.line_root(m["species"]))
+                      for m in run[stage]["team"] if held(m["species"], (stage, step)))
+        if len(here) == PARTY_SIZE and here[-1][0][0] == stage:
+            return [name_at(here[-1][2], stage, here[-1][1]), here[-1][1]]
+        return None
+    order, carried = sorted(run), {}
+    mv_of = {id(x): mv for moves in out.values() for mv, x in moves.items()}
     for k, stage in enumerate(order):
         for x in out.get(stage, {}).values():
             if x["how"] in ("known", "holds"): continue
@@ -174,20 +187,24 @@ def plan(result, route, avail, names, pc_on_walk):
             if not x["keep"]:
                 # past the section's last PC it rides on to the next one the route reaches
                 x["back"] = next(([p[1], p[3], p[0]] for p in pcs if p[:3] > (stage, j, last)), None)
-            if x["back"] and x["back"][2] == stage:
-                # a catch or gift with six along goes to the PC (GiveMonToPlayer, src/pokemon.c),
-                # in the form the route hands it over in
-                here = sorted((got.get(C.line_root(m["species"]), (-1, 0)), m["name"], C.line_root(m["species"]))
-                              for m in run[stage]["team"] if held(m["species"], (stage, x["back"][0])))
-                if len(here) == PARTY_SIZE and here[-1][0][0] == stage:
-                    x["boxed"] = [name_at(here[-1][2], stage, here[-1][1]), here[-1][1]]
-    return out
+            if not x["back"] or x["back"][2] not in run: continue
+            then = x["back"][2]
+            x["boxed"] = boxed(then, x["back"][0])
+            if then != stage:
+                # it is still in the party when that section starts, so that section says so
+                carried.setdefault(then, []).append({
+                    "by": x["now"] or x["by"], "species": x["species"], "move": mv_of[id(x)],
+                    "from": stage, "back": x["back"], "boxed": x["boxed"], "joins": 0})
+    return out, carried
 
 
 def note(result, route, avail, names, pc_on_walk):
-    """Write each section's plan onto it: `earlyMoves` until a carrier it names joins, and
-    `walkMoves` for the moves it names nobody for."""
-    for stage, moves in plan(result, route, avail, names, pc_on_walk).items():
+    """Write each section's plan onto it: `earlyMoves` until a carrier it names joins,
+    `walkMoves` for the moves it names nobody for, and `carriedHelpers` for a helper an
+    earlier section leaves in the party until this one's PC."""
+    moves_by, carried = plan(result, route, avail, names, pc_on_walk)
+    for stage, xs in carried.items(): result[stage]["carriedHelpers"] = xs
+    for stage, moves in moves_by.items():
         for key, listed in (("earlyMoves", True), ("walkMoves", False)):
             part = {mv: {k: v for k, v in x.items() if k != "listed"}
                     for mv, x in moves.items() if x["listed"] == listed}

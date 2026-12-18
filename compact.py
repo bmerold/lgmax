@@ -19,24 +19,29 @@ OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
 # the leg badge and the per-step markers can never disagree. See sections.py for
 # the per-step worstTaken/ohkoRisk/faint the run simulator records.
 CLOSE_HP_PCT = 34
+PARTY_SIZE = 6      # include/constants/global.h
 
 
-def helper_seat(sec, x, at):
-    """[stop, place in the section's six-slot plan] a field-move helper (field_moves.py)
-    holds while it is along, or 0 where the plan already has its line fighting or carrying.
-    It takes its own line's fill-in seat (shown for its field move while along), else the
-    seat of the member a full party sent to the PC for it, else the plan's last fill-in (the
-    one needed latest), else a seat of its own (-1)."""
+def helper_seat(sec, x, at, S):
+    """[stop, place in the section's six-slot plan, fill-in it keeps in the PC or -1] a
+    field-move helper (field_moves.py) holds while it is along, or 0 where the plan already
+    has its line fighting or carrying. It takes its own line's fill-in seat (shown for its
+    field move while along), else the seat of the member a full party sent to the PC for it,
+    else a seat of its own (-1) while the plan has one free, else the plan's last fill-in
+    (the one needed latest: the guide tells the player to leave it in the PC, and to take it
+    out when the helper goes back)."""
     plan = sec.get("partyPlan", [])
     lines = [C.line_root(p["species"]) for p in plan]
     root = C.line_root(x["species"])
     if root in lines and plan[lines.index(root)]["role"] != "next": return 0
     names = [p["name"] for p in plan]
-    fill = [k for k, p in enumerate(plan) if p["role"] == "next"]
+    fill = [k for k, p in enumerate(plan) if p["role"] == "next" and len(plan) >= PARTY_SIZE]
     place = (lines.index(root) if root in lines
              else names.index(x["boxed"][1]) if x["boxed"] and x["boxed"][1] in names
              else fill[-1] if fill else -1)
-    return [at[x["joins"]] if x["joins"] else 0, place]
+    left = place >= 0 and place == (fill[-1] if fill else -1) and root not in lines \
+        and not (x["boxed"] and x["boxed"][1] in names)
+    return [at[x["joins"]] if x["joins"] else 0, place, S(names[place]) if left else -1]
 
 def main():
     graph = json.load(open(f"{OUT}/encounters.json"))
@@ -570,9 +575,10 @@ def main():
                 # out as you have it, as the section calls it] or -1, section] it goes back in
                 # or 0, 1 the next section wants it too, what you call it at its first use or
                 # -1 for `who`, [stop it joins at, place in pp it takes or -1 for a seat of its
-                # own] or 0 where pp already has its line, what you call the section's own
-                # carrier when it joins or -1 where that is its name]. take, back, keep and the seat
-                # stay 0 where the stand-in's own party changes (si) already say so.
+                # own, fill-in it keeps in the PC or -1] or 0 where pp already has its line,
+                # what you call the section's own carrier when it joins or -1 where that is
+                # its name]. take, back, keep and the seat stay 0 where the stand-in's own
+                # party changes (si) already say so.
                 at = stop_places(rows[str(stage)], int(stage))
                 told = (sec.get("standIn") or {}).get("start") is not None
                 rows[str(stage)]["em"] = [
@@ -581,7 +587,7 @@ def main():
                      [at[x["back"][0]] if x["back"][2] == int(stage) else -1, x["back"][1],
                       [S(n) for n in x["boxed"]] if x["boxed"] else -1, x["back"][2]] if x["back"] and not told else 0,
                      1 if x["keep"] and not told else 0, S(x["now"]),
-                     0 if told or x["how"] in ("known", "holds") else helper_seat(sec, x, at),
+                     0 if told or x["how"] in ("known", "holds") else helper_seat(sec, x, at, S),
                      S(x.get("ours"))]
                     for mv, x in helpers.items()]
                 # a move with no carrier gets its own row in the field-move table
@@ -590,6 +596,16 @@ def main():
                      S("along" if x["how"] in ("kept", "caught") else "known"), -1, S(HM.HM_BADGE[HM._hm_of(mv)]),
                      S("on the way through " + ", ".join(dict.fromkeys(map(_BG.pretty_location, x["maps"])))), -1, 0]
                     for mv, x in (sec.get("walkMoves") or {}).items()]
+            if sec.get("carriedHelpers"):
+                # a helper an earlier section left in the party until a PC in this one: em's
+                # layout, so the app seats it and says where it goes back the same way, plus
+                # [11] the section it helped in
+                at = stop_places(rows[str(stage)], int(stage))
+                rows[str(stage)]["ch"] = [
+                    [S(engine.MOVES[x["move"]]["name"]), S(x["by"]), 0, 1, -1, 0,
+                     [at[x["back"][0]], x["back"][1], [S(n) for n in x["boxed"]] if x["boxed"] else -1,
+                      x["back"][2]], 0, -1, helper_seat(sec, x, at, S), -1, x["from"]]
+                    for x in sec["carriedHelpers"]]
             fly = sec.get("standIn")
             if fly:
                 # core approach only: who flies while none of the six can (standin.py).
