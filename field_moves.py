@@ -67,9 +67,22 @@ def _pcs(route, pc_on_walk):
             for i, step in enumerate(st["steps"]) if (pc := pc_on_walk(step))]
 
 
+def held_as(got, steps, names):
+    """name_at(root, stage, name): what the player calls a line in a section, where the
+    section calls it `name`. One the route hands over in that same section is still the form
+    that stop names: the Krabby caught at stop 55 is not the Kingler the section trains it
+    into until it has fought (standin.plan words its party changes the same way)."""
+    def name_at(root, stage, name):
+        at = got.get(root)
+        if not at or at[0] != stage: return name
+        return next((n for n in sorted(standin.received(steps[stage][at[1]], names))
+                     if C.line_root(names[n]) == root), name)
+    return name_at
+
+
 def plan(result, route, avail, names, pc_on_walk):
-    """{stage: {move: {by, species, how, at, maps, caught, take, back, keep, boxed,
-    listed}}}: who does
+    """{stage: {move: {by, now, ours, species, how, at, maps, caught, joins, take, back,
+    keep, boxed, listed}}}: who does
     each field move the route uses before it hands the section's carrier over (`listed`), or
     that the section names no carrier for.
 
@@ -78,16 +91,24 @@ def plan(result, route, avail, names, pc_on_walk):
               carried it before and loses it here), "kept" (the last to carry it, from
               outside the party) or "caught" (a wild catch the run has never fielded)
       caught  the section it was caught in, for that last one, else None
+      now     what the player calls `by` at its first use, where that isn't `by` (held_as)
+      ours    what the player calls the section's own carrier when it joins, where that
+              isn't the section's name for it; listed moves only
+      joins   the step a helper caught in this section is caught at, else 0
       take    the town whose PC a helper comes out of, None if it is already in the party
-      back    [step, town] of the first PC after the last use, None if the section has none
-      keep    the next section wants the helper along, so it isn't put back at all
-      boxed   the member a full party sent to the PC meanwhile, to take out then, or None
+      back    [step, town, section] of the first PC after the last use: a later section's
+              when this one has none left, None if the route has none
+      keep    the next section wants the helper along (to fight, carry or fill a seat for
+              later), so it isn't put back at all
+      boxed   [as the player has it, as the section calls it] of the member a full party
+              sent to the PC meanwhile, to take out then, or None
 
     First choice is a member that knows the move; then whoever last carried it, who keeps
     it a little longer; then the commonest wild catch so far that can learn it."""
     got = standin.handed_over(route, avail, names)
     run = {int(s): sec for s, sec in result.items() if sec}
     pcs = _pcs(route, pc_on_walk)
+    name_at = held_as(got, {st["stage"]: st["steps"] for st in route["stages"]}, names)
     def held(sp, at): return got.get(C.line_root(sp), (-1, 0)) < at
     out, shown = {}, {}             # shown: line root -> how the run last fielded it
     for st in route["stages"]:
@@ -97,6 +118,7 @@ def plan(result, route, avail, names, pc_on_walk):
         for i, step in enumerate(st["steps"]):
             for mv, uses in used(step).items(): steps[mv].append((i, uses))
         own = {h["move"]: h.get("species") for h in sec.get("hms", [])}
+        own_by = {h["move"]: h.get("by") for h in sec.get("hms", [])}
         for mv, uses in steps.items():
             at = [(i, us) for i, us in uses if not (own.get(mv) and held(own[mv], (stage, i)))]
             if not at or (mv in own and not own[mv]): continue
@@ -111,7 +133,7 @@ def plan(result, route, avail, names, pc_on_walk):
                 # a member is called what this section calls it
                 root = C.line_root(able[0]["species"])
                 who = team.get(root, able[0])
-                rec = {"by": who["name"], "species": who["species"], "caught": None,
+                rec = {"by": who["name"], "species": who["species"], "caught": None, "joins": 0,
                        "how": "kept" if root not in team else "known" if knows(who) else "holds"}
             else:
                 wild = [(-share, s2["stage"], i, n) for s2 in route["stages"] for i, step in enumerate(s2["steps"])
@@ -119,18 +141,27 @@ def plan(result, route, avail, names, pc_on_walk):
                         for n, share in standin.species_of(step)
                         if share and HM.can_learn(names[n], mv)]
                 if not wild or len(seated) >= PARTY_SIZE: continue
-                _, caught, _, n = min(wild)
-                rec = {"by": n, "species": names[n], "caught": caught, "how": "caught"}
+                _, caught, i, n = min(wild)
+                rec = {"by": n, "species": names[n], "caught": caught, "how": "caught",
+                       "joins": i if caught == stage else 0}
             out.setdefault(stage, {})[mv] = {
-                **rec, "at": [[i, us[0][0], us[-1][0]] for i, us in at], "take": None, "back": None, "keep": False, "boxed": None,
+                **rec, "now": None, "at": [[i, us[0][0], us[-1][0]] for i, us in at], "take": None, "back": None, "keep": False, "boxed": None,
                 "maps": list(dict.fromkeys(m for _, us in at for _, m in us)), "listed": mv in own}
+            now = name_at(C.line_root(rec["species"]), stage, rec["by"])
+            if now != rec["by"]: out[stage][mv]["now"] = now
+            if own.get(mv):
+                ours = name_at(C.line_root(own[mv]), stage, own_by[mv])
+                out[stage][mv]["ours"] = ours if ours != own_by[mv] else None
         for m in sec["team"]:
             shown.pop(C.line_root(m["species"]), None)      # the latest goes last
             shown[C.line_root(m["species"])] = m
     def along(stage):
-        """Line roots in the player's party as the section starts, helpers included."""
-        return {C.line_root(m["species"]) for m in (run.get(stage) or {"team": []})["team"]
-                if held(m["species"], (stage, 0))} | {C.line_root(x["species"]) for x in out.get(stage, {}).values()}
+        """Line roots in the player's party as the section starts, helpers included, and the
+        fill-ins its six-slot plan (sections.build_party_plans) keeps there for later."""
+        sec = run.get(stage) or {"team": []}
+        return ({C.line_root(m["species"]) for m in sec["team"] if held(m["species"], (stage, 0))}
+                | {C.line_root(p["species"]) for p in sec.get("partyPlan", []) if held(p["species"], (stage, 0))}
+                | {C.line_root(x["species"]) for x in out.get(stage, {}).values()})
     order = sorted(run)
     for k, stage in enumerate(order):
         for x in out.get(stage, {}).values():
@@ -141,12 +172,15 @@ def plan(result, route, avail, names, pc_on_walk):
                 x["take"] = next((p[3] for p in reversed(pcs) if p[:3] <= (stage, i, corner)), None)
             x["keep"] = k + 1 < len(order) and root in along(order[k + 1])
             if not x["keep"]:
-                x["back"] = next(([p[1], p[3]] for p in pcs if p[0] == stage and p[1:3] > (j, last)), None)
-            if x["back"]:
-                # a catch or gift with six along goes to the PC (GiveMonToPlayer, src/pokemon.c)
-                here = sorted((got.get(C.line_root(m["species"]), (-1, 0)), m["name"]) for m in run[stage]["team"]
-                              if held(m["species"], (stage, x["back"][0])))
-                if len(here) == PARTY_SIZE and here[-1][0][0] == stage: x["boxed"] = here[-1][1]
+                # past the section's last PC it rides on to the next one the route reaches
+                x["back"] = next(([p[1], p[3], p[0]] for p in pcs if p[:3] > (stage, j, last)), None)
+            if x["back"] and x["back"][2] == stage:
+                # a catch or gift with six along goes to the PC (GiveMonToPlayer, src/pokemon.c),
+                # in the form the route hands it over in
+                here = sorted((got.get(C.line_root(m["species"]), (-1, 0)), m["name"], C.line_root(m["species"]))
+                              for m in run[stage]["team"] if held(m["species"], (stage, x["back"][0])))
+                if len(here) == PARTY_SIZE and here[-1][0][0] == stage:
+                    x["boxed"] = [name_at(here[-1][2], stage, here[-1][1]), here[-1][1]]
     return out
 
 

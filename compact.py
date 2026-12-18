@@ -5,6 +5,7 @@ keys become positional arrays, and shared strings become indices into pools.
 """
 import base64, functools, json, os, re, sys
 import aides, engine, progression, capture, stones
+import constraints as C
 import hms as HM
 from economy import COIN_MAP, ENDGAME_ONLY, suggestible
 import script_json
@@ -18,6 +19,24 @@ OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
 # the leg badge and the per-step markers can never disagree. See sections.py for
 # the per-step worstTaken/ohkoRisk/faint the run simulator records.
 CLOSE_HP_PCT = 34
+
+
+def helper_seat(sec, x, at):
+    """[stop, place in the section's six-slot plan] a field-move helper (field_moves.py)
+    holds while it is along, or 0 where the plan already has its line fighting or carrying.
+    It takes its own line's fill-in seat (shown for its field move while along), else the
+    seat of the member a full party sent to the PC for it, else the plan's last fill-in (the
+    one needed latest), else a seat of its own (-1)."""
+    plan = sec.get("partyPlan", [])
+    lines = [C.line_root(p["species"]) for p in plan]
+    root = C.line_root(x["species"])
+    if root in lines and plan[lines.index(root)]["role"] != "next": return 0
+    names = [p["name"] for p in plan]
+    fill = [k for k, p in enumerate(plan) if p["role"] == "next"]
+    place = (lines.index(root) if root in lines
+             else names.index(x["boxed"][1]) if x["boxed"] and x["boxed"][1] in names
+             else fill[-1] if fill else -1)
+    return [at[x["joins"]] if x["joins"] else 0, place]
 
 def main():
     graph = json.load(open(f"{OUT}/encounters.json"))
@@ -547,16 +566,23 @@ def main():
                 # (field_moves.py), or one it has no carrier for: [move, who, section it was
                 # caught in or 0 if already used, 0 a member / 1 only along to do it / 2 a
                 # member whose moves here leave it out, stop of its last use, town whose PC it
-                # comes out of or 0, [stop, town, member to take out or -1] it goes back in or
-                # 0, 1 the next section wants it too]. The last three stay 0 where the
-                # stand-in's own party changes (si) already say so.
+                # comes out of or 0, [stop or -1 for a later section's, town, [member to take
+                # out as you have it, as the section calls it] or -1, section] it goes back in
+                # or 0, 1 the next section wants it too, what you call it at its first use or
+                # -1 for `who`, [stop it joins at, place in pp it takes or -1 for a seat of its
+                # own] or 0 where pp already has its line, what you call the section's own
+                # carrier when it joins or -1 where that is its name]. take, back, keep and the seat
+                # stay 0 where the stand-in's own party changes (si) already say so.
                 at = stop_places(rows[str(stage)], int(stage))
                 told = (sec.get("standIn") or {}).get("start") is not None
                 rows[str(stage)]["em"] = [
                     [S(engine.MOVES[mv]["name"]), S(x["by"]), x["caught"] or 0, {"known": 0, "holds": 2}.get(x["how"], 1),
                      at[x["at"][-1][0]], 0 if told else x["take"] or 0,
-                     [at[x["back"][0]], x["back"][1], S(x["boxed"])] if x["back"] and not told else 0,
-                     1 if x["keep"] and not told else 0]
+                     [at[x["back"][0]] if x["back"][2] == int(stage) else -1, x["back"][1],
+                      [S(n) for n in x["boxed"]] if x["boxed"] else -1, x["back"][2]] if x["back"] and not told else 0,
+                     1 if x["keep"] and not told else 0, S(x["now"]),
+                     0 if told or x["how"] in ("known", "holds") else helper_seat(sec, x, at),
+                     S(x.get("ours"))]
                     for mv, x in helpers.items()]
                 # a move with no carrier gets its own row in the field-move table
                 rows[str(stage)]["hm"] += [
