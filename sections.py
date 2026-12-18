@@ -936,6 +936,41 @@ def move_recovery(species, move, level, stage):
         return (3, f"{SCARCE[move]['item'].replace('ITEM_', '')} is single-use — gone for good")
     return (2, "not re-obtainable in this run")
 
+def moves_going_in(species, level):
+    """The moves a line has as the section starts: the ones it was last shown with
+    (optimize.KNOWN), or for a line fielded here first, the last four level-up moves
+    at its level (GiveBoxMonInitialMoveset, src/pokemon.c)."""
+    known = O.KNOWN.get(C.line_root(species))
+    return list(known) if known is not None else E.default_moveset(species, level)
+
+def as_played(plan, team, stage):
+    """Restate each "sacrifice" row by the moves the player sees change. assign_hms
+    gives up a slot of the moveset this solve chose, which can be a move the Pokemon
+    never had (Rhydon "dropped Ice Beam" when it went in with Rock Blast, Strength,
+    Stomp and Fury Attack), and keep_known can put a dropped move back afterwards.
+    A field move the line already knew costs nothing; otherwise the move it gave up
+    is one it had going in and no longer has, and with none of those it used a
+    free slot."""
+    by_species = {m.species: m for m in team}
+    claimed, out = collections.defaultdict(set), []
+    for p in plan:
+        m = by_species.get(p.get("species"))
+        if p["how"] != "sacrifice" or m is None:
+            out.append(p); continue
+        before = moves_going_in(m.species, m.level)
+        if p["move"] in before:
+            out.append({**p, "how": "known", "gave": None, "gaveBack": None, "permanent": False})
+            continue
+        gone = [mv for mv in before if mv not in m.moves and mv not in claimed[m.species]]
+        if not gone:
+            out.append({**p, "how": "spare", "gave": None, "gaveBack": None, "permanent": False})
+            continue
+        mv = next((x for x in gone if E.MOVES[x]["name"] == p["gave"]), gone[0])
+        claimed[m.species].add(mv)
+        rank, why = move_recovery(m.species, mv, m.level, stage)
+        out.append({**p, "gave": E.MOVES[mv]["name"], "gaveBack": why, "permanent": rank >= 3})
+    return out
+
 def stuck_hms(species, stage):
     """The HM moves this line was taught and can't be rid of yet."""
     return sorted(HM_HELD.get(C.line_root(species), ())) if stage < MOVE_DELETER_STAGE else []
@@ -2785,12 +2820,21 @@ def moon_ok(species, stage, moon_used):
         return True
     return species in moon_used or len(moon_used) < moon_budget(stage)
 
+def logged_moves(log):
+    """The (species, move) pairs a section's battle log has a Pokemon pick. A pick can
+    spend no PP -- the Pokemon faints before it acts (Dragonair picking Iron Tail
+    against the rival's Venusaur) -- but the guide still shows the pick, so the move
+    has to stay in the moveset the guide shows."""
+    return {(s["_by"], s["_moveConst"]) for e in log for s in e["steps"]
+            if s.get("_moveConst")}
+
 def drop_idle_buys(team, stage, thrown):
     """Take from each moveset, once its fights are decided, the shop TM moves the player
     would have to buy for this section and never uses. choose_moveset fills four slots
     whether or not the fourth is thrown, and each copy is a Game Corner prize or a Dept.
     Store purchase. A move the Pokemon arrived with or learns itself costs nothing and
-    stays. `thrown` holds the (species, move) pairs enough of the League's replays use."""
+    stays. `thrown` holds the (species, move) pairs enough of the League's replays use,
+    and those the battle log picks."""
     for m in team:
         known = O.KNOWN.get(C.line_root(m.species), ())
         m.moves = [mv for mv in m.moves
@@ -2798,14 +2842,16 @@ def drop_idle_buys(team, stage, thrown):
                    or mv not in REPEATABLE_TM or stage < REPEATABLE_TM[mv][1]
                    or not specimen_origin(m, mv, stage).startswith("TM")]
 
-def hold_bought(m, stage, opponents, badges):
+def hold_bought(m, stage, opponents, badges, picked=frozenset()):
     """Keep a shop TM move the run uses again later (optimize.LAST_USE, from the solve
-    before this one) in a slot this section has no use for, rather than buy it twice."""
+    before this one) in a slot this section has no use for, rather than buy it twice.
+    `picked` is logged_moves: a slot the battle log picks a move from is in use."""
     line = C.line_root(m.species)
     later = lambda mv: O.LAST_USE.get((line, mv), 0) > stage
     for mv in O.KNOWN.get(line, ()):
         if mv in m.moves or not O.sold(mv, stage) or not later(mv): continue
         spare = [x for x in m.moves if round(m.used[x], 1) <= 0 and not later(x)
+                 and (m.species, x) not in picked
                  and x not in HM.HM_MOVE.values() and x != TELE_MOVE]
         if len(m.moves) < 4: m.teach(mv)
         elif spare:
@@ -3091,10 +3137,12 @@ def solve_section(stage, encs, starter, avail, tm_value=None, carry=None, moon_u
     if O.TM_OWNER:      # the measuring passes keep no memory of the moves, and price every TM
         if idle_share is not None:
             if stage == TAC.LEAGUE_STAGE: league_use = league_throws()
-            drop_idle_buys(final["team"], stage, {k for k, v in league_use.items() if v >= idle_share})
+            picked = logged_moves(final["log"])
+            drop_idle_buys(final["team"], stage,
+                           picked | {k for k, v in league_use.items() if v >= idle_share})
             # what the replays have left to throw, for core.py to rate again
             for kept, m in zip(LAST_SOLVE["team"], final["team"]): kept.moves = list(m.moves)
-            for m in final["team"]: hold_bought(m, stage, opponents, badges)
+            for m in final["team"]: hold_bought(m, stage, opponents, badges, picked)
         for m in final["team"]: keep_known(m, stage, opponents, badges)
 
     # ---- bench: strong candidates that didn't make the cut
@@ -3123,6 +3171,7 @@ def solve_section(stage, encs, starter, avail, tm_value=None, carry=None, moon_u
               "via": avail[sp]["source"]}
              for _, sp, r in bench[:6]]
 
+    hm_plan = as_played(hm_plan, final["team"], stage)
     roster = []
     for m in final["team"]:
         rec = avail[m.species]
