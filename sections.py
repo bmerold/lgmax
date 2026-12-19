@@ -405,6 +405,23 @@ def pc_on_walk(step):
 
 _ROUTE_POS = None
 
+def _route_stages():
+    """The solved walk's stages, or none before tour.py has written it."""
+    path = f"{OUT}/route.json"
+    if not os.path.exists(path): return []
+    with open(path) as f: return json.load(f)["stages"]
+
+_HANDED = None
+def handed_stops(avail):
+    """line root -> (stage, step) of the first route stop that hands it over
+    (standin.handed_over, the one walk that says when a line is in hand)."""
+    global _HANDED
+    if _HANDED is None:
+        import standin
+        _HANDED = standin.handed_over({"stages": _route_stages()}, avail,
+                                      {v["name"]: k for k, v in E.SPECIES.items()})
+    return _HANDED
+
 _LINE_JOINS = None
 def line_joins(avail):
     """stage -> {line root: trainer ordinal}: how many of the stage's trainer fights
@@ -414,48 +431,28 @@ def line_joins(avail):
     is a gift past 34 of the building's trainers."""
     global _LINE_JOINS
     if _LINE_JOINS is not None: return _LINE_JOINS
-    import standin
     _LINE_JOINS = defaultdict(dict)
-    path = f"{OUT}/route.json"
-    if not os.path.exists(path): return _LINE_JOINS
-    names = {v["name"]: k for k, v in E.SPECIES.items()}
-    waiting = {C.line_root(sp) for sp in avail}
-    for st in json.load(open(path))["stages"]:
-        seen = 0
-        for s in st["steps"]:
-            if s["kind"] == "trainer": seen += 1
-            for root in [r for r in waiting if standin.gives(s, r, names, avail)]:
-                waiting.discard(root)
-                if seen: _LINE_JOINS[st["stage"]][root] = seen
+    steps = {st["stage"]: st["steps"] for st in _route_stages()}
+    for root, (stage, at) in handed_stops(avail).items():
+        seen = sum(s["kind"] == "trainer" for s in steps[stage][:at])
+        if seen: _LINE_JOINS[stage][root] = seen
     return _LINE_JOINS
 
-_HANDOVER = None
-def handover(avail):
-    """(line root -> (stage, step) of the first route stop that hands it over, stage ->
-    step of the stage's first flight), read from the walk as line_joins reads it. A line
-    no stop hands over (the starter, a prize) isn't listed."""
-    global _HANDOVER
-    if _HANDOVER is not None: return _HANDOVER
-    import standin
-    handed, first_fly = {}, {}
-    path = f"{OUT}/route.json"
-    if os.path.exists(path):
-        names = {v["name"]: k for k, v in E.SPECIES.items()}
-        waiting = {C.line_root(sp) for sp in avail}
-        for st in json.load(open(path))["stages"]:
-            for i, s in enumerate(st["steps"]):
-                if s.get("fly"): first_fly.setdefault(st["stage"], i)
-                for root in [r for r in waiting if standin.gives(s, r, names, avail)]:
-                    waiting.discard(root)
-                    handed[root] = (st["stage"], i)
-    _HANDOVER = (handed, first_fly)
-    return _HANDOVER
+_FIRST_FLIGHTS = None
+def first_flights():
+    """stage -> step of the stage's first flight."""
+    global _FIRST_FLIGHTS
+    if _FIRST_FLIGHTS is None:
+        _FIRST_FLIGHTS = {}
+        for st in _route_stages():
+            at = next((i for i, s in enumerate(st["steps"]) if s.get("fly")), None)
+            if at is not None: _FIRST_FLIGHTS[st["stage"]] = at
+    return _FIRST_FLIGHTS
 
 def flies_in_hand(species, stage, avail):
     """Is this line in hand for the section's first flight? Section 26 of FireRed flies
     to Cinnabar first, and the Aerodactyl revived there can't be the one that flew."""
-    handed, first_fly = handover(avail)
-    at, fly = handed.get(C.line_root(species)), first_fly.get(stage)
+    at, fly = handed_stops(avail).get(C.line_root(species)), first_flights().get(stage)
     return at is None or fly is None or at < (stage, fly)
 
 _LATE_LINES = None
@@ -465,13 +462,9 @@ def late_lines(avail):
     walk along Route 11."""
     global _LATE_LINES
     if _LATE_LINES is not None: return _LATE_LINES
-    import standin
     _LATE_LINES = {}
-    path = f"{OUT}/route.json"
-    if not os.path.exists(path): return _LATE_LINES
-    route = json.load(open(path))
-    got = standin.handed_over(route, avail, {v["name"]: k for k, v in E.SPECIES.items()})
-    for st in route["stages"]:
+    got = handed_stops(avail)
+    for st in _route_stages():
         for i, s in enumerate(st["steps"]):
             for mp in {p[0] for p in s.get("path") or []}:
                 _LATE_LINES.setdefault((st["stage"], mp),
@@ -2995,7 +2988,11 @@ def solve_section(stage, encs, starter, avail, tm_value=None, carry=None, moon_u
     # everything this solve's result depends on beyond the code itself
     MEAS.note("section", (stage, level, sorted(cands), [b["id"] for b in battles],
                           carry, moon_used, dict(C.COMMITMENTS), O.TM_OWNER, O.memory(),
-                          O.ALLOW_TRADE, USAGE, HM_HELD, heal_override))
+                          O.ALLOW_TRADE, USAGE, HM_HELD, heal_override,
+                          # a copy counts by how many are paid for by now (O.tm_allowed),
+                          # so neither the order nor a line with none left tells two apart
+                          O.STORE and {k: sorted(v) for k, v in O.STORE.items() if v},
+                          O.LAST_USE, O.HANDED_STAGE))
 
     # ---- screen with the scalar model
     screened = []
@@ -3559,7 +3556,7 @@ def _set_solve_inputs(sections, avail):
     # nothing is a candidate before the walk hands its line over (optimize.candidates)
     O.HANDED_STAGE.clear()
     # (evo_timing.py passes no table: the lines are the same in the current one)
-    O.HANDED_STAGE.update({r: at[0] for r, at in handover(avail or O.AVAIL)[0].items()})
+    O.HANDED_STAGE.update({r: at[0] for r, at in handed_stops(avail or O.AVAIL).items()})
     # Porygon waits for the endgame by the player's choice, not by anything on the route:
     # its coins would come out of the TM money (economy.ENDGAME_ONLY)
     import economy
