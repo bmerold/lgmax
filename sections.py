@@ -931,10 +931,10 @@ def move_recovery(species, move, level, stage):
 
 def moves_going_in(species, level):
     """The moves a line has as the section starts: the ones it was last shown with
-    (optimize.KNOWN), or for a line fielded here first, the last four level-up moves
-    at its level (GiveBoxMonInitialMoveset, src/pokemon.c)."""
+    (optimize.KNOWN), or for a line fielded here first, the ones it has learnt by its
+    level (optimize.levelup_moveset)."""
     known = O.KNOWN.get(C.line_root(species))
-    return list(known) if known is not None else E.default_moveset(species, level)
+    return list(known) if known is not None else O.levelup_moveset(species, level, O._avail())
 
 def as_played(plan, team, stage):
     """Restate each "sacrifice" row by the moves the player sees change. assign_hms
