@@ -4,7 +4,7 @@ fetch. Same information, far fewer bytes: repeated object
 keys become positional arrays, and shared strings become indices into pools.
 """
 import base64, functools, json, os, re, sys
-import aides, engine, progression, capture, stones
+import aides, engine, progression, capture, spares, stones, strip
 import constraints as C
 import hms as HM
 from economy import COIN_MAP, ENDGAME_ONLY, suggestible
@@ -527,10 +527,23 @@ def main():
             at.append(j); j += 1
         return at
 
-    def pack_run(per_stage, purchases):
-        rows = {}
+    # ---- the party strip: who sits where at each stop (strip.py)
+    from sections import pc_on_walk
+    def line(i): return C.line_root(_species[pool[i]])
+
+    def pack_run(per_stage, purchases, starter, picks, idle=()):
+        """`picks`: the run's one-time choices by display name. `idle`: (section, line root) of each fill-in that stays in the PC (spares.py)."""
+        solved, rows = per_stage, {}
         # a stone evolution waits until its stone is bought or found (stones.py)
         evos = stones.dex_rows(per_stage, *stones.plan(per_stage, route), route)
+        got = strip.handed_over(route, _avail, _species, starter)
+        plans, forms, in_pc = strip.held(
+            per_stage, route, got, _species, _R.battle_key,
+            {st: [(_species[r["from"]], _species[r["to"]]) for r in rs] for st, rs in evos.items()},
+            {_species[n]: tuple(p["at"][0][:2]) for p in purchases if p.get("item") in stones.STORE_STONES
+             for n in p["teaches"]})
+        per_stage = {k: {**sec, "partyPlan": [p for p in plans[int(k)]
+                                              if (int(k), C.line_root(p["species"])) not in idle]} if sec else sec for k, sec in per_stage.items()}
         order = sorted(int(k) for k, v in per_stage.items() if v)
         def before(stage):
             """The section the player comes into this one from, and its number."""
@@ -573,10 +586,16 @@ def main():
                           k["gap"], k["times"], S(k["why"]), S(k.get("becomes"))]
                          for k in sec.get("keep", [])],
                 # full six-slot party: [name, role 0 fight/1 hm/2 next,
-                #                       hmMoves, nextStage, level, becomes]
+                #                       hmMoves, nextStage, level, becomes,
+                #  [stop that hands it over or -1, what you call it until the next stop or
+                #   -1, the stop it is `name` from or -1 for not in this section], or 0
+                #  where it is `name` and in hand all along] (strip.py). A fourth number is the
+                #  stop that really hands it over: a spare catch has its slot there, so the
+                #  first is the stop whose walk passes the PC it comes out at, or past the
+                #  section's last for the next section (spares.py)
                 "pp": [[S(p["name"]), {"fight": 0, "hm": 1, "next": 2}[p["role"]],
                         [S(h) for h in p["hms"]], p.get("nextStage", 0), p["level"],
-                        S(p.get("becomes"))]
+                        S(p.get("becomes")), 0]
                        for p in sec.get("partyPlan", [])],
                 "bench": [bench_row(b) for b in sec["bench"]
                           if suggestible(b["species"], stage)],
@@ -588,6 +607,12 @@ def main():
                         1 if b["returning"] else 0, b.get("sec", 0)]
                        for b in sec.get("training", [])],
             }
+            if any(p["joins"] is not None or p["was"] for p in sec["partyPlan"]):
+                at = stop_places(rows[str(stage)], int(stage))
+                for row, p in zip(rows[str(stage)]["pp"], sec["partyPlan"]):
+                    if p["joins"] is not None or p["was"]:
+                        row[6] = [-1 if p["joins"] is None else at[p["joins"]], S(p["was"]),
+                                  -1 if p["until"] is None else at[p["until"]]]
             ap = sec.get("approach")
             if ap:
                 # core approach only: [levelTheLedgerReached, levelAfterThisSection,
@@ -624,7 +649,8 @@ def main():
                 # or 0, 1 the next section wants it too, what you call it at its first use or
                 # -1 for `who`, [stop it joins at, place in pp it takes or -1 for a seat of its
                 # own, fill-in it keeps in the PC or -1, 1 that fill-in comes in with the
-                # party so it is put in the PC, 0 it is there already] or 0 where pp already
+                # party so it is put in the PC, 0 it is there already(, 1 the PC holds
+                # another of the fill-in's name, spares.py)] or 0 where pp already
                 # has its line,
                 # what you call the section's own carrier when it joins or -1 where that is
                 # its name]. take, back, keep and the seat stay 0 where the stand-in's own
@@ -661,12 +687,14 @@ def main():
                 # core approach only: who flies while none of the six can (standin.py).
                 # [bird or -1, caughtAt, how, encounterShare, caughtStage, firstStage,
                 #  lastStage or 0, takeover 0 | [stage, name], hops, party at the start
-                #  or 0, left in the PC at the start, events]
+                #  or 0, left in the PC at the start, events, what the bird is called since a
+                #  Pokedex evolution, where that differs (spares.py)]
                 # hop = [landingMap, 1 fly / 0 walk]: one per ✈ stop of the section, in
                 # route order, up to the one a member of the six makes.
                 # event = [stop, 0 swap at a PC / 1 joins / 2 sent to the PC, map or 0,
-                #  [[name, the section's name for it]] in, out, 1 the bird
-                #  learns Fly]: a party change on the way
+                #  [[name, the section's name for it(, 1: see sw)]] in, out, 1 the bird
+                #  learns Fly, what you call those out where that differs
+                #  (spares.py)]: a party change on the way
                 # to a stop, counted through the section's legs.
                 at = stop_places(rows[str(stage)], int(stage))
                 bird = fly["bird"] or {}
@@ -682,6 +710,19 @@ def main():
                       [[S(x["name"]), S(x["as"])] for x in e["in"]], [S(n) for n in e["out"]],
                       1 if e["teach"] else 0]
                      for e in fly["events"]]]
+        # the spare catches, and the party changes between sections (spares.py, strip.py):
+        # sw = [0 at a PC on the way / 1 in the last town, so go back to it / 2 in the next
+        # one, so walk there instead of flying, stop the PC is on the way to, town, names to
+        # put in the PC, [name, the section's name for it(, 1 the PC holds another of that name and
+        # this one has been fielded, so say which)] to take out]; bx = other PC visits,
+        # [[stop, town, names to put in, [name, section's name] to take out, names the seats
+        # are for]]; fc = [[stop, names to catch first]]
+        again = spares.Run({s: rows[str(s)] for s in order}, route_steps_by_stage,
+                           {s: stop_places(rows[str(s)], s) for s in order},
+                           {s: strip.uses(per_stage.get(s) or per_stage[str(s)], route_steps_by_stage[s],
+                                          _species, _R.battle_key, field=True) for s in order},
+                           got, forms, in_pc, _species, pool, S, pc_on_walk, picks).settle()
+        if again: return pack_run(solved, purchases, starter, picks, (*idle, again))
         # the app finds a purchase by its stop, like every other line
         place = functools.lru_cache(maxsize=None)(lambda s: stop_places(rows[str(s)], s))
         for p in purchases:
@@ -695,7 +736,7 @@ def main():
         both = [economy[k][mode][starter] for k in (stones_key, tms_key)]
         return [p for b in both for p in (b if i is None else b[i])]
 
-    out_sections = {m: {st: pack_run(per, purchases("stoneBuys", "tmBuys", m, st)) for st, per in by.items()}
+    out_sections = {m: {st: pack_run(per, purchases("stoneBuys", "tmBuys", m, st), st, secs["tradeCommitments"][m]) for st, per in by.items()}
                     for m, by in secs["sections"].items()}
     # the core approach (core.py): per run, the League-viable sixes offered to the
     # player, each with its own section rows. Field map per option:
@@ -704,7 +745,8 @@ def main():
     #     "sum": [lines, trainingTurns, battleTurns, faints, unanswered, leagueLevel,
     #             sectionsNeedingAnHmHelper, leagueWinPercent, handPicked 0/1]}
     _core = (secs.get("core") or {}).get("options") or {}
-    core_options = {m: {st: [{"s": pack_run(o["result"], purchases("coreStoneBuys", "coreBuys", m, st, i)),
+    core_options = {m: {st: [{"s": pack_run(o["result"], purchases("coreStoneBuys", "coreBuys", m, st, i), st,
+                                             {g: engine.SPECIES[sp]["name"] for g, sp in o["picks"].items()}),
                               "team": [S(engine.SPECIES[sp]["name"]) for sp in o["team"]],
                               "tm": o["tmPlan"],
                               "c": {g: engine.SPECIES[sp]["name"] for g, sp in o["picks"].items()},
