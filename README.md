@@ -152,6 +152,8 @@ amended commit so the page never piles up in history).
 | `render_maps.py` | renders each section's maps to PNG from the decomp's tilesets/layouts, and pins every trainer and interacted NPC to the tile its object event stands on |
 | `sections.py` | two-pass per-section party optimizer + choice evaluation; pass 3 solves the core approach |
 | `core.py` | the core approach: one fixed six chosen backwards from the League, levelled by an XP ledger, specialists only where it can't clear |
+| `league_sets.py` | the League tab: which sixes clear the Elite Four, and at what shared level (hours; cached) |
+| `league_picked.py` | the same measurement for the sixes picked by hand, so the tab always shows them |
 | `standin.py` | who flies in a core run until one of the six can: a caught bird, and whose party slot it takes |
 | `field_moves.py` | who uses a field move until the route hands the section's own carrier over, or where the section has none |
 | `aides.py` | how many caught species each of Oak's aides asks for, and how many the route and a run have by his stop |

@@ -23,7 +23,7 @@ the working contract for changing the code.
 
 ## Pipeline order (build.sh)
 
-`extract.py` → (once, both versions) `wild_matchups.py` → `training.py` → per version: `build_graph.py` → `tour.py` → `evo_timing.py` → `sections.py` → `league_sets.py` → `optimize.py` → `economy.py` → `render_maps.py` →
+`extract.py` → (once, both versions) `wild_matchups.py` → `training.py` → per version: `build_graph.py` → `tour.py` → `evo_timing.py` → `sections.py` → `league_sets.py` → `league_picked.py` → `optimize.py` → `economy.py` → `render_maps.py` →
 `compact.py` → `verify.py`; then once, `merge_versions.py` → `inject.py` (`app_template.html` → `app.html`,
 and `split_payload.py` → `app-data/`). Each stage reads the previous stage's
 JSON in `data/`. `tour.py` runs before `sections.py`, so `sections.py` may read `data/route.json`.
@@ -183,9 +183,12 @@ JSON in `data/`. `tour.py` runs before `sections.py`, so `sections.py` may read 
   Four: a generous 1v1 screen (best learnable move, pre-evolution moves, birds allowed, one-copy TMs
   handed out once) then the full League sim raised until it clears. Payload `leagueSets` rows are
   positional (`[names, clearLevel, faints, turns, screenLevel, tms, flags, team, clearRate,
-  trials, combos]`, see compact.py) and read by index in `renderLeague`. Each of the eight yes/no
+  trials, combos, pickedCombos]`, see compact.py) and read by index in `renderLeague`. Each of the eight yes/no
   filter combinations (trades, must hold the starter, birds) shows its 100 lowest clears; `combos`
   is the bitmask of the ones a row is in. It is League-only: a six there need not be route-viable.
+  `league_picked.py` measures `core.PICKED_SIXES` the same way on its own cache (a new file, because
+  editing `league_sets.py` reruns the League), and `compact.py` adds them: a picked six shows under every
+  filter it meets (`pickedCombos`), marked, and never counts towards a combination's 100.
 
 ## Quality workflow
 
