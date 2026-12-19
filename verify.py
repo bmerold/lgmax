@@ -889,22 +889,27 @@ if os.path.exists(_lsp):
                     if st["stage"] <= TAC.LEAGUE_STAGE
                     for s in st["steps"] if "Moon Stone" in str(s.get("what", ""))
                     and s.get("kind") in ("item", "hidden"))     # sections.moon_budget's count
-    _ls_bad, _ls_empty = [], []
-    for _st, _blk in json.load(open(_lsp))["starters"].items():
-        if not _blk["sixes"]: _ls_empty.append(_st)
-        for _r in _blk["sixes"]:
-            _six = _r["species"]
-            _roots = [C.line_root(t) for t in _six]
-            _groups = [g for g in (C.exclusive_group(t) for t in _six) if g and g != "starter"]
-            _why = []
-            if len(_six) != 6 or len(set(_roots)) != 6: _why.append("lines")
-            if any(C.starter_of(t) not in (None, _st) for t in _six): _why.append("starter")
-            if len(_groups) != len(set(_groups)): _why.append("exclusive")
-            if sum(1 for t in _six if t in _moon_evos) > max(_moon_cap, 0): _why.append("moon")
-            for _mv, _hs in (_r.get("tms") or {}).items():
-                _c = _sc.get(_name_to_move.get(_mv), {}).get("copies")
-                if _c is not None and len(_hs) > _c: _why.append(f"{_mv} x{len(_hs)}")
-            if _why: _ls_bad.append((_st, _r["six"], _why))
+    # The hand-picked sixes (league_picked.py) sit in the same tab, so the per-row
+    # guards below hold for them too; the ranking ones are about the listing alone.
+    import league_picked as _LP
+    _lpj = json.load(open(_LP.out_path())) if os.path.exists(_LP.out_path()) else {"starters": {}}
+    _ls_rows = [(_st, _r) for _st, _blk in json.load(open(_lsp))["starters"].items()
+                for _r in _blk["sixes"] + _lpj["starters"].get(_st, [])]
+    _ls_bad = []
+    _ls_empty = [_st for _st, _blk in json.load(open(_lsp))["starters"].items() if not _blk["sixes"]]
+    for _st, _r in _ls_rows:
+        _six = _r["species"]
+        _roots = [C.line_root(t) for t in _six]
+        _groups = [g for g in (C.exclusive_group(t) for t in _six) if g and g != "starter"]
+        _why = []
+        if len(_six) != 6 or len(set(_roots)) != 6: _why.append("lines")
+        if any(C.starter_of(t) not in (None, _st) for t in _six): _why.append("starter")
+        if len(_groups) != len(set(_groups)): _why.append("exclusive")
+        if sum(1 for t in _six if t in _moon_evos) > max(_moon_cap, 0): _why.append("moon")
+        for _mv, _hs in (_r.get("tms") or {}).items():
+            _c = _sc.get(_name_to_move.get(_mv), {}).get("copies")
+            if _c is not None and len(_hs) > _c: _why.append(f"{_mv} x{len(_hs)}")
+        if _why: _ls_bad.append((_st, _r["six"], _why))
     check("every League-tab six is legal (lines, starter, fossil/Dojo, Moon Stones, TM copies)",
           not _ls_bad and not _ls_empty, str((_ls_empty, _ls_bad[:3])))
     # The tab filters birds out ("none"), so every Champion must offer bird-free
@@ -915,8 +920,7 @@ if os.path.exists(_lsp):
           not _ls_birdonly, str(_ls_birdonly))
     # The tab's moves panel reads each clearing run's team: six members, each with
     # its moves, and every foe it finished one the run really fought.
-    _ls_nodetail = [(_st, _r["six"]) for _st, _blk in json.load(open(_lsp))["starters"].items()
-                    for _r in _blk["sixes"] if _r["clearLevel"]
+    _ls_nodetail = [(_st, _r["six"]) for _st, _r in _ls_rows if _r["clearLevel"]
                     and (len(_r.get("team", [])) != 6
                          or any(not 1 <= len(_m["moves"]) <= 4 for _m in _r["team"])
                          or not any(_b[3] == 1 for _m in _r["team"] for _b in _m["beats"]))]
@@ -929,9 +933,11 @@ if os.path.exists(_lsp):
     def _ls_can(sp, mv, lv):
         return (mv in _O.levelup_known(sp, lv, av)
                 or any(_BG.TMHM_MOVE.get("ITEM_" + t.split("_")[0]) == mv for t in E.TMHM.get(sp, [])))
-    _ls_cant = [(_st, _r["six"], _m["name"], _n) for _st, _blk in json.load(open(_lsp))["starters"].items()
-                for _r in _blk["sixes"] if _r["clearLevel"] for _m in _r.get("team", [])
+    def _cant_hold(starters):
+        return [(_st, _r["six"], _m["name"], _n) for _st, _rs in starters.items()
+                for _r in _rs if _r["clearLevel"] for _m in _r.get("team", [])
                 for _n, _u in _m["moves"] if not _ls_can(_m["species"], _ls_mv[_n], _r["clearLevel"])]
+    _ls_cant = _cant_hold({_st: _blk["sixes"] for _st, _blk in json.load(open(_lsp))["starters"].items()})
     # A listing built by older code is checked once it is rerun (league_sets caches on its
     # inputs). Until then it passes only where this build chose to skip the League.
     import league_sets as _LS
@@ -941,9 +947,12 @@ if os.path.exists(_lsp):
           + ("" if _ls_fresh else "  (League listing predates this code; rerun with #12)"),
           not _ls_cant if _ls_fresh else _ls_skipped,
           f"{len(_ls_cant)}: {_ls_cant[:3]}" if _ls_fresh else "stale listing, and the League was not skipped")
+    # The picked sixes are measured on every build, so a stale listing excuses none of theirs.
+    _pick_cant = _cant_hold(_lpj["starters"])
+    check("every hand-picked member's moves are ones one Pokemon can hold at its level",
+          not _pick_cant, f"{len(_pick_cant)}: {_pick_cant[:3]}")
     _ls_boom = [(_st, _r["six"], _m["name"], _mv, _u)
-                for _st, _blk in json.load(open(_lsp))["starters"].items()
-                for _r in _blk["sixes"] for _m in _r.get("team", [])
+                for _st, _r in _ls_rows for _m in _r.get("team", [])
                 for _mv, _u in _m["moves"] if _mv in _SELF_KO and _u > _m.get("fainted", 0) + 1e-6]
     check("no League-tab six uses Explosion / Self-Destruct more often than the user faints",
           not _ls_boom, str(_ls_boom[:3]))
@@ -951,8 +960,7 @@ if os.path.exists(_lsp):
     # real-roll replays; a row must say so, with the replays behind it
     import league_sets as _LS
     _ls_rate = [(_st, _r["six"], _r.get("clearRate"), _r.get("trials"))
-                for _st, _blk in json.load(open(_lsp))["starters"].items()
-                for _r in _blk["sixes"] if _r["clearLevel"]
+                for _st, _r in _ls_rows if _r["clearLevel"]
                 and (_r.get("clearRate", 0) < _LS.CLEAR_RATE * 100 - 0.5
                      or _r.get("trials") != _LS.TRIALS)]
     check("every League-tab clear level wins at least 90% of its real-roll replays",
@@ -999,6 +1007,24 @@ if os.path.exists(_lsp):
                 _ls_report.append((_st, "listed", _blk["listed"]))
         check("the League tab's replay sample is of shown sixes and its count covers every listing",
               not _ls_report, str(_ls_report[:3]))
+    # A six the player picked from the tab (core.PICKED_SIXES) stays in it: a rerun once
+    # ranked Squirtle's out while the core picker still offered it. Read from the payload,
+    # where the page looks: one row each, clearing, under every filter it meets and no other.
+    _ls_pay = json.load(open(f"{OUT}/payload.json"))
+    _ls_pay = _ls_pay.get("byVersion", {}).get(E.VERSION, _ls_pay)      # after merge_versions.py
+    _pl_pool = _ls_pay["pool"]
+    _pick_bad = [] if _lpj.get("inputsHash") == _LP.inputs_hash() else ["league_picked.py needs a rerun"]
+    for _st, _picks in _LP.picks_by_starter().items():
+        if _st not in _ls_pay["leagueSets"]: continue     # LGMAX_LEAGUE_STARTERS left its tab out
+        for _six, _modes in _picks.items():
+            _names = {E.SPECIES[_t]["name"] for _t in _six}
+            _rows = [_r for _r in _ls_pay["leagueSets"][_st]["rows"]
+                     if {_pl_pool[_n] for _n in _r[0]} == _names]
+            _want = _LP.combos_allowed(_LS.flags(_six, _st, av))
+            if len(_rows) != 1 or not _rows[0][1] or _rows[0][11:] != [_want, _modes]:
+                _pick_bad.append((_st, sorted(_names), len(_rows)))
+    check("every hand-picked six is in its League tab, marked, under each filter it meets",
+          not _pick_bad, str(_pick_bad[:3]))
 
 # ------------------------------------------------------------------ walk order
 # The completionist route decides the order battles happen in, and the

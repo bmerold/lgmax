@@ -91,7 +91,8 @@ snapshot() { cp "$1" "$2"; }
 
 # The League-sets analysis (league_sets.py) reuses its last result when nothing it
 # reads has changed; LGMAX_LEAGUE=0 skips it (the app's League tab then shows the
-# last result, if any).
+# last result, if any). league_picked.py runs either way: it measures only the
+# hand-picked sixes (core.PICKED_SIXES), so a new pick shows without the long run.
 league_step() {
   if [ "${LGMAX_LEAGUE:-1}" = "0" ]; then
     echo "league sets: skipped (LGMAX_LEAGUE=0)"
@@ -117,6 +118,7 @@ for V in $LGMAX_VERSIONS; do
   step "$V.2b.evotiming" python3 evo_timing.py # which evolutions to hold back for a move
   step "$V.3.sections" python3 sections.py      # solves every section, battles in ROUTE order
   step "$V.3b.league"  league_step              # League-clearing sixes (cached; ~3 h when inputs change)
+  step "$V.3c.picked"  python3 league_picked.py # the hand-picked sixes' rows (cached; under a minute a six)
   step "$V.4.training" training_step            # this version's grind itineraries
   step "$V.5.optimize" python3 optimize.py      # per-encounter rankings
   step "$V.6.economy"  python3 economy.py       # money: prize income vs Game Corner / stone costs

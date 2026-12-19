@@ -920,6 +920,7 @@ textarea.sync-code{width:100%;height:60px;resize:vertical;font-family:var(--mono
 .lg-lv{font-family:var(--display);font-size:16px;font-weight:600}
 .lg-flag{display:inline-block;font-size:10px;letter-spacing:.05em;text-transform:uppercase;
   border:1px solid var(--line-strong);padding:1px 5px;margin:1px 2px 1px 0;color:var(--ink-2)}
+.lg-picked{display:table;margin-bottom:4px;border-color:var(--accent);color:var(--accent-ink);font-weight:600}
 .lg-tms{font-size:11.5px;color:var(--ink-2)}
 .lg-more{align-self:center}
 .lg-open{margin-top:4px;font-size:11px}
@@ -5743,6 +5744,9 @@ function renderMoney(){
    clear level, r[9] how many replays ran there; faints and turns are the replays' means.
    r[10] marks the filter combinations (trades allowed? must hold the starter? birds allowed?)
    whose blk.perCombo lowest clears hold this six: bit index 4 no trades | 2 starter | 1 no bird.
+   r[11] is 0 unless the six was picked by hand (core.PICKED_SIXES): then it marks, with the same
+   bits, every combination whose rules it meets, and it shows there whatever its rank.
+   r[12] is the trading choices the Core six picker offers that six under: 1 Solo | 2 Trades OK.
    The tab shows exactly the current combination's rows; the other filters narrow those.
    Pokémon filters go both ways: `inc` sixes must hold every one, `exc` sixes must hold none,
    so "no Zapdos" is one click instead of including everyone else. Birds are tri-state
@@ -5794,15 +5798,25 @@ function lgMember([n, moves, beats]){
 }
 const LG_COLS = [["clear", "Clears at", r => r[1] || 999], ["rate", "Wins", r => -(r[8] || 0)],
                  ["faints", "Faints", r => r[2]],
-                 ["turns", "Turns", r => r[3]], ["screen", "1v1 level", r => r[4]]];
+                 ["turns", "Turns", r => r[3]], ["screen", "1v1 level", r => r[4] || 999]];
 // What a League file from before it carried its own list length (blk.perCombo) was built with.
 const LG_PER_COMBO = 100;
 // The rows of the current yes/no combination (league_sets.COMBOS): its blk.perCombo lowest clears.
 // "At least one bird" narrows the birds-allowed combination rather than having its own.
-function leagueComboRows(blk){
+function leagueComboBit(){
   const allowTrade = lg.trades == null ? trading : lg.trades;
-  const bit = 1 << ((allowTrade ? 0 : 4) | (lg.starterLine ? 2 : 0) | (lg.birds === "none" ? 1 : 0));
-  return blk.rows.filter(r => (r[10] & bit) && !(lg.birds === "only" && !(r[6] & 2)));
+  return 1 << ((allowTrade ? 0 : 4) | (lg.starterLine ? 2 : 0) | (lg.birds === "none" ? 1 : 0));
+}
+function leagueComboRows(blk){
+  const bit = leagueComboBit();
+  return blk.rows.filter(r => ((r[10] | r[11]) & bit) && !(lg.birds === "only" && !(r[6] & 2)));
+}
+// When Core six offers the picked rows shown: this tab's trades filter is its own, so a
+// Solo player can see a six here that the picker offers only with Trades OK.
+function pickedWhen(picks){
+  const modes = new Set(picks.map(r => r[12]));
+  if (modes.size > 1) return " under the Trading choice it was picked for";
+  return {1: " when Trading is set to Solo", 2: " when Trading is set to Trades OK"}[[...modes][0]] || "";
 }
 function leagueRows(blk, st){
   return leagueComboRows(blk).filter(r => {
@@ -5837,9 +5851,16 @@ function renderLeague(){
   const allowTrade = lg.trades == null ? trading : lg.trades;
   const best = rows.find(r => r[1]);
   const mon = n => { const sp = SPRITES[n]; return `<span class="lg-mon">${sp ? `<img src="data:image/png;base64,${sp}" alt="">` : ""}${esc(n)}</span>`; };
-  const body = rows.slice(0, lg.show).map((r, i) => { const k = lgKey(r), open = lg.open.has(k); return `<tr>
+  // A picked six is shown beside the listed ones, not as one of them: it never waits
+  // behind "show more", and takes no listed six's place on the page.
+  const bit = leagueComboBit();
+  let listed = 0;
+  const visible = rows.map((r, i) => [r, i]).filter(([r]) => !(r[10] & bit) || listed++ < lg.show);
+  const hidden = rows.length - visible.length, picks = rows.filter(r => r[11]),
+        unranked = picks.filter(r => !(r[10] & bit)).length;
+  const body = visible.map(([r, i]) => { const k = lgKey(r), open = lg.open.has(k); return `<tr>
       <td class="dim">${i + 1}</td>
-      <td>${lg.moves && r[7] && r[7].length
+      <td>${r[11] ? `<span class="lg-flag lg-picked"><span aria-hidden="true">★ </span>Hand-picked</span>` : ""}${lg.moves && r[7] && r[7].length
           ? (mv => `<div class="lg-six lg-six-mv">${r[0].map(i2 => lgMonMoves(str(i2), mv[str(i2)])).join("")}</div>`)(
               Object.fromEntries(r[7].map(t => [str(t[0]), t[1]])))
           : `<div class="lg-six">${r[0].map(i2 => mon(str(i2))).join("")}</div>`}
@@ -5847,7 +5868,7 @@ function renderLeague(){
       <td>${r[1] ? `<span class="lg-lv">L${r[1]}</span>` : `<span class="dim">not by L75</span>`}</td>
       <td>${r[1] && r[9] ? `<span title="won ${Math.round(r[8] * r[9] / 100)} of ${r[9]} replays">${r[8]}%</span>` : "—"}</td>
       <td>${r[1] ? r[2] : "—"}</td><td>${r[1] ? Math.round(r[3]) : "—"}</td>
-      <td>L${r[4]}</td>
+      <td>${r[4] ? `L${r[4]}` : `<span class="dim">not by L60</span>`}</td>
       <td class="lg-tms">${r[5].length ? r[5].map(([m, hs]) => `${esc(str(m))} → ${hs.map(h => esc(str(h))).join(", ")}`).join("<br>") : `<span class="dim">none needed</span>`}</td>
       <td>${r[6] & 1 ? `<span class="lg-flag">trade</span>` : ""}${r[6] & 2 ? `<span class="lg-flag">bird</span>` : ""}${r[6] & 4 ? `<span class="lg-flag">starter</span>` : ""}</td>
     </tr>${open ? `<tr class="lg-detail"><td></td><td colspan="8"><div class="lg-cards">${r[7].map(lgMember).join("")}</div></td></tr>` : ""}`; }).join("");
@@ -5857,7 +5878,7 @@ function renderLeague(){
       <div class="card-h"><h2>Teams that clear the Elite Four</h2>
         <span class="note">At least ${blk.listed.toLocaleString()} sixes cover your League one-on-one by L${blk.through};
           the best ${blk.simulated.toLocaleString()} across all filter settings were run through the full
-          League fight, and the ${blk.perCombo || LG_PER_COMBO} that clear lowest for your settings are listed</span></div>
+          League fight, and the ${blk.perCombo || LG_PER_COMBO} that clear lowest for your settings are listed${unranked ? `, plus ${unranked} <b>Hand-picked</b> six${unranked === 1 ? "" : "es"} outside them` : ""}</span></div>
       <p class="lg-assume"><b>These are perfect-play levels.</b> Each replay picks the best line every
         turn, knowing every foe's team, and spends a bag bought from the marts on the way: X items and
         setup moves, up to two potions per foe, and Revives and a full heal between Elite Four rooms.
@@ -5893,7 +5914,7 @@ function renderLeague(){
         <thead><tr><th>#</th><th>Six</th>${LG_COLS.map(th).join("")}<th>One-copy TMs</th><th></th></tr></thead>
         <tbody>${body || `<tr><td colspan="9" class="dim">No six matches.</td></tr>`}</tbody></table></div>
     </section>
-    ${rows.length > lg.show ? `<button class="chip lg-more" data-lgmore>show ${Math.min(100, rows.length - lg.show)} more</button>` : ""}
+    ${hidden ? `<button class="chip lg-more" data-lgmore>show ${Math.min(100, hidden)} more</button>` : ""}
     <p class="foot">Each of the six fights every Elite Four and Champion Pokémon one on one with the best
       move it could learn (its own and its earlier forms' level-up moves, every TM and HM, the tutors);
       Psychic, Earthquake and the other one-copy TMs go to one member each, while Game Corner and
@@ -5903,7 +5924,10 @@ function renderLeague(){
       least 90% of its replays: each replay plays every turn with real accuracy checks, damage rolls
       and crits, and the Elite Four's Full Restores on the game's own rules. <b>Wins</b> is that
       share; <b>Faints</b> and <b>Turns</b> are the replays' averages.
-      The Champion's team follows the starter you picked.</p>`;
+      The Champion's team follows the starter you picked.${picks.length ? ` A <b>hand-picked</b> six is one the
+      Core six approach offers${pickedWhen(picks)}. It was chosen from this tab, so it is listed here whatever its rank. Its
+      numbers here are from 60 replays with all six at the same level; that approach replays the run's own
+      levels and moves 200 times, so the two can differ a little.` : ""}</p>`;
 }
 document.getElementById("leaguePanel").addEventListener("click", ev => {
   const t = ev.target.closest("button"); if (!t) return;
