@@ -2775,22 +2775,90 @@ check("every shop TM and stone a run uses is paid for by what it has earned by t
 # could have won back: each shop copy its unbudgeted solve fought that section with,
 # priced after everything the run does buy, is one the money doesn't reach.
 _eco_sup = EC._tm_supply(json.load(open(f"{OUT}/tmSupply.json")))
+def _bought_back(run, starter, six=()):
+    """The copies marked budgetLost that `run`'s leftover money does reach."""
+    out = []
+    for st, sec in run.items():
+        for c in (sec or {}).get("budgetLost", []):
+            row = {"what": E.MOVES[c["move"]]["name"], "stage": int(st),
+                   "rank": [(EC.UNUSED - 1, 1)], "yen": c["yen"]}
+            EC.place_purchases(EC.stone_ledger(run, _routej), EC.tm_ledger(run, _eco_sup, six)[0] + [row],
+                               _routej, EC.earned(graph, _routej, starter, run), run)
+            at = row["at"][0]
+            if at[-1] == EC.BUY:
+                out.append((int(st), f"{E.SPECIES[c['line']]['name']} {row['what']}",
+                            f"¥{at[4]:,} left after it at {tuple(at[:2])}"))
+    return out
 _lost_buyable = []
 for _k, _run in secs.items():
     _m = _k.split("/")
     _six = _core_raw[_m[1]][_m[2]][int(_m[0][4:])]["team"] if _k.startswith("core") else ()
-    for _st, _sec in _run.items():
-        for _c in (_sec or {}).get("budgetLost", []):
-            _row = {"what": E.MOVES[_c["move"]]["name"], "stage": int(_st),
-                    "rank": [(EC.UNUSED - 1, 1)], "yen": _c["yen"]}
-            EC.place_purchases(EC.stone_ledger(_run, _routej), EC.tm_ledger(_run, _eco_sup, _six)[0] + [_row],
-                               _routej, EC.earned(graph, _routej, _m[-1], _run), _run)
-            _at = _row["at"][0]
-            if _at[-1] == EC.BUY:
-                _lost_buyable.append((_k, int(_st), f"{E.SPECIES[_c['line']]['name']} {_row['what']}",
-                                      f"¥{_at[4]:,} left after it at {tuple(_at[:2])}"))
+    _lost_buyable += [(_k, *x) for x in _bought_back(_run, _m[-1], _six)]
 check("every fight the money costs a run is one no copy it skipped could have won back",
       not _lost_buyable, f"{len(_lost_buyable)}: {_lost_buyable[:4]}")
+# No real run loses a fight to money, so the guard and budget.py's rescue are tried on
+# made-up runs, priced on the real route. `_toy_run` is a solver that knows one thing: a
+# line throws its TM wherever optimize.STORE has a copy for it by then, and the fight that
+# needs one is lost without it.
+import budget as _BUD, contextlib, io, tms as _TM
+def _toy_run(plan, needs):
+    """{section: solved}: `plan` is {section: [(species, TM move, uses)]}, and `needs`
+    the (section, species) whose fight only that TM wins."""
+    run = {}
+    for st, sent in plan.items():
+        sec = run[st] = {"level": 40, "unanswered": 0, "turns": 1.0, "log": [], "hms": [], "team": []}
+        for sp, mv, used in sent:
+            line = C.line_root(sp)
+            has = _O.STORE is None or any(s <= st for s in _O.STORE.get((line, mv), ()))
+            sec["unanswered"] += not has and (st, sp) == needs
+            sec["team"].append({"species": sp, "name": E.SPECIES[sp]["name"], "level": 40, "moves": [
+                {"name": E.MOVES[mv if has else "MOVE_TACKLE"]["name"], "src": "TM" if has else "start", "used": used}]})
+    return run
+def _settled(plan, needs):
+    """(the run budget.settle ends with, what it printed)."""
+    with contextlib.redirect_stdout(io.StringIO()) as said:
+        run = _BUD.settle(lambda: _toy_run(plan, needs), "toy", "Squirtle")
+    return run, said.getvalue()
+def _unbought(plan, needs):
+    """The same run with no shop TM in it, its lost fight marked as settle marks one."""
+    _O.set_store({})
+    lost = _toy_run(plan, needs)
+    _O.set_store(None)
+    won = _toy_run(plan, needs)
+    for st in _BUD.newly_lost(won, lost):
+        lost[st]["budgetLost"] = [dict(zip(("line", "move", "yen"), c)) for c in _BUD.cut_used(won, lost, st)]
+    return lost
+def _keyed(run): return {str(st): sec for st, sec in run.items()}      # as sections.json has it
+_SEC.set_repeatable(_TM.extract())
+_BUD.bind(_SEC, graph, _routej, av, _TM.extract())
+_LAX, _JOLT = "SPECIES_SNORLAX", "SPECIES_JOLTEON"
+# by section 16 the route has earned one ¥80,000 Game Corner TM (about ¥100,000), not two
+_one = {16: [(_LAX, "MOVE_ICE_BEAM", 1)]}
+_lost_one = _unbought(_one, (16, _LAX))
+check("budget.py marks a fight lost to money with the copy that won it unbudgeted",
+      _lost_one[16].get("budgetLost")
+      == [{"line": C.line_root(_LAX), "move": "MOVE_ICE_BEAM", "yen": _eco_sup["Ice Beam"]["yen"]}],
+      str(_lost_one[16].get("budgetLost")))
+_spent = _keyed(_lost_one)
+_spent["16"] = {**_spent["16"], "team": _spent["16"]["team"] + _toy_run({16: [(_JOLT, "MOVE_THUNDERBOLT", 9)]}, None)[16]["team"]}
+check("the money-cost guard fails a run that could have bought the copy back, and no other",
+      [x[:2] for x in _bought_back(_keyed(_lost_one), "Squirtle")] == [(16, "Snorlax Ice Beam")]
+      and not _bought_back(_spent, "Squirtle"), str(_bought_back(_spent, "Squirtle")))
+# Jolteon's Thunderbolt is thrown more, so the ranking pays for it first and Snorlax loses
+# its fight. The rescue pays for Ice Beam first and lets Thunderbolt wait for the money.
+_two = {16: [(_LAX, "MOVE_ICE_BEAM", 1), (_JOLT, "MOVE_THUNDERBOLT", 9)], 26: [(_JOLT, "MOVE_THUNDERBOLT", 9)]}
+_won, _said = _settled(_two, (16, _LAX))
+check("the budget rescue wins back a fight by paying for its copy first",
+      " 1 rescue(s), 0 section(s) lost to money" in _said and not _won[16]["unanswered"]
+      and [m["moves"][0]["name"] for st in _two for m in _won[st]["team"]] == ["Ice Beam", "Tackle", "Thunderbolt"],
+      _said.strip())
+# Shadow Ball costs ¥90,000 and section 15 comes before that is earned: no rescue can help
+_won, _said = _settled({15: [(_LAX, "MOVE_SHADOW_BALL", 1)]}, (15, _LAX))
+check("a fight no money could win back stays marked, and passes the money-cost guard",
+      " 1 rescue(s), 1 section(s) lost to money" in _said and _won[15]["unanswered"] == 1
+      and [c["move"] for c in _won[15].get("budgetLost", [])] == ["MOVE_SHADOW_BALL"]
+      and not _bought_back(_keyed(_won), "Squirtle"), _said.strip())
+_SEC.set_repeatable({})        # the guards below read the modules as a fresh import leaves them
 # The rules on their own: evolving keeps a move, dropping it costs a copy to get it
 # back, and Dig is free once (Cerulean) and bought after that.
 def _toy(*rows):

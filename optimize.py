@@ -505,7 +505,7 @@ UNCATCHABLE = {"SPECIES_MAROWAK"}   # the Pokemon Tower ghost is not obtainable 
 LATE_LEGENDS = {"SPECIES_ARTICUNO", "SPECIES_ZAPDOS", "SPECIES_MOLTRES"}
 
 ALLOW_TRADE = False
-# line root -> the stage whose walk first hands the line over (sections.handover). The
+# line root -> the stage whose walk first hands the line over (sections.handed_stops). The
 # route catches where the hunt is cheapest, which can be stages after the line could
 # first be had: Grimer is on Celadon's super-rod table from 19, caught at 23.
 HANDED_STAGE = {}
