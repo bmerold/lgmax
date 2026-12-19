@@ -79,7 +79,8 @@ def with_picked(listed, picks):
     out = []
     for r in listed:
         p = by_six.pop(frozenset(r["species"]), None)
-        out.append({**r, "pickedCombos": p["pickedCombos"]} if p else r)
+        out.append({**r, "pickedCombos": p["pickedCombos"],
+                    "pickedModes": p["pickedModes"]} if p else r)
     return out + list(by_six.values())
 
 
@@ -886,6 +887,8 @@ def main():
     #   (league_picked.py) the bitmask of every combination whose rules it meets
     #   [r[11]], same bit index. It shows there whatever its rank, so it is not in
     #   [r[10]] (the perCombo lowest) unless it also earned a place.
+    #   (appended) pickedModes = the trading choices the core picker offers that six
+    #   under [r[12]]: 1 solo | 2 trades OK; 0 for a listed row
     league_sets = {}
     _lp = f"{OUT}/league_sets_{engine.VERSION}.json"
     if os.path.exists(_lp):
@@ -911,7 +914,7 @@ def main():
                             [[S(o), lv, S(mv), out] for o, lv, mv, out in m["beats"]]]
                            for m in r.get("team", [])],
                           r.get("clearRate", 0), r.get("trials", 0), r.get("combos", 0),
-                          r.get("pickedCombos", 0)]
+                          r.get("pickedCombos", 0), r.get("pickedModes", 0)]
                          for r in _sixes]}
             if "showPerCombo" in _ls:
                 league_sets[_st]["perCombo"] = _ls["showPerCombo"]

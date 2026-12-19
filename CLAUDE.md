@@ -183,7 +183,7 @@ JSON in `data/`. `tour.py` runs before `sections.py`, so `sections.py` may read 
   Four: a generous 1v1 screen (best learnable move, pre-evolution moves, birds allowed, one-copy TMs
   handed out once) then the full League sim raised until it clears. Payload `leagueSets` rows are
   positional (`[names, clearLevel, faints, turns, screenLevel, tms, flags, team, clearRate,
-  trials, combos, pickedCombos]`, see compact.py) and read by index in `renderLeague`. Each of the eight yes/no
+  trials, combos, pickedCombos, pickedModes]`, see compact.py) and read by index in `renderLeague`. Each of the eight yes/no
   filter combinations (trades, must hold the starter, birds) shows its 100 lowest clears; `combos`
   is the bitmask of the ones a row is in. It is League-only: a six there need not be route-viable.
   `league_picked.py` measures `core.PICKED_SIXES` the same way on its own cache (a new file, because

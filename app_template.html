@@ -5746,6 +5746,7 @@ function renderMoney(){
    whose blk.perCombo lowest clears hold this six: bit index 4 no trades | 2 starter | 1 no bird.
    r[11] is 0 unless the six was picked by hand (core.PICKED_SIXES): then it marks, with the same
    bits, every combination whose rules it meets, and it shows there whatever its rank.
+   r[12] is the trading choices the Core six picker offers that six under: 1 Solo | 2 Trades OK.
    The tab shows exactly the current combination's rows; the other filters narrow those.
    Pokémon filters go both ways: `inc` sixes must hold every one, `exc` sixes must hold none,
    so "no Zapdos" is one click instead of including everyone else. Birds are tri-state
@@ -5810,6 +5811,13 @@ function leagueComboRows(blk){
   const bit = leagueComboBit();
   return blk.rows.filter(r => ((r[10] | r[11]) & bit) && !(lg.birds === "only" && !(r[6] & 2)));
 }
+// When Core six offers the picked rows shown: this tab's trades filter is its own, so a
+// Solo player can see a six here that the picker offers only with Trades OK.
+function pickedWhen(picks){
+  const modes = new Set(picks.map(r => r[12]));
+  if (modes.size > 1) return " under the Trading choice it was picked for";
+  return {1: " when Trading is set to Solo", 2: " when Trading is set to Trades OK"}[[...modes][0]] || "";
+}
 function leagueRows(blk, st){
   return leagueComboRows(blk).filter(r => {
     const names = r[0].map(str);
@@ -5848,7 +5856,8 @@ function renderLeague(){
   const bit = leagueComboBit();
   let listed = 0;
   const visible = rows.map((r, i) => [r, i]).filter(([r]) => !(r[10] & bit) || listed++ < lg.show);
-  const hidden = rows.length - visible.length, picked = rows.some(r => r[11]);
+  const hidden = rows.length - visible.length, picks = rows.filter(r => r[11]),
+        unranked = picks.filter(r => !(r[10] & bit)).length;
   const body = visible.map(([r, i]) => { const k = lgKey(r), open = lg.open.has(k); return `<tr>
       <td class="dim">${i + 1}</td>
       <td>${r[11] ? `<span class="lg-flag lg-picked"><span aria-hidden="true">★ </span>Hand-picked</span>` : ""}${lg.moves && r[7] && r[7].length
@@ -5869,7 +5878,7 @@ function renderLeague(){
       <div class="card-h"><h2>Teams that clear the Elite Four</h2>
         <span class="note">At least ${blk.listed.toLocaleString()} sixes cover your League one-on-one by L${blk.through};
           the best ${blk.simulated.toLocaleString()} across all filter settings were run through the full
-          League fight, and the ${blk.perCombo || LG_PER_COMBO} that clear lowest for your settings are listed${picked ? `, plus the six${rows.filter(r => r[11]).length === 1 ? "" : "es"} marked <b>Hand-picked</b>` : ""}</span></div>
+          League fight, and the ${blk.perCombo || LG_PER_COMBO} that clear lowest for your settings are listed${unranked ? `, plus ${unranked} <b>Hand-picked</b> six${unranked === 1 ? "" : "es"} outside them` : ""}</span></div>
       <p class="lg-assume"><b>These are perfect-play levels.</b> Each replay picks the best line every
         turn, knowing every foe's team, and spends a bag bought from the marts on the way: X items and
         setup moves, up to two potions per foe, and Revives and a full heal between Elite Four rooms.
@@ -5915,8 +5924,8 @@ function renderLeague(){
       least 90% of its replays: each replay plays every turn with real accuracy checks, damage rolls
       and crits, and the Elite Four's Full Restores on the game's own rules. <b>Wins</b> is that
       share; <b>Faints</b> and <b>Turns</b> are the replays' averages.
-      The Champion's team follows the starter you picked.${picked ? ` A <b>hand-picked</b> six is one the
-      Core six approach offers because it was chosen from this tab, so it is listed here whatever its rank. Its
+      The Champion's team follows the starter you picked.${picks.length ? ` A <b>hand-picked</b> six is one the
+      Core six approach offers${pickedWhen(picks)}. It was chosen from this tab, so it is listed here whatever its rank. Its
       numbers here are from 60 replays with all six at the same level; that approach replays the run's own
       levels and moves 200 times, so the two can differ a little.` : ""}</p>`;
 }

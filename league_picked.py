@@ -10,7 +10,7 @@ place a row that takes seconds.
 
 Usage:  LGMAX_VERSION=lg python3 league_picked.py
 Writes data/league_picked_<v>.json: {starter: [row]}, rows as in league_sets_<v>.json
-but with "pickedCombos" instead of "combos". Reuses its last result while its inputs
+but with "pickedCombos" and "pickedModes" instead of "combos". Reuses its last result while its inputs
 are unchanged (LGMAX_FORCE_LEAGUE=1 reruns).
 """
 import hashlib, json, os
@@ -20,15 +20,22 @@ import league_sets as LS
 import sections as S
 
 
+SOLO, TRADES = 1, 2      # pickedModes bits, read by the app
+
+
 def picks_by_starter():
-    """{starter: [six, ...]} for this version. PICKED_SIXES is per trading mode and the
-    tab is not (trades are one of its filters), so the modes' picks are joined, once
+    """{starter: {six: modes}} for this version, modes a bitmask of the trading choices
+    the core picker offers it under (SOLO, TRADES). PICKED_SIXES is per trading mode and
+    the tab is not (trades are one of its filters), so the modes' picks are joined, once
     each; a row's own flags then say which filters it belongs under."""
     out = {}
     for starter in LS.STARTERS:
-        sixes = {tuple(sorted(six)) for trading in (False, True)
-                 for six in K.picked_sixes(starter, trading)}
-        if sixes: out[starter] = sorted(sixes)
+        modes = {}
+        for trading, bit in ((False, SOLO), (True, TRADES)):
+            for six in K.picked_sixes(starter, trading):
+                key = tuple(sorted(six))
+                modes[key] = modes.get(key, 0) | bit
+        if modes: out[starter] = dict(sorted(modes.items()))
     return out
 
 
@@ -69,7 +76,8 @@ def rows_for(picks):
             "six": [name(t) for t in six], "species": list(six), "screenLevel": level,
             "margin": LS.margin(six, table, need[starter], foes, plan),
             "tms": {E.MOVES[mv]["name"]: [name(t) for t in holders] for mv, holders in plan.items()},
-            "clearLevel": clear, **fl, **(info or {}), "pickedCombos": combos_allowed(fl)})
+            "clearLevel": clear, **fl, **(info or {}), "pickedCombos": combos_allowed(fl),
+            "pickedModes": picks[starter][six]})
     return out
 
 

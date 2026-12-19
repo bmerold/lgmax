@@ -933,8 +933,11 @@ if os.path.exists(_lsp):
     def _ls_can(sp, mv, lv):
         return (mv in _O.levelup_known(sp, lv, av)
                 or any(_BG.TMHM_MOVE.get("ITEM_" + t.split("_")[0]) == mv for t in E.TMHM.get(sp, [])))
-    _ls_cant = [(_st, _r["six"], _m["name"], _n) for _st, _r in _ls_rows if _r["clearLevel"] for _m in _r.get("team", [])
+    def _cant_hold(starters):
+        return [(_st, _r["six"], _m["name"], _n) for _st, _rs in starters.items()
+                for _r in _rs if _r["clearLevel"] for _m in _r.get("team", [])
                 for _n, _u in _m["moves"] if not _ls_can(_m["species"], _ls_mv[_n], _r["clearLevel"])]
+    _ls_cant = _cant_hold({_st: _blk["sixes"] for _st, _blk in json.load(open(_lsp))["starters"].items()})
     # A listing built by older code is checked once it is rerun (league_sets caches on its
     # inputs). Until then it passes only where this build chose to skip the League.
     import league_sets as _LS
@@ -944,6 +947,10 @@ if os.path.exists(_lsp):
           + ("" if _ls_fresh else "  (League listing predates this code; rerun with #12)"),
           not _ls_cant if _ls_fresh else _ls_skipped,
           f"{len(_ls_cant)}: {_ls_cant[:3]}" if _ls_fresh else "stale listing, and the League was not skipped")
+    # The picked sixes are measured on every build, so a stale listing excuses none of theirs.
+    _pick_cant = _cant_hold(_lpj["starters"])
+    check("every hand-picked member's moves are ones one Pokemon can hold at its level",
+          not _pick_cant, f"{len(_pick_cant)}: {_pick_cant[:3]}")
     _ls_boom = [(_st, _r["six"], _m["name"], _mv, _u)
                 for _st, _r in _ls_rows for _m in _r.get("team", [])
                 for _mv, _u in _m["moves"] if _mv in _SELF_KO and _u > _m.get("fainted", 0) + 1e-6]
@@ -1007,14 +1014,14 @@ if os.path.exists(_lsp):
     _ls_pay = _ls_pay.get("byVersion", {}).get(E.VERSION, _ls_pay)      # after merge_versions.py
     _pl_pool = _ls_pay["pool"]
     _pick_bad = [] if _lpj.get("inputsHash") == _LP.inputs_hash() else ["league_picked.py needs a rerun"]
-    for _st, _sixes in _LP.picks_by_starter().items():
+    for _st, _picks in _LP.picks_by_starter().items():
         if _st not in _ls_pay["leagueSets"]: continue     # LGMAX_LEAGUE_STARTERS left its tab out
-        for _six in _sixes:
+        for _six, _modes in _picks.items():
             _names = {E.SPECIES[_t]["name"] for _t in _six}
             _rows = [_r for _r in _ls_pay["leagueSets"][_st]["rows"]
                      if {_pl_pool[_n] for _n in _r[0]} == _names]
             _want = _LP.combos_allowed(_LS.flags(_six, _st, av))
-            if len(_rows) != 1 or not _rows[0][1] or _rows[0][11:] != [_want]:
+            if len(_rows) != 1 or not _rows[0][1] or _rows[0][11:] != [_want, _modes]:
                 _pick_bad.append((_st, sorted(_names), len(_rows)))
     check("every hand-picked six is in its League tab, marked, under each filter it meets",
           not _pick_bad, str(_pick_bad[:3]))
