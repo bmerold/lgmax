@@ -72,6 +72,18 @@ def helper_seat(sec, x, at, S, here):
     return [at[x["joins"]] if x["joins"] else 0, place, S(left["name"]) if left else -1,
             1 if left and C.line_root(left["species"]) in here else 0]
 
+def with_picked(listed, picks):
+    """The League listing plus the hand-picked sixes (league_picked.py). One already
+    listed keeps its row and only gains the mark: the tab must not show it twice."""
+    by_six = {frozenset(p["species"]): p for p in picks}
+    out = []
+    for r in listed:
+        p = by_six.pop(frozenset(r["species"]), None)
+        out.append({**r, "pickedCombos": p["pickedCombos"],
+                    "pickedModes": p["pickedModes"]} if p else r)
+    return out + list(by_six.values())
+
+
 def main():
     graph = json.load(open(f"{OUT}/encounters.json"))
     recs = json.load(open(f"{OUT}/recommendations.json"))
@@ -904,9 +916,17 @@ def main():
     #   (appended) combos = bitmask of the filter combinations whose lowest
     #   league_sets.SHOW_PER_COMBO clears hold this six [r[10]]; bit index =
     #   4 no trades | 2 must hold the starter line | 1 no legendary bird
+    #   (appended) pickedCombos = 0 for a listed row; for a hand-picked six
+    #   (league_picked.py) the bitmask of every combination whose rules it meets
+    #   [r[11]], same bit index. It shows there whatever its rank, so it is not in
+    #   [r[10]] (the perCombo lowest) unless it also earned a place.
+    #   (appended) pickedModes = the trading choices the core picker offers that six
+    #   under [r[12]]: 1 solo | 2 trades OK; 0 for a listed row
     league_sets = {}
     _lp = f"{OUT}/league_sets_{engine.VERSION}.json"
     if os.path.exists(_lp):
+        _pp = f"{OUT}/league_picked_{engine.VERSION}.json"
+        _picks = json.load(open(_pp))["starters"] if os.path.exists(_pp) else {}
         _ls = json.load(open(_lp))
         for _st, _blk in _ls.get("starters", {}).items():
             # A file written before rows carried "combos" would pack every row as
@@ -914,19 +934,21 @@ def main():
             if any("combos" not in r for r in _blk["sixes"]):
                 sys.exit(f"{_lp}: League rows lack 'combos' (stale file); rerun "
                          "league_sets.py with LGMAX_FORCE_LEAGUE=1")
+            _sixes = with_picked(_blk["sixes"], _picks.get(_st, []))
             league_sets[_st] = {
                 "listed": _blk["listed"], "through": _blk["listedThrough"],
                 "simulated": _blk["simulated"],
                 "rows": [[[S(n) for n in r["six"]], r["clearLevel"] or 0,
-                          r.get("faints", 0), r.get("turns", 0), r["screenLevel"],
+                          r.get("faints", 0), r.get("turns", 0), r["screenLevel"] or 0,
                           [[S(m), [S(h) for h in hs]] for m, hs in r.get("tms", {}).items()],
                           (1 if r.get("trade") else 0) | (2 if r.get("bird") else 0)
                           | (4 if r.get("starterLine") else 0),
                           [[S(m["name"]), [[S(mv), u] for mv, u in m["moves"]],
                             [[S(o), lv, S(mv), out] for o, lv, mv, out in m["beats"]]]
                            for m in r.get("team", [])],
-                          r.get("clearRate", 0), r.get("trials", 0), r.get("combos", 0)]
-                         for r in _blk["sixes"]]}
+                          r.get("clearRate", 0), r.get("trials", 0), r.get("combos", 0),
+                          r.get("pickedCombos", 0), r.get("pickedModes", 0)]
+                         for r in _sixes]}
             if "showPerCombo" in _ls:
                 league_sets[_st]["perCombo"] = _ls["showPerCombo"]
 
