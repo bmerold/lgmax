@@ -855,7 +855,9 @@ def main():
                      if s.get("gym") or s["id"] == 32]
 
     # League-clearing sixes (league_sets.py), per starter's Champion:
-    #   {starter: {"listed", "through", "simulated", "rows": [row...]}}
+    #   {starter: {"listed", "through", "simulated", "rows": [row...], "perCombo"}}
+    #   perCombo = league_sets.SHOW_PER_COMBO as it was when the rows were picked;
+    #   left out when the League file predates it (the page then says 100)
     #   row = [[six names], clearLevel (0 = never by L75), faints, battleTurns,
     #          screenLevel, [[tmName, [holder names]]...], flags]
     #   flags bits: 1 needs trades, 2 holds a legendary bird, 4 holds the starter line
@@ -892,6 +894,8 @@ def main():
                            for m in r.get("team", [])],
                           r.get("clearRate", 0), r.get("trials", 0), r.get("combos", 0)]
                          for r in _blk["sixes"]]}
+            if "showPerCombo" in _ls:
+                league_sets[_st]["perCombo"] = _ls["showPerCombo"]
 
     payload = {"pool": pool, "stages": stages, "encounters": out_encs,
                "mapart": art, "sprites": sprites, "tpics": tpics,
