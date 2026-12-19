@@ -537,7 +537,7 @@ def main():
         # a stone evolution waits until its stone is bought or found (stones.py)
         evos = stones.dex_rows(per_stage, *stones.plan(per_stage, route), route)
         got = strip.handed_over(route, _avail, _species, starter)
-        plans, forms = strip.held(
+        plans, forms, in_pc = strip.held(
             per_stage, route, got, _species, _R.battle_key,
             {st: [(_species[r["from"]], _species[r["to"]]) for r in rs] for st, rs in evos.items()},
             {_species[n]: tuple(p["at"][0][:2]) for p in purchases if p.get("item") in stones.STORE_STONES
@@ -649,7 +649,8 @@ def main():
                 # or 0, 1 the next section wants it too, what you call it at its first use or
                 # -1 for `who`, [stop it joins at, place in pp it takes or -1 for a seat of its
                 # own, fill-in it keeps in the PC or -1, 1 that fill-in comes in with the
-                # party so it is put in the PC, 0 it is there already] or 0 where pp already
+                # party so it is put in the PC, 0 it is there already(, 1 the PC holds
+                # another of the fill-in's name, spares.py)] or 0 where pp already
                 # has its line,
                 # what you call the section's own carrier when it joins or -1 where that is
                 # its name]. take, back, keep and the seat stay 0 where the stand-in's own
@@ -691,7 +692,7 @@ def main():
                 # hop = [landingMap, 1 fly / 0 walk]: one per ✈ stop of the section, in
                 # route order, up to the one a member of the six makes.
                 # event = [stop, 0 swap at a PC / 1 joins / 2 sent to the PC, map or 0,
-                #  [[name, the section's name for it]] in, out, 1 the bird
+                #  [[name, the section's name for it(, 1: see sw)]] in, out, 1 the bird
                 #  learns Fly, what you call those out where that differs
                 #  (spares.py)]: a party change on the way
                 # to a stop, counted through the section's legs.
@@ -712,14 +713,15 @@ def main():
         # the spare catches, and the party changes between sections (spares.py, strip.py):
         # sw = [0 at a PC on the way / 1 in the last town, so go back to it / 2 in the next
         # one, so walk there instead of flying, stop the PC is on the way to, town, names to
-        # put in the PC, [name, the section's name for it] to take out]; bx = other PC visits,
+        # put in the PC, [name, the section's name for it(, 1 the PC holds another of that name,
+        # so say which)] to take out]; bx = other PC visits,
         # [[stop, town, names to put in, [name, section's name] to take out, names the seats
         # are for]]; fc = [[stop, names to catch first]]
         again = spares.Run({s: rows[str(s)] for s in order}, route_steps_by_stage,
                            {s: stop_places(rows[str(s)], s) for s in order},
                            {s: strip.uses(per_stage.get(s) or per_stage[str(s)], route_steps_by_stage[s],
                                           _species, _R.battle_key, field=True) for s in order},
-                           got, forms, _species, pool, S, pc_on_walk, picks).settle()
+                           got, forms, in_pc, _species, pool, S, pc_on_walk, picks).settle()
         if again: return pack_run(solved, purchases, starter, picks, (*idle, again))
         # the app finds a purchase by its stop, like every other line
         place = functools.lru_cache(maxsize=None)(lambda s: stop_places(rows[str(s)], s))

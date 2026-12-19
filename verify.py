@@ -2714,7 +2714,7 @@ for run, per_stage in secs.items():
             _every = _STRIP.uses(sec, _steps_of[stg], _names, _SEC.R.battle_key, field=True)
             # a seat left for a catch or gift has to be free by then
             _due = [(g[1], 99999) for p in row["pp"] if _out and (g := _hand.get(_line_of(p[0]), (-1, 0)))[0] == stg]
-            _need = min([u for n, _ in _in for u in _every.get(_line_of(n), ())] + _due, default=(99999, 0))
+            _need = min([u for n, *_ in _in for u in _every.get(_line_of(n), ())] + _due, default=(99999, 0))
             _pcs_here = [(i, pc[1], pc[0]) for i, s in enumerate(_steps_of[stg]) if (pc := _SEC.pc_on_walk(s))]
             _in_time = [p for p in _pcs_here if p[:2] <= _need]
             if _how == 0 and not any(_at[p[0]] == _stop and p[2] == _town for p in _in_time) or _how and _in_time:

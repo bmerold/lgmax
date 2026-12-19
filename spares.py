@@ -29,8 +29,9 @@ def receipts(step, names, picks):
     """Names of the Pokémon a route stop puts in the party or the PC, one each. `picks`: the
     run's one-time choices by display name (its fossil, its Dojo Pokémon)."""
     if step["kind"] == "catch": return [n for n, _ in standin.species_of(step)]
-    # the lab revives the Old Amber and the Mt. Moon fossil; its stop names neither
-    if step["map"] == standin.FOSSIL_LAB: return ["Aerodactyl", picks["fossil"]]
+    # the lab revives the Old Amber and the Mt. Moon fossil; its stop names neither. The other
+    # stops in that building are in-game trades (CinnabarIsland_PokemonLab_*)
+    if step["map"] == standin.FOSSIL_LAB and not GIVE.search(step["what"]): return ["Aerodactyl", picks["fossil"]]
     got = sorted(standin.received(step, names))
     return [n for n in got if n == picks["dojo"]] if "pick one" in step["what"] else got
 
@@ -38,10 +39,11 @@ def receipts(step, names, picks):
 class Run:
     """One packed run and what is needed to walk it. `rows` are its packed sections by number,
     `at` the packed stop of each route step, `needs` strip.uses without the wild battles."""
-    def __init__(self, rows, steps, at, needs, got, forms, names, pool, S, pc_on_walk, picks):
+    def __init__(self, rows, steps, at, needs, got, forms, in_pc, names, pool, S, pc_on_walk, picks):
         self.picks = picks
         self.rows, self.steps, self.at, self.needs = rows, steps, at, needs
-        self.got, self.forms, self.names, self.pool, self.S = got, forms, names, pool, S
+        self.got, self.forms, self.in_pc = got, forms, in_pc
+        self.names, self.pool, self.S = names, pool, S
         self.pc_on_walk, self.order = pc_on_walk, sorted(rows)
         self.pcs = {s: [pc_on_walk(x) for x in steps[s]] for s in self.order}
         self.box, self.why, self.boxed, self.first, self._ahead = set(), {}, {}, {}, {}
@@ -51,6 +53,11 @@ class Run:
     def now(self, root, s, name):
         """What the player calls the plan's own Pokémon of a line as section `s` starts."""
         sp = self.forms[s].get(root)
+        return E.SPECIES[sp]["name"] if sp else name
+
+    def stored(self, root, s, name):
+        """The same for one that is in the PC then."""
+        sp = self.in_pc[s].get(root)
         return E.SPECIES[sp]["name"] if sp else name
 
     def ahead(self, s):
@@ -91,14 +98,16 @@ class Run:
                 row["pp"] += stay
                 continue
             how, step, town = swap
-            row["sw"] = [how, self.at[b][step], town, [held(n) for n in out], [[held(n), n] for n in came]]
+            stored = lambda n: self.S(self.stored(self.line(n), b, self.pool[n]))
+            row["sw"] = [how, self.at[b][step], town, [held(n) for n in out], [[stored(n), n] for n in came]]
 
     def walk(self):
         """Walk the run with every catch counted. Returns the first seat it finds taken, as
         (section, step, line root, the last PC visits with the same spares along), or None. A
         visit is (section, step), with step -1 for one made as the section starts."""
         party, spare, away, last, caught = set(), [], [], [], True
-        self.boxed, self.first, self.missing = {}, {}, []
+        # away: the spares in the PC; twins: the names of those of a line as its own one comes out
+        self.boxed, self.first, self.missing, self.twins = {}, {}, [], {}
         for s in self.order:
             row, at = self.rows[s], self.at[s]
             for frm, to, *_ in row["de"]:
@@ -107,7 +116,7 @@ class Run:
                 if self.now(C.line_root(self.names[to]), s, None) != to \
                         and (x := next((x for x in away + spare if x.name == frm), None)): x.name = to
             how, stop, _, outs, ins = row.get("sw") or [0, 0, 0, [], []]
-            outs, ins = {self.line(n) for n in outs}, {self.line(n) for _, n in ins}
+            outs, ins = {self.line(n) for n in outs}, {self.line(x[1]) for x in ins}
             rank = {self.line(p[0]): (p[1], p[3]) for p in row["pp"]}
             def want(k, done, pc):
                 seats = {self.line(n) for n in strip.seats(row, k, done, pc) if n is not None}
@@ -130,6 +139,8 @@ class Run:
                 for r in new:
                     if r not in mine and (x := next((x for x in spare if x.root == r and x.first), None)):
                         spare.remove(x)       # along already, so it needs no more room
+                    elif r not in mine:
+                        self.twins[s, at[max(i, 0)], r] = {x.name for x in away if x.root == r}
                     if len(party) + len(spare) >= PARTY_SIZE: return s, i, r, last
                     party.add(r)
                 if mine and got and len(party) + len(spare) + len(got) > PARTY_SIZE:
@@ -148,19 +159,25 @@ class Run:
                     if lead and lead not in (party if not pc or c >= pc[1] else before):
                         self.missing.append((s, i, p[0], lead))
                 got = collections.OrderedDict()
+                # a stop may list two forms of a line: the plan's is the one a stand-in's line names
+                said = {self.line(x[1]): self.pool[x[0]] for e in (row.get("si") or [0] * 12)[11] or []
+                        if e[0] == k and e[1] for x in e[3]}
                 for n in receipts(step, self.names, self.picks):
                     r = C.line_root(self.names[n])
-                    main = self.got.get(r) == (s, i) and r not in got
+                    main = self.got.get(r) == (s, i) and r not in got and said.get(r, n) == n
                     got[r if main else n] = Spare(r, n, main)
                 if give := GIVE.search(step["what"]):
                     # a spare the trade hands over leaves its slot to the one that comes back;
                     # for one the plan still wants, the player catches another
                     if mine := next((x for x in reversed(spare) if self.called(x, s) == give[1] and not (x.first and x.root in self.ahead(s))), None):
                         spare.remove(mine)
+                    elif mine := next((x for x in reversed(away) if x.name == give[1]), None):
+                        away.remove(mine)
                 names = {r: x.name for r, x in got.items()}
                 if bad := seat(want(k, True, True), i, names): return bad
                 more = [got[r] for r in names][:max(0, PARTY_SIZE - len(party) - len(spare))]
                 spare += more
+                away += [x for x in got.values() if not x.first and x not in more]
                 caught = caught or bool(more)
         return None
 
@@ -187,7 +204,7 @@ class Run:
                 if not swap:
                     swap = [there, 0, self.pcs[s][q][0], [], [], 0]
                     events.insert(next((n for n, e in enumerate(events) if e[0] >= there), len(events)), swap)
-                swap[3].append(mine)
+                swap[3].append([*mine])
         return True
 
     def settle(self):
@@ -196,7 +213,7 @@ class Run:
         while True:
             self.swaps()
             bad = self.walk()
-            if not bad: self.rename(); return self.write()
+            if not bad: self.rename(); self.write(); return self.which()
             s, i, r, visits = bad
             if visits and not self.box & set(visits):
                 # the last of them, since a slot freed sooner takes another spare (three times as
@@ -249,6 +266,20 @@ class Run:
         for (s, i), who in self.first.items():
             self.rows[s].setdefault("fc", []).append([self.at[s][i], who])
 
+    def which(self):
+        """Mark each Pokémon taken out of a PC that holds another of the name it goes by."""
+        for s, row in self.rows.items():
+            lines = [(x[1], x[4]) for x in [row.get("sw")] if x] + [(b[0], b[3]) for b in row.get("bx", [])] \
+                + [(e[0], e[3]) for e in (row.get("si") or [0] * 12)[11] or [] if e[1] == 0] \
+                + [(e[6][0], [e[6][2]]) for k in ("em", "ch") for e in row.get(k, []) if e[6] and e[6][2] != -1]
+            for stop, ins in lines:
+                for x in ins:
+                    if self.pool[x[0]] in self.twins.get((s, stop, self.line(x[1])), ()): x.append(1)
+            # the fill-in a field-move helper kept in the PC comes out as the helper goes back
+            for e in [*row.get("em", []), *row.get("ch", [])]:
+                if e[6] and e[6][2] == -1 and e[9] and e[9][2] != -1 \
+                        and self.pool[e[9][2]] in self.twins.get((s, e[6][0], self.line(e[9][2])), ()): e[9].append(1)
+
     def rename(self):
         """A stand-in's lines name a Pokémon by the form it was caught as; the Pokédex
         evolutions may have changed it since. The bird's own new name goes in si[12]."""
@@ -256,8 +287,13 @@ class Run:
             si = self.rows[s].get("si")
             if not si: continue
             name = lambda i: self.S(self.now(self.line(i), s, None)) if self.got.get(self.line(i), (99, 0))[0] < s else i
+            along = {self.line(n) for n in si[9] or []}
             for e in si[11]:
-                for x in e[3]: x[0] = name(x[0])
+                for x in e[3]:
+                    r = self.line(x[0])
+                    if r in along or self.got.get(r, (99, 0))[0] >= s: x[0] = name(x[0])
+                    else: x[0] = self.S(self.stored(r, s, self.pool[x[0]]))
+                    along.add(r)
                 # one caught in this section may go back before it has evolved
                 as_is = {p[0]: p[6][1] for p in self.rows[s]["pp"]
                          if p[6] and p[6][1] != -1 and (p[6][2] < 0 or e[0] <= p[6][2])}

@@ -3249,7 +3249,8 @@ const flyBy = (d, h) => {
    town, [member to take out then as you have it, as the section calls it] or -1, section] it
    goes back in or 0, 1 the next section wants it too, what you call it at its first use or -1,
    [stop it joins at, place in d.pp it takes or -1 for its own, fill-in it keeps in the PC or
-   -1, 1 that fill-in comes in with the party / 0 it is in the PC already] or 0, what you call the section's own carrier when it joins or -1]] (field_moves.py)
+   -1, 1 that fill-in comes in with the party / 0 it is in the PC already(, 1 the PC holds
+   another of its name)] or 0, what you call the section's own carrier when it joins or -1]] (field_moves.py)
    d.ch = the same rows for a helper an earlier section left in the party until a PC in this
    one, with [11] the section it helped in */
 const earlyMove = (d, h) => (d.em || []).find(e => e[0] === h[0]);
@@ -3285,7 +3286,7 @@ function helpStart(d, e){
 }
 function helpBackText(d, e, where){
   const [stop, town, out, sec] = e[6], fill = leftOut(e);
-  const take = out !== -1 ? asNamed(out[0], out[1]) : fill !== -1 && stop >= 0 ? `<b>${esc(str(fill))}</b>` : "";
+  const take = out !== -1 ? takeName(out) : fill !== -1 && stop >= 0 ? takeName([fill, fill, e[9][4]]) : "";
   return `${stop < 0 ? `In section ${sec}, at` : "At"} the Pokémon Center in <b>${esc(prettyMap(town))}</b>${
     where && stop >= 0 ? `, at ${esc(stopName(secStops(d)[stop]))}` : ""}, put <b>${
     esc(str(e[1]))}</b> in the PC${take && ` and take ${take} out`}.`;
@@ -3370,11 +3371,12 @@ const swapTodo = (outs, take) => [outs.length ? `put ${listOf(outs)} in the PC` 
   take.length ? `take ${listOf(take)} out` + (outs.length ? "" : " of the PC") : ""].filter(Boolean).join(" and ");
 /* d.sw = the party change from the section before, where no other line words it:
    [0 at a PC on the way / 1 in the last town / 2 in the next one, on foot, stop the PC is on
-   the way to, town, names to put in the PC, [name, the section's name for it] to take out]
-   (strip.py) */
+   the way to, town, names to put in the PC, [name, the section's name for
+   it, 1 where the PC holds another of that name] to take out] (strip.py) */
+const takeName = ([x, as, two]) => `${two ? "your raised " : ""}${asNamed(x, as)}`;
 function swapText(d){
   const [how, at, town, outs, ins] = d.sw, mon = x => `<b>${esc(str(x))}</b>`, where = `<b>${esc(prettyMap(town))}</b>`;
-  const on = /^Route/.test(town) ? "on" : "in", todo = swapTodo(outs.map(x => boxName(d, x, 0, "before")), ins.map(x => asNamed(x[0], x[1])));
+  const on = /^Route/.test(town) ? "on" : "in", todo = swapTodo(outs.map(x => boxName(d, x, 0, "before")), ins.map(takeName));
   return how === 2 ? `Walk to ${where} instead of flying there, because your flyer is still in the PC. At the Pokémon Center, ${todo}.`
     : how ? `Before you set off, go back to the Pokémon Center ${on} ${where} and ${todo}. The route passes no PC before ${ins.length ? `you need ${ins.length > 1 ? "them" : "it"}` : "that seat is taken"}.`
     : `At the Pokémon Center ${on} ${where}${at ? `, on the way to ${stopNo(d, at)}` : ""}, ${todo}.`;
@@ -3385,7 +3387,7 @@ function swapText(d){
 const boxText = (d, [at, town, outs, ins, who]) => {
   const mon = x => `<b>${esc(str(x))}</b>`;
   return `At the Pokémon Center ${/^Route/.test(town) ? "on" : "in"} <b>${esc(prettyMap(town))}</b>, ${
-    swapTodo(outs.map(x => boxName(d, x, at, "pc")), ins.map(x => asNamed(x[0], x[1])))}${outs.length && who.length ? ` to make room for ${listOf(who.map(mon))}` : ""}.`;
+    swapTodo(outs.map(x => boxName(d, x, at, "pc")), ins.map(takeName))}${outs.length && who.length ? ` to make room for ${listOf(who.map(mon))}` : ""}.`;
 };
 const boxRows = (d, st) => (d.bx || []).filter(b => b[0] === secStops(d).indexOf(st));
 /* a Pokémon to put in the PC before a stop: the party may hold another of that name, which stays */
@@ -3404,7 +3406,7 @@ function partyMoveText(d, e, sid, where){
   const teach = !learns ? "" : sid === d.si[5] ? `Teach ${mon(d.si[0])} Fly as soon as you have HM02.` : `Teach ${mon(d.si[0])} Fly (HM02).`;
   if (how === 1) return teach;
   if (how === 2) return `${mon(ins[0][0])} goes to the PC, because your party is full.`;
-  const take = ins.map(([n, as]) => mon(n) + (str(n) === str(as) ? "" : ` (your ${esc(str(as))})`));
+  const take = ins.map(takeName);      // as it is in the PC: the bird too may still have to evolve
   const hop = standInHop(d, st);
   return `${isFlyStop(st) ? `When you ${hop && !hop[1] ? "get to" : "land in"} <b>${esc(prettyMap(at))}</b>`
     : `At the Pokémon Center in <b>${esc(prettyMap(at))}</b>${where ? `, on the way to ${esc(stopName(st))}` : ""}`}, ${swapTodo(outs.map((x, i) => as && as[i] !== x ? asNamed(as[i], x) : mon(x)), take)}.${teach && " " + teach}`;
@@ -3414,16 +3416,18 @@ function standInNote(d, sid){
   const [, at, how, share, caught, , last, then, hops, , away, events] = d.si, bird = birdOf(d);
   const town = h => `<b>${esc(prettyMap(h[0]))}</b>`, b = `<b>${esc(bird || "")}</b>`;
   const out = [], walks = hops.filter(h => !h[1]), mon = x => standInName(d, x);
+  // a Pokédex evolution of this section trains the bird after all
+  const training = (d.de || []).some(r => str(r[1]) === bird) ? ", and needs training only for its Pokédex evolution" : " and needs no training";
   if (!bird)
     return [`None of your six can learn Fly yet${walks.length ? `, so walk to ${listOf(walks.map(town))} instead` : ""}.`];
   const found = `${esc(str(at))} (${esc(str(how))}, ${share}% of encounters)`;
   if (sid > last) out.push(`${b} has made its last flight.`);
   else if (sid === caught)
     out.push(`None of your six can learn Fly yet, so catch a ${b} here on ${found}.
-      It only flies: it never fights and needs no training.`);
+      It only flies: it never fights${training}.`);
   else
     out.push(`None of your six can learn Fly ${then && then[0] === sid ? "when this section starts" : "yet"}, so your
-      stand-in ${b} carries it. You caught it in section ${caught} on ${found}. It never fights and needs no training.`);
+      stand-in ${asNamed(d.si[12] != null ? d.si[12] : d.si[0], d.si[0])} carries it. You caught it in section ${caught} on ${found}. It never fights${training}.`);
   if (away.length)
     out.push(`${listOf(away.map(mon))} ${away.length > 1 ? "are" : "is"} in the PC when this section starts.`);
   // in the order you meet them: the flights to walk, and the party changes

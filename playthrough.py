@@ -18,6 +18,7 @@ CHECKS = {          # what `play` files a fault under: what holds where there is
     "seven": "the party never needs a seventh place",
     "boxed": "nobody is put in the PC who isn't in the party under that name",
     "taken": "nobody is taken out of the PC who isn't there under that name",
+    "which": "a line says which of two to take out of the PC, and only where it holds two",
     "no PC": "every party change on the way is at a PC the walk passes",
     "absent": "every fighter and field-move user is in the party when needed",
     "lead": "nobody is named to lead wild battles while in the PC",
@@ -28,7 +29,9 @@ CHECKS = {          # what `play` files a fault under: what holds where there is
 
 
 class Mon:
-    def __init__(self, name, n): self.name, self.n = name, n       # n: the order they came in
+    """`n`: the order they came in. `due`: the form a Pokédex evolution of this section gives
+    one that is in the PC, which can't train before it comes out."""
+    def __init__(self, name, n): self.name, self.n, self.due = name, n, None
 
 
 class Player:
@@ -50,8 +53,9 @@ class Player:
         `extra` one is the last."""
         return min((m for m in where if m.name == name), key=lambda m: -m.n if extra else m.n, default=None)
 
-    def visit(self, outs, ins, why):
-        """One PC visit: put `outs` in, then take `ins` out."""
+    def visit(self, outs, ins, why, told=()):
+        """One PC visit: put `outs` in, then take `ins` out. `told`: whom of them the page calls
+        the raised one, which it does where the PC holds another of that name."""
         for n in outs:
             m = self.pick(self.party, n, extra=True)
             if m: self.party.remove(m); self.box.append(m)
@@ -61,7 +65,10 @@ class Player:
             if not m: self.say("taken", why, n, "in the party" if self.pick(self.party, n) else "not owned under that name")
             else:
                 if len(self.party) >= SIX: self.say("seven", why, n, [x.name for x in self.party])
+                if (sum(x.name == n for x in self.box) > 1) != (n in told):
+                    self.say("which", why, n, "told" if n in told else "not told")
                 self.box.remove(m); self.party.append(m)
+                m.name, m.due = m.due or m.name, None
 
     def play(self, run, starter, picks):
         self.run, self.picks = run, picks       # picks: the run's fossil and Dojo Pokémon
@@ -107,9 +114,15 @@ class Player:
         joins = {i: self.joiners(row, at[i]) for i in range(len(steps))}
         if sw and sw[0]: self.detour(sw, pcs, sent, walk_needs, joins)
 
+        for m in self.box: m.name, m.due = m.due or m.name, None
         for frm, to, *_ in row["de"]:
-            if m := self.pick(self.party + self.box, n(frm)): m.name = n(to)
-        outs, ins, first = [], [], []
+            m = min((m for m in self.party + self.box if (m.due or m.name) == n(frm)), key=lambda m: m.n, default=None)
+            if m in self.party: m.name = n(to)
+            elif m: m.due = n(to)
+        outs, ins, first, told = [], [], [], set()
+        def named(xs):
+            told.update(n(x[0]) for x in xs if len(x) > 2)
+            return [n(x[0]) for x in xs]
         for e in helpers:
             if not e[9] or e[9][0]: continue
             who = n(e[1] if e[8] == -1 else e[8])
@@ -118,10 +131,10 @@ class Player:
             elif e[5]: ins.append(who)
             elif not self.pick(self.party, who) and not any(who == n(x[0]) for x in (sw or [0] * 5)[4] or []):
                 self.say("absent", 0, n(e[0]), who)
-        if sw and sw[0]: outs += map(n, sw[3]); ins += [n(x[0]) for x in sw[4]]
+        if sw and sw[0]: outs += map(n, sw[3]); ins += named(sw[4])
         home = [b for b in bx if b[0] == at[0] and (not pcs[0] or pcs[0][0] != b[1])]
-        for b in home: outs += map(n, b[2]); ins += [n(x[0]) for x in b[3]]
-        self.visit(outs, ins, "as it starts")
+        for b in home: outs += map(n, b[2]); ins += named(b[3])
+        self.visit(outs, ins, "as it starts", told)
 
         for i, step in enumerate(steps):
             k, pc, needs = at[i], pcs[i], walk_needs[i]
@@ -136,20 +149,20 @@ class Player:
                     if m := self.along(root): m.name = fields.get(root, m.name)
                     elif len(w) < 5 or k > w[4]: self.say("lead", k, p[0], n(w[1]))
             present(BEFORE, turn)
-            outs, ins = [], first if i == 0 else []
-            if sw and not sw[0] and sw[1] == k: outs += map(n, sw[3]); ins += [n(x[0]) for x in sw[4]]; town = [sw[2]]
+            outs, ins = [], first if i == 0 else []; told.clear()
+            if sw and not sw[0] and sw[1] == k: outs += map(n, sw[3]); ins += named(sw[4]); town = [sw[2]]
             else: town = []
             for stop, how, where, came, left, _, *now in si[11] or []:
-                if stop == k and how == 0: outs += [bird if x == si[0] else n(x) for x in (now[0] if now else left)]; ins += [n(x[0]) for x in came]; town.append(where)
+                if stop == k and how == 0: outs += [bird if x == si[0] else n(x) for x in (now[0] if now else left)]; ins += named(came); town.append(where)
             for e in helpers:
                 if not e[6] or e[6][0] != k: continue
                 outs.append(n(e[1])); town.append(e[6][1])
-                if e[6][2] != -1: ins.append(n(e[6][2][0]))
-                elif e[9] and e[9][2] != -1: ins.append(n(e[9][2]))
+                if e[6][2] != -1: ins += named([e[6][2]])
+                elif e[9] and e[9][2] != -1: ins += named([[e[9][2]] * 2 + e[9][4:]])
             for b in bx:
-                if b[0] == k and b not in home: outs += map(n, b[2]); ins += [n(x[0]) for x in b[3]]; town.append(b[1])
+                if b[0] == k and b not in home: outs += map(n, b[2]); ins += named(b[3]); town.append(b[1])
             if any(not pc or t != pc[0] for t in town): self.say("no PC", k, town, pc)
-            self.visit(outs, ins, k)
+            self.visit(outs, ins, k, told)
             present(turn, END + 1)
             for root in sent.get(i, ()):
                 if m := self.along(root): m.name = fields.get(root, m.name)
@@ -182,7 +195,7 @@ class Player:
         elif step["kind"] == "catch": got = [x for x, _ in standin.species_of(step)]
         else: got = sorted(standin.received(step, self.names))
         if "pick one" in step["what"]: got = [x for x in got if x == self.picks["dojo"]]
-        if step["map"] == standin.FOSSIL_LAB: got = ["Aerodactyl", self.picks["fossil"]]
+        if step["map"] == standin.FOSSIL_LAB and "(give " not in step["what"]: got = ["Aerodactyl", self.picks["fossil"]]
         first = [n(x) for f in row.get("fc", []) if f[0] == k for x in f[1]]
         rank = lambda x: 0 if x in first else 1 if x in boxed else 3 if x in seated else 2
         if give := re.search(r"\(give (.+?)\)", step["what"]):

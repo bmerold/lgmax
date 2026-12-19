@@ -60,7 +60,8 @@ def uses(sec, steps, names, battle_key, wild=False, field=False):
 
 def held(run, route, got, names, battle_key, evolved, stones):
     """({stage: its party plan as the player has it}, {stage: {line root: the species the
-    player has as it starts}}). Each seat gains
+    player has as it starts}}, {stage: the same before the section's Pokédex evolutions, which
+    one in the PC can't make until it comes out}). Each seat gains
       joins   the step that hands it over in this section, or None
       was     what it is called until step `until` (None: all section), or None
     and a fill-in kept for later is called by the form the player really has.
@@ -71,11 +72,12 @@ def held(run, route, got, names, battle_key, evolved, stones):
     fielded in, was caught in, or reached through the guide's Pokédex evolutions (`evolved`:
     {stage: [(from, to)]}, which are done as a section starts)."""
     steps = {st["stage"]: st["steps"] for st in route["stages"]}
-    out, forms, form = {}, {}, {}           # form: line root -> the species the player has
+    out, forms, boxed, form = {}, {}, {}, {}    # form: line root -> the species the player has
     for stage in sorted(int(s) for s, sec in run.items() if sec):
         sec = run.get(stage) or run[str(stage)]
         for r, at in got.items():
             if at[0] < stage and r not in form: form[r] = _caught_as(r, at, steps, names)
+        boxed[stage] = dict(form)
         rows = list(evolved.get(stage, []))
         while (row := next((x for x in rows if form.get(C.line_root(x[0])) == x[0]), None)):
             rows.remove(row); form[C.line_root(row[0])] = row[1]
@@ -104,8 +106,11 @@ def held(run, route, got, names, battle_key, evolved, stones):
             else: continue
             if _older(now, p["species"]) and until != 0:
                 p.update(was=E.SPECIES[now]["name"], until=until)
-        for m in sec["team"]: form[C.line_root(m["species"])] = m["species"]
-    return out, forms
+        # one that goes straight to the PC for the rest of the section has trained for nothing yet
+        idle = {C.line_root(p["species"]) for p in plan if p["joins"] is not None and p["was"] and p["until"] is None}
+        for m in sec["team"]:
+            if C.line_root(m["species"]) not in idle: form[C.line_root(m["species"])] = m["species"]
+    return out, forms, boxed
 
 
 def seats(row, at, done, pc=False):
