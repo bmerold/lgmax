@@ -3372,7 +3372,8 @@ const swapTodo = (outs, take) => [outs.length ? `put ${listOf(outs)} in the PC` 
 /* d.sw = the party change from the section before, where no other line words it:
    [0 at a PC on the way / 1 in the last town / 2 in the next one, on foot, stop the PC is on
    the way to, town, names to put in the PC, [name, the section's name for
-   it, 1 where the PC holds another of that name] to take out] (strip.py) */
+   it, 1 where the PC holds another of that name and this
+   one has been fielded] to take out] (strip.py) */
 const takeName = ([x, as, two]) => `${two ? "your raised " : ""}${asNamed(x, as)}`;
 function swapText(d){
   const [how, at, town, outs, ins] = d.sw, mon = x => `<b>${esc(str(x))}</b>`, where = `<b>${esc(prettyMap(town))}</b>`;

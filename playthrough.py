@@ -18,7 +18,8 @@ CHECKS = {          # what `play` files a fault under: what holds where there is
     "seven": "the party never needs a seventh place",
     "boxed": "nobody is put in the PC who isn't in the party under that name",
     "taken": "nobody is taken out of the PC who isn't there under that name",
-    "which": "a line says which of two to take out of the PC, and only where it holds two",
+    "which": "a line says which of two to take out of the PC, and only where it holds two and one has been fielded",
+    "branch": "whoever is taken out of the PC is, or evolves into, what the section calls it",
     "no PC": "every party change on the way is at a PC the walk passes",
     "absent": "every fighter and field-move user is in the party when needed",
     "lead": "nobody is named to lead wild battles while in the PC",
@@ -55,7 +56,8 @@ class Player:
 
     def visit(self, outs, ins, why, told=()):
         """One PC visit: put `outs` in, then take `ins` out. `told`: whom of them the page calls
-        the raised one, which it does where the PC holds another of that name."""
+        the raised one, which it does where the PC holds another of that name and an earlier
+        section has fielded the line."""
         for n in outs:
             m = self.pick(self.party, n, extra=True)
             if m: self.party.remove(m); self.box.append(m)
@@ -65,16 +67,27 @@ class Player:
             if not m: self.say("taken", why, n, "in the party" if self.pick(self.party, n) else "not owned under that name")
             else:
                 if len(self.party) >= SIX: self.say("seven", why, n, [x.name for x in self.party])
-                if (sum(x.name == n for x in self.box) > 1) != (n in told):
+                if (sum(x.name == n for x in self.box) > 1 and self.line(n) in self.raised) != (n in told):
                     self.say("which", why, n, "told" if n in told else "not told")
                 self.box.remove(m); self.party.append(m)
                 m.name, m.due = m.due or m.name, None
 
+    def leads(self, a, b):
+        """Is the Pokémon named `a` the one named `b`, or does it evolve into it? Any, for no `b`."""
+        return b is None or a == b or any(self.leads(E.SPECIES[ev["to"]]["name"], b) for ev in E.EVOS.get(self.names[a], []))
+
+    def next_form(self, root):
+        """What the first section from this one on that fields a line fields it as, or None."""
+        return next((t["name"] for s in sorted(map(int, self.rows)) if s >= self.s
+                     for t in self.solved[str(s)]["team"] if self.line(t["name"]) == root), None)
+
     def play(self, run, starter, picks):
         self.run, self.picks = run, picks       # picks: the run's fossil and Dojo Pokémon
+        self.raised = set()                     # the lines an earlier section has fielded
         for s in sorted(map(int, self.rows)):
             self.s = s
             self.section(self.rows[str(s)], self.solved[str(s)], self.steps[s], starter)
+            self.raised |= {self.line(t["name"]) for t in self.solved[str(s)]["team"]}
         return self.bad
 
     def users(self, row, steps, i, k, flight):
@@ -115,13 +128,16 @@ class Player:
         if sw and sw[0]: self.detour(sw, pcs, sent, walk_needs, joins)
 
         for m in self.box: m.name, m.due = m.due or m.name, None
-        for frm, to, *_ in row["de"]:
+        # of rows that branch, the player does the one that leads to the form fielded next
+        for frm, to, *_ in sorted(row["de"], key=lambda d: not self.leads(n(d[1]), self.next_form(self.line(n(d[1]))))):
             m = min((m for m in self.party + self.box if (m.due or m.name) == n(frm)), key=lambda m: m.n, default=None)
             if m in self.party: m.name = n(to)
             elif m: m.due = n(to)
         outs, ins, first, told = [], [], [], set()
         def named(xs):
             told.update(n(x[0]) for x in xs if len(x) > 2)
+            for x in xs:        # the stand-in goes by the name it was caught under
+                if x[1] != si[0] and not self.leads(n(x[0]), n(x[1])): self.say("branch", n(x[0]), n(x[1]))
             return [n(x[0]) for x in xs]
         for e in helpers:
             if not e[9] or e[9][0]: continue

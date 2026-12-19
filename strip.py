@@ -78,7 +78,11 @@ def held(run, route, got, names, battle_key, evolved, stones):
         for r, at in got.items():
             if at[0] < stage and r not in form: form[r] = _caught_as(r, at, steps, names)
         boxed[stage] = dict(form)
-        rows = list(evolved.get(stage, []))
+        # of rows that branch (Eevee's stones), the player's one takes the row to the form fielded next
+        fielded = {C.line_root(m["species"]): m["species"] for s in sorted(map(int, run), reverse=True) if s >= stage
+                   for m in (run.get(s) or run.get(str(s)) or {"team": []})["team"]}
+        away = lambda to, want: want and to != want and not _older(to, want)
+        rows = sorted(evolved.get(stage, []), key=lambda x: bool(away(x[1], fielded.get(C.line_root(x[0])))))
         while (row := next((x for x in rows if form.get(C.line_root(x[0])) == x[0]), None)):
             rows.remove(row); form[C.line_root(row[0])] = row[1]
         forms[stage] = dict(form)

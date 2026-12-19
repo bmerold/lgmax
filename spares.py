@@ -267,18 +267,23 @@ class Run:
             self.rows[s].setdefault("fc", []).append([self.at[s][i], who])
 
     def which(self):
-        """Mark each Pokémon taken out of a PC that holds another of the name it goes by."""
-        for s, row in self.rows.items():
+        """Mark each Pokémon taken out of a PC that holds another of the name it goes by. Until
+        an earlier section has fielded it the two are alike, and either will do."""
+        fielded = set()
+        for s in self.order:
+            row = self.rows[s]
+            twins = lambda stop, n: self.twins.get((s, stop, self.line(n)), ()) if self.line(n) in fielded else ()
             lines = [(x[1], x[4]) for x in [row.get("sw")] if x] + [(b[0], b[3]) for b in row.get("bx", [])] \
                 + [(e[0], e[3]) for e in (row.get("si") or [0] * 12)[11] or [] if e[1] == 0] \
                 + [(e[6][0], [e[6][2]]) for k in ("em", "ch") for e in row.get(k, []) if e[6] and e[6][2] != -1]
             for stop, ins in lines:
                 for x in ins:
-                    if self.pool[x[0]] in self.twins.get((s, stop, self.line(x[1])), ()): x.append(1)
+                    if self.pool[x[0]] in twins(stop, x[1]): x.append(1)
             # the fill-in a field-move helper kept in the PC comes out as the helper goes back
             for e in [*row.get("em", []), *row.get("ch", [])]:
                 if e[6] and e[6][2] == -1 and e[9] and e[9][2] != -1 \
-                        and self.pool[e[9][2]] in self.twins.get((s, e[6][0], self.line(e[9][2])), ()): e[9].append(1)
+                        and self.pool[e[9][2]] in twins(e[6][0], e[9][2]): e[9].append(1)
+            fielded |= {self.line(p[0]) for p in row["pp"] if p[1] != 2}
 
     def rename(self):
         """A stand-in's lines name a Pokémon by the form it was caught as; the Pokédex

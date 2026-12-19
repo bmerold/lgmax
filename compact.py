@@ -713,8 +713,8 @@ def main():
         # the spare catches, and the party changes between sections (spares.py, strip.py):
         # sw = [0 at a PC on the way / 1 in the last town, so go back to it / 2 in the next
         # one, so walk there instead of flying, stop the PC is on the way to, town, names to
-        # put in the PC, [name, the section's name for it(, 1 the PC holds another of that name,
-        # so say which)] to take out]; bx = other PC visits,
+        # put in the PC, [name, the section's name for it(, 1 the PC holds another of that name and
+        # this one has been fielded, so say which)] to take out]; bx = other PC visits,
         # [[stop, town, names to put in, [name, section's name] to take out, names the seats
         # are for]]; fc = [[stop, names to catch first]]
         again = spares.Run({s: rows[str(s)] for s in order}, route_steps_by_stage,
