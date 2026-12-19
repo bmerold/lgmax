@@ -2657,7 +2657,9 @@ def _party_lines(row, k, pc, done):
         if e[9][2] != -1: out.add(_line_of(e[9][2]))
         if e[6] and e[6][2] != -1: out.add(_line_of(e[6][2][1]))
     if done: out |= {_line_of(p[0]) for p in row["pp"] if len(p) > 6 and p[6] and p[6][0] == k}
-    for stop, how, _, ins, outs, _ in (row.get("si") or [0] * 12)[11] or []:
+    for b in row.get("bx", []):
+        if b[0] == k and (done or pc): out |= {_line_of(n) for n in b[2]} | {_line_of(x[0]) for x in b[3]}
+    for stop, how, _, ins, outs, *_ in (row.get("si") or [0] * 12)[11] or []:
         if stop == k and (done or (pc and not how)): out |= {_line_of(x[0]) for x in ins} | {_line_of(n) for n in outs}
     return out
 _seat_early, _seat_form, _seat_free, _strip_moves, _swap_bad = [], [], [], [], []
@@ -2673,7 +2675,7 @@ for run, per_stage in secs.items():
         sec, row = per_stage[str(stg)], _rows_of[str(stg)]
         _at, _last = _stops_of(stg, row), sum(len(L["rt"]) for L in row["legs"])
         for _de in row["de"]: _forms[C.line_root(_names[_pool[_de[1]]])].add(_pool[_de[1]])
-        _used = _STRIP.uses(sec, _steps_of[stg], _names, _SEC.R.battle_key, field=False)
+        _used = _STRIP.uses(sec, _steps_of[stg], _names, _SEC.R.battle_key, wild=True)
         _from = {}                                  # the section's own form -> the stop it is that from
         for t in sec["team"]:
             _r = C.line_root(t["species"])
@@ -2684,7 +2686,8 @@ for run, per_stage in secs.items():
                 _from[t["name"]] = min(_first, max(_buy[1], _at[_got[1]] + 1) if _buy[0] == stg else 99999)
         for p in row["pp"]:
             _got = _hand.get(_line_of(p[0]), (-1, 0))
-            if (p[6][0] if len(p) > 6 and p[6] else -1) != (_at[_got[1]] if _got[0] == stg else -1):
+            # one whose slot a spare catch has names that stop last, and joins at a PC after it
+            if (p[6][3 if len(p[6]) > 3 else 0] if len(p) > 6 and p[6] else -1) != (_at[_got[1]] if _got[0] == stg else -1):
                 _seat_free.append((run, stg, _pool[p[0]]))
         for _k in range(_last):
             for _pc, _done in ((False, False), (True, False), (True, True)):
@@ -2698,7 +2701,8 @@ for run, per_stage in secs.items():
                         _seat_form.append((run, stg, _k, _n))
                 _said = _party_lines(row, _k, _pc, _done)
                 if not (_k or _pc) and _was:        # the change from the section before
-                    _said |= {_line_of(n) for n in (row.get("sw") or [0, 0, 0, [], []])[3] + (row.get("sw") or [0] * 4 + [[]])[4]}
+                    _sw = row.get("sw") or [0, 0, 0, [], []]
+                    _said |= {_line_of(n) for n in _sw[3]} | {_line_of(x[0]) for x in _sw[4]}
                 _a, _b = {_line_of(n) for n in _was if n is not None}, {_line_of(n) for n in _now if n is not None}
                 if (_a ^ _b) - _said and (_was or _k):
                     _strip_moves.append((run, stg, _k, sorted(x.removeprefix("SPECIES_") for x in (_a ^ _b) - _said)))
@@ -2707,10 +2711,10 @@ for run, per_stage in secs.items():
             # the PC it names is one the walk reaches before anybody who comes out is needed,
             # or else the page sends the player back to one
             _how, _stop, _town, _out, _in = row["sw"]
-            _every = _STRIP.uses(sec, _steps_of[stg], _names, _SEC.R.battle_key)
+            _every = _STRIP.uses(sec, _steps_of[stg], _names, _SEC.R.battle_key, field=True)
             # a seat left for a catch or gift has to be free by then
             _due = [(g[1], 99999) for p in row["pp"] if _out and (g := _hand.get(_line_of(p[0]), (-1, 0)))[0] == stg]
-            _need = min([u for n in _in for u in _every.get(_line_of(n), ())] + _due, default=(99999, 0))
+            _need = min([u for n, _ in _in for u in _every.get(_line_of(n), ())] + _due, default=(99999, 0))
             _pcs_here = [(i, pc[1], pc[0]) for i, s in enumerate(_steps_of[stg]) if (pc := _SEC.pc_on_walk(s))]
             _in_time = [p for p in _pcs_here if p[:2] <= _need]
             if _how == 0 and not any(_at[p[0]] == _stop and p[2] == _town for p in _in_time) or _how and _in_time:
@@ -2726,6 +2730,24 @@ check("every change Play's party strip makes, within and between sections, is on
       not _strip_moves, f"{len(_strip_moves)}: {_strip_moves[:4]}")
 check("a party change between sections is made at a PC before anybody who joins is needed",
       not _swap_bad, f"{len(_swap_bad)}: {_swap_bad[:4]}")
+# The checks above compare the lines with the modules that wrote them. This one plays every run
+# by the page alone (playthrough.py), with each Pokédex catch in the party or the PC where the
+# game puts it. Seats kept for Geodude once filled with a Zubat, a line took a Kingler out of the
+# PC that was still a Krabby, and one sent the player back down Victory Road to Viridian City for
+# a Pokémon that only led wild battles.
+import playthrough as _PT
+_played = collections.defaultdict(list)
+for run, per_stage in secs.items():
+    _way = run.split("/")
+    _picks = (_pl["commitments"][_way[0]] if len(_way) == 2
+              else _pl["coreOptions"][_way[1]][_way[2]][int(_way[0][4:])]["c"])
+    for _kind, _what in _PT.Player(_packed[run], per_stage, _steps_of, _stops_of, _SEC.pc_on_walk, _names,
+                                   _pool, _SEC.R.battle_key).play(run, _way[-1], _picks).items():
+        _played[_kind] += _what
+for _kind, _name in _PT.CHECKS.items():
+    _what = list(dict.fromkeys(map(str, _played[_kind])))
+    check(f"played by the page alone, {_name}", not _what, f"{len(_what)}: {'; '.join(_what[:4])}")
+check("the played runs raise no other kind of fault", not set(_played) - set(_PT.CHECKS), str(sorted(_played)))
 # Nothing is bought to fill a slot: a section that teaches a shop TM throws the move. At
 # the League a backup that the real-roll replays throw counts, since they set its level.
 _idle_buys = []

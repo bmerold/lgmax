@@ -39,13 +39,13 @@ def _older(a, b):
     return a != b and any(ev["to"] == b or _older(ev["to"], b) for ev in E.EVOS.get(a, []))
 
 
-def uses(sec, steps, names, battle_key, field=True):
-    """line root -> every (step, corner) of the section it fights at, leads the wild battles
-    at or, with `field`, carries a field move at. A fight comes after the whole walk to it, a
-    flight before."""
+def uses(sec, steps, names, battle_key, wild=False, field=False):
+    """line root -> every (step, corner) of the section it fights a trainer at and, as asked,
+    leads the wild battles at (anyone else can) or carries a field move at. A fight comes after
+    the whole walk to it, a flight before."""
     out = collections.defaultdict(list)
     sent = standin.fighters(sec, steps, battle_key)
-    leads = {w["map"]: C.line_root(names[w["lead"]]) for w in sec.get("wildPlan", [])}
+    leads = {w["map"]: C.line_root(names[w["lead"]]) for w in sec.get("wildPlan", []) if wild}
     carries = {h["move"]: C.line_root(h["species"]) for h in sec.get("hms", []) if h.get("species")}
     for i, step in enumerate(steps):
         for r in sent.get(i, ()): out[r].append((i, standin.NEVER))
@@ -59,7 +59,8 @@ def uses(sec, steps, names, battle_key, field=True):
 
 
 def held(run, route, got, names, battle_key, evolved, stones):
-    """{stage: its party plan as the player has it}. Each seat gains
+    """({stage: its party plan as the player has it}, {stage: {line root: the species the
+    player has as it starts}}). Each seat gains
       joins   the step that hands it over in this section, or None
       was     what it is called until step `until` (None: all section), or None
     and a fill-in kept for later is called by the form the player really has.
@@ -70,7 +71,7 @@ def held(run, route, got, names, battle_key, evolved, stones):
     fielded in, was caught in, or reached through the guide's Pokédex evolutions (`evolved`:
     {stage: [(from, to)]}, which are done as a section starts)."""
     steps = {st["stage"]: st["steps"] for st in route["stages"]}
-    out, form = {}, {}                      # form: line root -> the species the player has
+    out, forms, form = {}, {}, {}           # form: line root -> the species the player has
     for stage in sorted(int(s) for s, sec in run.items() if sec):
         sec = run.get(stage) or run[str(stage)]
         for r, at in got.items():
@@ -78,7 +79,8 @@ def held(run, route, got, names, battle_key, evolved, stones):
         rows = list(evolved.get(stage, []))
         while (row := next((x for x in rows if form.get(C.line_root(x[0])) == x[0]), None)):
             rows.remove(row); form[C.line_root(row[0])] = row[1]
-        used = uses(sec, steps[stage], names, battle_key, field=False)
+        forms[stage] = dict(form)
+        used = uses(sec, steps[stage], names, battle_key, wild=True)
         plan = out[stage] = []
         for p in sec.get("partyPlan", []):
             p = {**p, "joins": None, "was": None, "until": None}
@@ -103,7 +105,7 @@ def held(run, route, got, names, battle_key, evolved, stones):
             if _older(now, p["species"]) and until != 0:
                 p.update(was=E.SPECIES[now]["name"], until=until)
         for m in sec["team"]: form[C.line_root(m["species"])] = m["species"]
-    return out
+    return out, forms
 
 
 def seats(row, at, done, pc=False):
@@ -112,13 +114,14 @@ def seats(row, at, done, pc=False):
     walk there, `pc` once that walk has made its PC visit (a stand-in's swap, or a field-move
     helper put back)."""
     def seat(p):
-        joins, was, until = p[6] if len(p) > 6 and p[6] else (-1, -1, -1)
-        if joins >= 0 and not (at > joins or (at == joins and done)): return None
+        joins, was, until, *late = p[6] if len(p) > 6 and p[6] else (-1, -1, -1)
+        # one whose slot a spare had comes out of the PC on the walk to `joins` (spares.py)
+        if joins >= 0 and not (at > joins or (at == joins and (done or (late and pc)))): return None
         return was if was != -1 and (until < 0 or at < until) else p[0]
     si = row.get("si")
     if si and si[9]:
         party = list(si[9])
-        for stop, how, _, ins, outs, _ in si[11]:
+        for stop, how, _, ins, outs, *_ in si[11]:
             if stop > at or (stop == at and not (done or (pc and how == 0))): break
             if how == 2: continue
             party = [n for n in party if n not in outs]
@@ -174,12 +177,13 @@ def swap_at(stage, came, joins, used, steps, pc_on_walk):
     first (ON_THE_WAY), if nobody who comes out (`came`, line roots) is needed sooner, and nobody is handed over
     sooner (`joins`, steps): a full party would send that one to the PC. Else
     it is the last town before the section (GO_BACK), or, where only the flight to a town
-    next door needs one of them, that town on foot (WALK_THERE). `steps` is the route's, by
-    section."""
+    next door needs one of them, that town on foot (WALK_THERE). None: the section passes no
+    PC, and nothing in it needs one. `steps` is the route's, by section."""
     first = next(((i, *pc[::-1]) for i, s in enumerate(steps[stage]) if (pc := pc_on_walk(s))), None)
     need = min([at for r in came for at in used.get(r, ())] + [(i, standin.NEVER) for i in joins],
                default=(standin.NEVER, 0))
     if first and first[:2] <= need: return ON_THE_WAY, first[0], first[2]
+    if need[0] == standin.NEVER: return None
     before = [s for st in sorted(steps) if st < stage for s in steps[st]]
     back, here = _last_town(before, pc_on_walk), before[-1]["map"]
     if need == (0, -1) and not here.startswith(back) and _next_door(here, first[2]):

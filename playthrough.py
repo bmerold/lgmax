@@ -1,0 +1,215 @@
+"""A player who does only what the page says: verify.py's check on Play's party lines.
+
+It reads the packed payload and the route, never the modules that wrote those lines (strip.py,
+spares.py), so a mistake there shows up here as something the player can't do. It carries real
+Pokémon: every catch, gift and trade of the route goes to the first open slot or, with six
+along, to the PC (GiveMonToPlayer, src/pokemon.c), whether the plan wants it or not.
+"""
+import collections, re
+import constraints as C
+import engine as E
+import field_moves
+import standin
+
+SIX = standin.PARTY_SIZE
+BEFORE, END = -2, 10 ** 6       # corners of a walk before its flight, and after its last
+
+CHECKS = {          # what `play` files a fault under: what holds where there is none
+    "seven": "the party never needs a seventh place",
+    "boxed": "nobody is put in the PC who isn't in the party under that name",
+    "taken": "nobody is taken out of the PC who isn't there under that name",
+    "no PC": "every party change on the way is at a PC the walk passes",
+    "absent": "every fighter and field-move user is in the party when needed",
+    "lead": "nobody is named to lead wild battles while in the PC",
+    "taken seat": "every seat a catch or gift is promised is open when it joins",
+    "room after all": "whoever is said to go to the PC finds the party full",
+    "detour": "nothing sends the player back to a PC but a fight, a field move or a full party",
+}
+
+
+class Mon:
+    def __init__(self, name, n): self.name, self.n = name, n       # n: the order they came in
+
+
+class Player:
+    """`rows`: one packed run {section: row}; `solved`: the same run in sections.json, for who
+    fights where; `steps`: the route's by section; `places`: section, row -> packed stop of each
+    step; `pc_on_walk`: step -> (town, corner) of the PC it passes; `names`: name -> species."""
+    def __init__(self, rows, solved, steps, places, pc_on_walk, names, pool, battle_key):
+        self.rows, self.solved, self.steps, self.places = rows, solved, steps, places
+        self.pc_on_walk, self.names, self.pool, self.battle_key = pc_on_walk, names, pool, battle_key
+        self.party, self.box, self.bad, self.met = [], [], collections.defaultdict(list), 0
+
+    def line(self, name): return C.line_root(self.names[name])
+    def say(self, kind, *what): self.bad[kind].append((self.run, self.s, *what))
+    def along(self, root):
+        return min((m for m in self.party if self.line(m.name) == root), key=lambda m: m.n, default=None)
+
+    def pick(self, where, name, extra=False):
+        """The Pokémon a line names. Of two of one name the first is the one the plan raises; an
+        `extra` one is the last."""
+        return min((m for m in where if m.name == name), key=lambda m: -m.n if extra else m.n, default=None)
+
+    def visit(self, outs, ins, why):
+        """One PC visit: put `outs` in, then take `ins` out."""
+        for n in outs:
+            m = self.pick(self.party, n, extra=True)
+            if m: self.party.remove(m); self.box.append(m)
+            else: self.say("boxed", why, n, [x.name for x in self.party])
+        for n in ins:
+            m = self.pick(self.box, n)
+            if not m: self.say("taken", why, n, "in the party" if self.pick(self.party, n) else "not owned under that name")
+            else:
+                if len(self.party) >= SIX: self.say("seven", why, n, [x.name for x in self.party])
+                self.box.remove(m); self.party.append(m)
+
+    def play(self, run, starter, picks):
+        self.run, self.picks = run, picks       # picks: the run's fossil and Dojo Pokémon
+        for s in sorted(map(int, self.rows)):
+            self.s = s
+            self.section(self.rows[str(s)], self.solved[str(s)], self.steps[s], starter)
+        return self.bad
+
+    def users(self, row, steps, i, k, flight):
+        """[(corner, line root, move)] for each field move on the walk to a step, by the page's
+        own tables."""
+        n, out = lambda x: self.pool[x], []
+        need = [(c[0], mv) for mv, at in field_moves.used(steps[i]).items() for c in at if mv != "MOVE_FLY"]
+        if steps[i].get("fly"): need.append((-1, "MOVE_FLY"))
+        for c, mv in need:
+            move, who = E.MOVES[mv]["name"], None
+            helper = next((e for e in row.get("em", []) if n(e[0]) == move), None)
+            own = next((h for h in row["hm"] if n(h[0]) == move), None)
+            if mv == "MOVE_FLY" and row.get("si") and flight < len(row["si"][8]):
+                if not row["si"][8][flight][1]: continue        # the page says to walk
+                who = row["si"][0]
+            elif mv == "MOVE_FLY" and row.get("ef") and flight < row["ef"][1]: who = row["ef"][0]
+            elif mv == "MOVE_FLY" and flight == 0 and (row.get("sw") or [0])[0] == 2: continue
+            elif helper and k <= helper[4]: who = helper[1]
+            elif own: who = own[2]
+            if who in (None, -1): self.say("absent", k, move, "nobody named"); continue
+            out.append((c, self.line(n(who)), move))
+        return out
+
+    def section(self, row, sec, steps, starter):
+        n = lambda x: self.pool[x]
+        at = self.places(self.s, row)
+        pcs = [self.pc_on_walk(x) for x in steps]
+        sent = standin.fighters(sec, steps, self.battle_key)
+        fields = {self.line(t["name"]): t["name"] for t in sec["team"]}
+        leads = {n(w[0]): w for w in row["wp"]}
+        helpers = row.get("em", []) + row.get("ch", [])
+        si = row.get("si") or [-1] + [0] * 8 + [0, [], []]
+        bird = n(si[12] if len(si) > 12 else si[0])
+        sw, bx = row.get("sw"), row.get("bx", [])
+        flights = [i for i, x in enumerate(steps) if x.get("fly")]
+        walk_needs = [self.users(row, steps, i, at[i], flights.index(i) if i in flights else -1) for i in range(len(steps))]
+        joins = {i: self.joiners(row, at[i]) for i in range(len(steps))}
+        if sw and sw[0]: self.detour(sw, pcs, sent, walk_needs, joins)
+
+        for frm, to, *_ in row["de"]:
+            if m := self.pick(self.party + self.box, n(frm)): m.name = n(to)
+        outs, ins, first = [], [], []
+        for e in helpers:
+            if not e[9] or e[9][0]: continue
+            who = n(e[1] if e[8] == -1 else e[8])
+            if e[9][2] != -1 and e[9][3]: outs.append(n(e[9][2]))
+            if e[5] and pcs[0] and pcs[0][0] == e[5]: first.append(who)      # the first walk passes that PC
+            elif e[5]: ins.append(who)
+            elif not self.pick(self.party, who) and not any(who == n(x[0]) for x in (sw or [0] * 5)[4] or []):
+                self.say("absent", 0, n(e[0]), who)
+        if sw and sw[0]: outs += map(n, sw[3]); ins += [n(x[0]) for x in sw[4]]
+        home = [b for b in bx if b[0] == at[0] and (not pcs[0] or pcs[0][0] != b[1])]
+        for b in home: outs += map(n, b[2]); ins += [n(x[0]) for x in b[3]]
+        self.visit(outs, ins, "as it starts")
+
+        for i, step in enumerate(steps):
+            k, pc, needs = at[i], pcs[i], walk_needs[i]
+            turn = pc[1] if pc else END
+            def present(lo, hi):
+                for c, root, move in needs:
+                    if lo <= c < hi and not self.along(root): self.say("absent", k, move, root)
+                for c, p in enumerate(step["path"]):
+                    if not lo <= c < hi or p[0] not in leads: continue
+                    w = leads[p[0]]
+                    root = self.line(n(w[1]))
+                    if m := self.along(root): m.name = fields.get(root, m.name)
+                    elif len(w) < 5 or k > w[4]: self.say("lead", k, p[0], n(w[1]))
+            present(BEFORE, turn)
+            outs, ins = [], first if i == 0 else []
+            if sw and not sw[0] and sw[1] == k: outs += map(n, sw[3]); ins += [n(x[0]) for x in sw[4]]; town = [sw[2]]
+            else: town = []
+            for stop, how, where, came, left, _, *now in si[11] or []:
+                if stop == k and how == 0: outs += [bird if x == si[0] else n(x) for x in (now[0] if now else left)]; ins += [n(x[0]) for x in came]; town.append(where)
+            for e in helpers:
+                if not e[6] or e[6][0] != k: continue
+                outs.append(n(e[1])); town.append(e[6][1])
+                if e[6][2] != -1: ins.append(n(e[6][2][0]))
+                elif e[9] and e[9][2] != -1: ins.append(n(e[9][2]))
+            for b in bx:
+                if b[0] == k and b not in home: outs += map(n, b[2]); ins += [n(x[0]) for x in b[3]]; town.append(b[1])
+            if any(not pc or t != pc[0] for t in town): self.say("no PC", k, town, pc)
+            self.visit(outs, ins, k)
+            present(turn, END + 1)
+            for root in sent.get(i, ()):
+                if m := self.along(root): m.name = fields.get(root, m.name)
+                else: self.say("absent", k, "fights", root, step["what"])
+            self.receive(row, step, k, joins[i], starter)
+
+    def joiners(self, row, k):
+        """(names that take a seat at a stop, names that go to the PC there), by the page."""
+        n = lambda x: self.pool[x]
+        si, seated, boxed = row.get("si"), [], []
+        # whose seat a field-move helper has when they are caught: the page says it goes to the PC
+        kept = {x for e in row.get("em", []) if e[9] and e[9][0] < k and (not e[6] or e[6][0] >= k)
+                for x in (e[9][2], e[6][2][1] if e[6] and e[6][2] != -1 else -1)}
+        for p in row["pp"]:
+            if not p[6] or (si and si[9]): continue
+            if p[0] in kept and p[6][0] == k: boxed.append(n(p[0] if p[6][1] == -1 else p[6][1])); continue
+            name = n(p[0] if p[6][1] == -1 else p[6][1])
+            if len(p[6]) > 3: boxed += [name] if p[6][3] == k else []
+            elif p[6][0] == k: seated.append(name)
+        for stop, how, _, came, *_ in (si[11] if si else 0) or []:
+            if stop == k and how: (seated if how == 1 else boxed).extend(n(x[0]) for x in came)
+        seated += [n(e[1] if e[8] == -1 else e[8]) for e in row.get("em", []) if e[9] and e[9][0] == k > 0]
+        return seated, boxed
+
+    def receive(self, row, step, k, joins, starter):
+        """The catches, gifts and trades of one stop, in the worst order the page allows: whom it
+        says to catch first, whom it says goes to the PC, the spares, then the seats it promises."""
+        n, (seated, boxed) = lambda x: self.pool[x], joins
+        if "Choose your starter" in step["what"]: got = [starter]
+        elif step["kind"] == "catch": got = [x for x, _ in standin.species_of(step)]
+        else: got = sorted(standin.received(step, self.names))
+        if "pick one" in step["what"]: got = [x for x in got if x == self.picks["dojo"]]
+        if step["map"] == standin.FOSSIL_LAB: got = ["Aerodactyl", self.picks["fossil"]]
+        first = [n(x) for f in row.get("fc", []) if f[0] == k for x in f[1]]
+        rank = lambda x: 0 if x in first else 1 if x in boxed else 3 if x in seated else 2
+        if give := re.search(r"\(give (.+?)\)", step["what"]):
+            # the one that comes back takes the place of the one handed over. Where that one has
+            # evolved or is gone, or the page still wants it, the player catches another to give
+            root = self.line(give[1])
+            wanted = any(self.line(n(x)) == root for s in self.rows if int(s) >= self.s for x in
+                         [p[0] for p in self.rows[s]["pp"]] + [e[1] for e in self.rows[s].get("em", []) + self.rows[s].get("ch", [])])
+            own = min((m for m in self.party + self.box if self.line(m.name) == root), key=lambda m: m.n, default=None)
+            for where in (self.party, self.box):
+                m = self.pick(where, give[1], extra=True)
+                if m and not (wanted and m is own): where.remove(m); break
+        for e in row.get("em", []):
+            if e[9] and e[9][0] == k > 0 and e[9][2] != -1 and e[9][3]: self.visit([n(e[9][2])], [], k)
+        for x in sorted(got, key=rank):
+            room = len(self.party) < SIX
+            self.met += 1
+            (self.party if room else self.box).append(Mon(x, self.met))
+            if x in seated and not room: self.say("taken seat", k, x, [m.name for m in self.party])
+            if x in boxed and room: self.say("room after all", k, x)
+
+    def detour(self, sw, pcs, sent, walk_needs, joins):
+        """Is the trip back to a PC needed by a trainer fight, a field move, or a seat that has to
+        be free before the first PC on the way?"""
+        came = {self.line(self.pool[x[0]]) for x in sw[4]}
+        for i, pc in enumerate(pcs):
+            if any(r in came and (not pc or c < pc[1]) for c, r, _ in walk_needs[i]): return
+            if pc: break
+            if came & set(sent.get(i, ())) or (sw[3] and joins[i][0]): return
+        if sw[0] == 1: self.say("detour", sw[2], [self.pool[x[0]] for x in sw[4]])

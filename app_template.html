@@ -2648,7 +2648,8 @@ function wildPlanHtml(d, onlyMap){
     }).join("");
     const head = safari
       ? `<div class="wp-h"><b>${esc(prettyMap(mp))}</b> <span class="note">catch-only — Safari Balls, no battles</span></div>`
-      : `<div class="wp-h"><b>${esc(prettyMap(mp))}</b> <span class="note">point: <b>${esc(lead)}</b> · ~${battles} wild battles</span></div>`;
+      : `<div class="wp-h"><b>${esc(prettyMap(mp))}</b> <span class="note">point: <b>${esc(lead)}</b> · ~${battles} wild battles${
+          w[4] != null ? `. It is in the PC until ${stopNo(d, w[4])}, so let anyone lead on the way there` : ""}</span></div>`;
     return `<div class="wp-map">${head}<div class="foes">${cards}</div></div>`;
   }).join("");
 }
@@ -2888,7 +2889,7 @@ function renderSecPanel(id, leg){
     ${seatPlan(d, stops[0], "before").length ? `<div class="pp-row"><span class="note">${d.si && d.si[9] || (d.pp || []).some(p => p[6])
         ? "Your party when this part starts:" : "Full six-slot party for this stretch:"}</span>
       ${seatPlan(d, stops[0], "before").map(p => {
-        if (p[1] === FREE_SEAT) return `<span class="pp-chip r2" title="${FREE_TITLE}">Free seat <span>filled at ${stopNo(d, p[6])}</span></span>`;
+        if (p[1] === FREE_SEAT) return `<span class="pp-chip r2">Open seat <span>${openSeat(d, p)}</span></span>`;
         const nm = str(p[0]), role = p[1];
         const lab = role === 1 ? `HM: ${(p[2] || []).map(x => str(x)).join(", ")}`
                   : role === 2 ? (p[3] ? `next — section ${p[3]}` : "not needed here") : role === 3 ? "stand-in for Fly" : "fights here";
@@ -3217,9 +3218,11 @@ function partyCard(t){
 /* ---------------- stand-in flyer (core approach) ----------------
    d.si = who flies while none of the six can, and who is in the party (standin.py):
    [bird or -1, caughtAt, how, encounterShare, caughtStage, firstStage, lastStage or 0,
-    takeover 0 | [stage, name], hops, party at the start or 0, left in the PC then, events],
+    takeover 0 | [stage, name], hops, party at the start or 0, left in the PC then, events,
+    what the bird is called since a Pokédex evolution, where that differs],
    hop = [map, 1 fly / 0 walk], event = [stop, 0 swap at a PC / 1 joins / 2 sent to the PC,
-   map or 0, [[name, this section's name for it]] in, out, 1 the bird learns Fly] */
+   map or 0, [[name, this section's name for it]] in, out, 1 the bird learns Fly, what you call
+   those out where that differs] */
 const isFlyStop = st => !!st[6];
 const secStops = d => legsOf(d).flatMap(L => (L && L.rt) || []);
 /* the stand-in's hop for a ✈ stop, or null when one of the six flies it */
@@ -3227,7 +3230,9 @@ function standInHop(d, st){
   if (!d || !d.si || !isFlyStop(st)) return null;
   return d.si[8][secStops(d).filter(isFlyStop).indexOf(st)] || null;
 }
-const birdOf = d => d && d.si ? str(d.si[0]) : null;
+const birdOf = d => d && d.si ? str(d.si[12] != null ? d.si[12] : d.si[0]) : null;
+/* a name in a stand-in's lines: the bird may have evolved since it was caught */
+const standInName = (d, x) => `<b>${esc(x === d.si[0] ? birdOf(d) : str(x))}</b>`;
 /* d.ef (maximalist) = [who makes the section's first flights, how many]: the section's own
    Fly carrier joins only after them. flyerOf names who makes a ✈ stop when that isn't the
    carrier, and flyBy who carries a field move, in order. */
@@ -3257,7 +3262,9 @@ const asNamed = (name, as) => `<b>${esc(str(name))}</b>${str(name) === str(as) ?
 const helpBackStop = (d, e) => e[6][0] < 0 ? secStops(d).length - 1 : e[6][0];
 /* what to do about one of them as the section starts; "" for a member that simply knows it */
 function helpText(d, e){
-  const out = leftOut(e) === -1 ? "" : `${e[9][0] ? "When it joins, put" : e[9][3] ? "Put" : "Leave"} <b>${esc(str(leftOut(e)))}</b> in the PC to make room for it.`;
+  const fill = (d.pp || []).find(p => p[0] === leftOut(e) && p[6] && p[6][0] > 0);
+  const out = leftOut(e) === -1 ? "" : fill && !e[9][0]
+    ? `It has the seat of <b>${esc(str(fill[6][1] === -1 ? fill[0] : fill[6][1]))}</b>, which goes to the PC when you catch it.` : `${e[9][0] ? "When it joins, put" : e[9][3] ? "Put" : "Leave"} <b>${esc(str(leftOut(e)))}</b> in the PC to make room for it.`;
   const start = e[11] ? `<b>${esc(str(e[1]))}</b> is still in your party from section ${e[11]}, where it carried ${esc(str(e[0]))}.`
     : helpStart(d, e);
   return [start, out].filter(Boolean).join(" ");
@@ -3307,22 +3314,31 @@ function partyAt(d, st, when){
   }
   return party;
 }
-/* a seat whose Pokémon the route hands over only later in the section */
-const FREE_SEAT = 4, FREE_TITLE = "keep this seat free: the next Pokémon to join takes it";
+/* a seat whose Pokémon joins only later in the section; a Pokédex catch may sit in it until then */
+const FREE_SEAT = 4;
 /* one seat of the plan as you have it at a stop. p[6] = [stop that hands it over or -1, what
    you call it until the next stop or -1, the stop it is p[0] from or -1 for not in this
-   section], or 0 (strip.py). Before the first it is free, as [-1, FREE_SEAT, .., that stop];
+   section], or 0 (strip.py). Before the first it is open, as [-1, FREE_SEAT, .., that stop, who
+   takes it, 1 if that one is in the PC by then]; a fourth number is the stop that hands it over
+   when a spare catch has its slot there, and the first then the stop whose walk passes the PC it
+   comes out at, or past the section's last for the next section (spares.py);
    between them it has its earlier name, with [6] the stop it changes at and [7] p[0]. */
-function seatAt(p, at, done){
+function seatAt(p, at, done, when){
   if (!p[6]) return p;
-  const [joins, was, until] = p[6];
-  if (joins >= 0 && !(at > joins || (at === joins && done))) return [-1, FREE_SEAT, [], 0, 0, -1, joins];
+  const [joins, was, until, got] = p[6], late = got != null, after = when === "pc" || when === "boxed";
+  if (joins >= 0 && !(at > joins || (at === joins && (done || (late && after)))))
+    return [-1, FREE_SEAT, [], 0, 0, -1, joins, was === -1 ? p[0] : was, late && (at > got || (at === got && done)) ? 1 : 0];
   return was === -1 || (until >= 0 && at >= until) ? p : [was, ...p.slice(1, 6), until, p[0]];
 }
 /* a stop's number as the page shows it, with its part where the section has several */
 function stopNo(d, at){
   const legs = legsOf(d), st = secStops(d)[at], k = legs.findIndex(L => (L.rt || []).includes(st));
   return `${legs.length > 1 ? `part ${k + 1}, ` : ""}stop ${legs[k].rt.indexOf(st) + 1}`;
+}
+/* who an open seat is for, and from when */
+function openSeat(d, p){
+  const who = esc(str(p[7])), past = p[6] >= secStops(d).length, when = past ? "" : stopNo(d, p[6]);
+  return p[8] ? `${who} is in the PC until ${past ? "the next section" : when}` : `${who} takes it ${past ? "in the next section" : `at ${when}`}`;
 }
 /* the six-slot plan at a stop, `done` at the stop itself rather than on the walk there;
    while a stand-in is needed, the party as it really is at that point */
@@ -3332,13 +3348,13 @@ function seatPlan(d, st, when, done){
   if (!d || !d.si || !d.si[9] || !st) return pp;
   const bird = d.si[0], party = [...partyAt(d, st, when)], at = secStops(d).indexOf(st);
   const own = n => pp.find(p => p[0] === n);
-  const seat = n => n === bird ? [n, 3, [], 0, 0, -1] : own(n) ? seatAt(own(n), at, done) : [n, 2, [], 0, 0, -1];
+  const seat = n => n === bird ? [d.si[12] != null ? d.si[12] : n, 3, [], 0, 0, -1] : own(n) ? seatAt(own(n), at, done, when) : [n, 2, [], 0, 0, -1];
   return party.map(seat).sort((a, b) => (a[1] === 2) - (b[1] === 2));
 }
 /* the plan with each field-move helper (d.em) in a seat from the stop it joins at until it
    goes back in the PC (playNodes marks the nodes after that one "boxed") */
 function helperSeats(d, pp, st, when, done){
-  const at = secStops(d).indexOf(st), out = pp.map(p => seatAt(p, at, done));
+  const at = secStops(d).indexOf(st), out = pp.map(p => seatAt(p, at, done, when));
   for (const e of helperRows(d)){
     const seat = e[9];
     if (!seat || at < seat[0] || (seat[0] && at === seat[0] && !done)) continue;
@@ -3354,30 +3370,50 @@ const swapTodo = (outs, take) => [outs.length ? `put ${listOf(outs)} in the PC` 
   take.length ? `take ${listOf(take)} out` + (outs.length ? "" : " of the PC") : ""].filter(Boolean).join(" and ");
 /* d.sw = the party change from the section before, where no other line words it:
    [0 at a PC on the way / 1 in the last town / 2 in the next one, on foot, stop the PC is on
-   the way to, town, names to put in the PC, names to take out] (strip.py) */
+   the way to, town, names to put in the PC, [name, the section's name for it] to take out]
+   (strip.py) */
 function swapText(d){
   const [how, at, town, outs, ins] = d.sw, mon = x => `<b>${esc(str(x))}</b>`, where = `<b>${esc(prettyMap(town))}</b>`;
-  const on = /^Route/.test(town) ? "on" : "in", todo = swapTodo(outs.map(mon), ins.map(mon));
+  const on = /^Route/.test(town) ? "on" : "in", todo = swapTodo(outs.map(x => boxName(d, x, 0, "before")), ins.map(x => asNamed(x[0], x[1])));
   return how === 2 ? `Walk to ${where} instead of flying there, because your flyer is still in the PC. At the Pokémon Center, ${todo}.`
     : how ? `Before you set off, go back to the Pokémon Center ${on} ${where} and ${todo}. The route passes no PC before ${ins.length ? `you need ${ins.length > 1 ? "them" : "it"}` : "that seat is taken"}.`
     : `At the Pokémon Center ${on} ${where}${at ? `, on the way to ${stopNo(d, at)}` : ""}, ${todo}.`;
 }
+/* what the Pokémon caught for the Pokédex alone mean for the party (spares.py).
+   d.bx = other PC visits, [[stop, town, names to put in the PC, [name, the section's name for
+   it] to take out, names the room is for]]; d.fc = [[stop, names to catch first]] */
+const boxText = (d, [at, town, outs, ins, who]) => {
+  const mon = x => `<b>${esc(str(x))}</b>`;
+  return `At the Pokémon Center ${/^Route/.test(town) ? "on" : "in"} <b>${esc(prettyMap(town))}</b>, ${
+    swapTodo(outs.map(x => boxName(d, x, at, "pc")), ins.map(x => asNamed(x[0], x[1])))}${outs.length && who.length ? ` to make room for ${listOf(who.map(mon))}` : ""}.`;
+};
+const boxRows = (d, st) => (d.bx || []).filter(b => b[0] === secStops(d).indexOf(st));
+/* a Pokémon to put in the PC before a stop: the party may hold another of that name, which stays */
+const boxName = (d, x, at, when) => `${seatPlan(d, secStops(d)[at], when).some(p => p[1] !== FREE_SEAT && p[0] === x)
+  ? "your second " : ""}<b>${esc(str(x))}</b>`;
+/* at a catch: whom to catch while there is room, and who goes to the PC */
+function catchLines(d, st){
+  const at = secStops(d).indexOf(st), mon = x => `<b>${esc(str(x))}</b>`;
+  const late = d.si && d.si[9] ? [] : (d.pp || []).filter(p => p[6] && p[6][3] === at);
+  return [...(d.fc || []).filter(f => f[0] === at).map(f => `Catch ${listOf(f[1].map(mon))} first here, while your party has room.`),
+    ...late.map(p => `${mon(p[6][1] === -1 ? p[0] : p[6][1])} goes to the PC, because your party is full. The guide says when to take it out.`)];
+}
 /* one party change as a sentence; `where` false leaves out which stop it comes before */
 function partyMoveText(d, e, sid, where){
-  const [stop, how, at, ins, outs, learns] = e, mon = x => `<b>${esc(str(x))}</b>`, st = secStops(d)[stop];
+  const [stop, how, at, ins, outs, learns, as] = e, mon = x => standInName(d, x), st = secStops(d)[stop];
   const teach = !learns ? "" : sid === d.si[5] ? `Teach ${mon(d.si[0])} Fly as soon as you have HM02.` : `Teach ${mon(d.si[0])} Fly (HM02).`;
   if (how === 1) return teach;
   if (how === 2) return `${mon(ins[0][0])} goes to the PC, because your party is full.`;
   const take = ins.map(([n, as]) => mon(n) + (str(n) === str(as) ? "" : ` (your ${esc(str(as))})`));
   const hop = standInHop(d, st);
   return `${isFlyStop(st) ? `When you ${hop && !hop[1] ? "get to" : "land in"} <b>${esc(prettyMap(at))}</b>`
-    : `At the Pokémon Center in <b>${esc(prettyMap(at))}</b>${where ? `, on the way to ${esc(stopName(st))}` : ""}`}, ${swapTodo(outs.map(mon), take)}.${teach && " " + teach}`;
+    : `At the Pokémon Center in <b>${esc(prettyMap(at))}</b>${where ? `, on the way to ${esc(stopName(st))}` : ""}`}, ${swapTodo(outs.map((x, i) => as && as[i] !== x ? asNamed(as[i], x) : mon(x)), take)}.${teach && " " + teach}`;
 }
 /* what to do about Fly and the party in this section, as sentences in order */
 function standInNote(d, sid){
   const [, at, how, share, caught, , last, then, hops, , away, events] = d.si, bird = birdOf(d);
   const town = h => `<b>${esc(prettyMap(h[0]))}</b>`, b = `<b>${esc(bird || "")}</b>`;
-  const out = [], walks = hops.filter(h => !h[1]), mon = x => `<b>${esc(str(x))}</b>`;
+  const out = [], walks = hops.filter(h => !h[1]), mon = x => standInName(d, x);
   if (!bird)
     return [`None of your six can learn Fly yet${walks.length ? `, so walk to ${listOf(walks.map(town))} instead` : ""}.`];
   const found = `${esc(str(at))} (${esc(str(how))}, ${share}% of encounters)`;
@@ -3485,7 +3521,9 @@ function stopLines(d, st, sid){
   const buy = trip => { const x = buyText(d, st, sid, trip); return x && `<div class="rt-fly">¥ ${x}</div>`; };
   const help = back => helpLines(d, st, back).map(x => `<div class="rt-fly">${x}</div>`).join("");
   const swap = d.sw && secStops(d)[0] === st ? `<div class="rt-fly">${swapText(d)}</div>` : "";
-  return help(false) + buy(true) + coin(true) + swap + standInLines(d, st, sid) + help(true) + coin(false) + buy(false);
+  const lines = xs => xs.map(x => `<div class="rt-fly">${x}</div>`).join("");
+  return lines(boxRows(d, st).map(b => boxText(d, b))) + help(false) + buy(true) + coin(true) + swap + standInLines(d, st, sid) + help(true)
+    + coin(false) + buy(false) + lines(catchLines(d, st));
 }
 
 function rtRow(s, n, st, d, sid){
@@ -4081,8 +4119,18 @@ function playNodes(L, d){
       (n.help = n.help || []).push(helpBackText(d, e, false));
       if (e[6][0] >= 0) boxedAt = Math.min(boxedAt, mine.indexOf(n));
     });
+    // the spare catches go in the PC at the first node in its town, which is also where a
+    // Pokémon that had to wait there comes out
+    let spareAt = Infinity;
+    boxRows(d, st).forEach(b => {
+      const n = walked.find(n => n.map === b[1]) || mine[0];
+      (n.party = n.party || []).push(boxText(d, b));
+      spareAt = Math.min(spareAt, mine.indexOf(n));
+    });
+    const last = mine[mine.length - 1];
+    last.party = [...(last.party || []), ...catchLines(d, st)];
     mine.forEach((n, j) => {
-      n.when = j > boxedAt ? "boxed" : n.t === "stop" ? "done" : swap && j >= there ? "pc" : "before";
+      n.when = j > boxedAt ? "boxed" : n.t === "stop" ? "done" : (swap && j >= there) || j >= spareAt ? "pc" : "before";
       n.buyTrip = n.t === "fly" && j === 0;
       n.buyHere = n === shop;
       n.moves = moves.filter(e => e[1] ? n.t === "stop" : j === there);
@@ -4305,10 +4353,11 @@ function renderPlay(){
   const buys = node ? [node.buyTrip && buyText(ctx.d, node.st, PLAY.sec, true),
                        node.buyHere && buyText(ctx.d, node.st, PLAY.sec, false)].filter(Boolean).join(" ") : "";
   const buyHtml = buys ? railSection("Shopping", `<div class="po-desc"><div class="po-body">${buys}</div></div>`) : "";
-  const swapHtml = ctx.d.sw && atStart
-    ? railSection("Change your party", `<div class="po-desc"><div class="po-body">${swapText(ctx.d)}</div></div>`) : "";
+  const party = [...(node && node.party || []), ctx.d.sw && atStart ? swapText(ctx.d) : ""].filter(Boolean).join(" ");
+  const swapHtml = party
+    ? railSection("Change your party", `<div class="po-desc"><div class="po-body">${party}</div></div>`) : "";
   railEl.hidden = !(prepHtml || railHtml || buyHtml || helpHtml || swapHtml || flyHtml || coinHtml || coinAfter);
-  railEl.innerHTML = prepHtml + railHtml + buyHtml + helpHtml + coinHtml + swapHtml + flyHtml + coinAfter;
+  railEl.innerHTML = prepHtml + railHtml + buyHtml + coinHtml + swapHtml + helpHtml + flyHtml + coinAfter;
 
   ctx._fightLead = ""; ctx._wildLead = ""; ctx._wildMap = "";
   if (row){
@@ -4343,8 +4392,8 @@ function renderPlayTeam(ctx){
     const nm = str(p[0]), role = p[1], hms = (p[2] || []).map(x => str(x)),
           nextSt = p[3], lvl = p[4], becomes = str(p[5] || "");
     if (role === FREE_SEAT)
-      return `<span class="pt-mon free" title="${FREE_TITLE}"><span class="pt-left"><span class="pt-l">Free seat</span></span>
-        <span class="pt-mv"><span class="pt-role">filled at ${stopNo(ctx.d, p[6])}</span></span></span>`;
+      return `<span class="pt-mon free"><span class="pt-left"><span class="pt-l">Open seat</span></span>
+        <span class="pt-mv"><span class="pt-role">${openSeat(ctx.d, p)}</span></span></span>`;
     const as = p[7] != null ? str(p[7]) : nm;      // the section's name for one not evolved yet
     const i = byName[as], t = i != null ? team[i] : null;
     const spr = SPRITES[nm];
