@@ -2348,6 +2348,24 @@ check("a helper told to go back in a later section's PC sits in that section's s
       not _no_carry, f"{len(_no_carry)}: {_no_carry[:4]}")
 check("a fill-in a helper keeps out is put in the PC if it comes in with the party, else left there",
       not _wrong_verb, f"{len(_wrong_verb)}: {_wrong_verb[:4]}")
+# Oak isn't in his lab until the player steps on Pallet Town's north exit, so the starter
+# stop must send them there first. The exit's tiles come from the map, so a guide that
+# names the wrong side of town fails too.
+_oak_tiles = [e for e in json.load(open(f"{E.REPO}/data/maps/PalletTown/map.json"))["coord_events"]
+              if "OakTrigger" in e["script"]]
+def _rows_at(x, what):
+    """Every packed stop named `what`, wherever a run keeps its route (both approaches)."""
+    if isinstance(x, dict):
+        return [s for k, v in x.items() for s in (
+            [r for r in v if _pool[r[1]] == what] if k == "rt" else _rows_at(v, what))]
+    return [s for v in x for s in _rows_at(v, what)] if isinstance(x, list) else []
+_starter_rows = _rows_at([_pl["sections"], _pl["coreOptions"]], "Choose your starter")
+_runs_shown = sum(len(per) for per in _pl["sections"].values()) + sum(
+    len(opts) for per in _pl["coreOptions"].values() for opts in per.values())
+check("the starter stop says to meet Oak at the north exit first",
+      _oak_tiles and all(e["y"] <= 1 for e in _oak_tiles) and len(_starter_rows) == _runs_shown
+      and all(s[12] != -1 and "north exit" in _pool[s[12]] for s in _starter_rows),
+      f"{len(_starter_rows)} rows for {_runs_shown} runs, {len(_oak_tiles)} tiles")
 # Each of Oak's aides hands his item over only at a number of caught species (his
 # scripts.inc, compared with GetPokedexCount). Count what each run has by his stop: the
 # route's catch stops, gifts and trades, plus the evolutions of the parties fielded before.
