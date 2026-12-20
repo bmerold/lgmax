@@ -386,6 +386,14 @@ def main():
         return (f"Leave {late} until after the League."
                 if s["map"] == "CeladonCity_GameCorner_PrizeRoom" and late else None)
 
+    def oak_note(s):
+        """The lab has no Oak in it at first: he only comes when you step on Pallet Town's
+        north exit (data/maps/PalletTown/map.json, PalletTown_EventScript_OakTriggerLeft and
+        ...Right), and his script walks you back to the lab."""
+        return ("Oak isn't in the lab yet. First walk out of Pallet Town's north exit, towards "
+                "Route 1: he stops you there and takes you to the lab."
+                if s["what"] == strip.STARTER_STOP else None)
+
     _species = {v["name"]: k for k, v in engine.SPECIES.items()}
     _avail = progression.full_availability()
     _runs = [(st, r) for by in secs["sections"].values() for st, r in by.items()] + [
@@ -423,7 +431,7 @@ def main():
                 path_runs(s["path"]),
                 [S(x) for x in s.get("species", [])],
                 1 if s.get("underfoot") else 0,
-                S(s.get("renewable")), s.get("hunt", 0), S(s.get("note") or late_note(s) or aide_note(s)),
+                S(s.get("renewable")), s.get("hunt", 0), S(s.get("note") or oak_note(s) or late_note(s) or aide_note(s)),
                 s.get("huntHi", 0),
                 s["teleport"] if isinstance(s.get("teleport"), str) else 0,
                 s["dig"] if isinstance(s.get("dig"), str) else 0,
