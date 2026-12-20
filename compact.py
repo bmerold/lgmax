@@ -380,6 +380,17 @@ def main():
                 "at": [hx, hy], "walk": hwalk,
                 "path": [[m, x, y] for m, x, y in hpath]}
 
+    _whole_walk = [x for st in route["stages"] for x in st["steps"]]
+    _first_balls = next(i for i, x in enumerate(_whole_walk) if x["what"].startswith("Deliver the Parcel"))
+    _no_balls = [x for x in _whole_walk[:_first_balls] if x["kind"] == "catch"]
+    def balls_note(s):
+        """Oak's five for the Parcel are the first Poké Balls (PalletTown_ProfessorOaksLab
+        scripts.inc), and the Viridian clerk sells nothing until then (ViridianCity_Mart,
+        SayHiToOak). The route is a League input, so moving the stop waits for a re-solve."""
+        return ("You have no Poké Balls yet, so skip this for now. Oak gives you five when you "
+                "deliver his Parcel: catch these on your way back north after that."
+                if s in _no_balls else None)
+
     def late_note(s):
         """The prize desk is a Celadon stop, but Porygon waits: say so on the spot."""
         late = " and ".join(engine.SPECIES[sp]["name"] for sp in ENDGAME_ONLY)
@@ -431,7 +442,7 @@ def main():
                 path_runs(s["path"]),
                 [S(x) for x in s.get("species", [])],
                 1 if s.get("underfoot") else 0,
-                S(s.get("renewable")), s.get("hunt", 0), S(s.get("note") or oak_note(s) or late_note(s) or aide_note(s)),
+                S(s.get("renewable")), s.get("hunt", 0), S(s.get("note") or oak_note(s) or balls_note(s) or late_note(s) or aide_note(s)),
                 s.get("huntHi", 0),
                 s["teleport"] if isinstance(s.get("teleport"), str) else 0,
                 s["dig"] if isinstance(s.get("dig"), str) else 0,
