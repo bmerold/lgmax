@@ -19,6 +19,7 @@ import training_cost as TC
 
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
 FINALISTS = 22          # how many candidates get the exact treatment
+MAX_MON_MOVES = 4       # include/constants/global.h
 KEEP = 16               # kept before the page filters by starter and by trading
 
 AVG_ROLL = 0.925        # mean of the 85-100% damage roll
@@ -194,6 +195,22 @@ def levelup_known(species, level, av, evolved=()):
             if lo < lv <= hi:
                 out.append(mv)
     return out
+
+def levelup_moveset(species, level, av):
+    """The moves a line holds the first time it is fielded, oldest first: its initial
+    moveset, then each move it learnt on the way to `level` in place of the oldest once
+    four are held. One it still knows isn't learnt twice (GiveMoveToBoxMon and
+    DeleteFirstMoveAndGiveMoveToBoxMon, src/pokemon.c). In the game the player picks what
+    a level-up move replaces; the oldest is what the rows assume. An evolved form's own
+    last four would be wrong: a Gyarados at 25 was a Magikarp until 20, so it has Splash
+    and Tackle, never Thrash. levelup_known's `evolved` is left out because it can't matter
+    here: it says a form was held by the level it was first fielded at, and that is `level`."""
+    held = []
+    for mv in levelup_known(species, level, av):
+        if mv in held: continue
+        if len(held) == MAX_MON_MOVES: held.pop(0)
+        held.append(mv)
+    return held
 
 _pool_cache = {}
 def move_pool(species, level, stage):

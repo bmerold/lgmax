@@ -5,7 +5,7 @@ These encode the legality rules that are easy to break silently:
 LeafGreen-only availability, one Pokemon per evolution line, one per
 thing the game hands you once, and no other-starter Pokemon in a run.
 """
-import json, os, sys, collections, re
+import json, os, sys, collections, re, types
 import engine as E
 import progression as P
 # the evolution-timing plan (evo_timing.py) shapes availability and move pools
@@ -534,27 +534,47 @@ check("the Pokemon assigned an HM can actually learn it",
 
 # A field-move row speaks of the moves the player sees change (sections.as_played):
 # what the line had going in is the moveset it was last shown with, or for a line
-# fielded here first the last four level-up moves at its level
-# (GiveBoxMonInitialMoveset, src/pokemon.c). A row that gives a move up must name
-# one of those that the section's moveset no longer has, and a move the line
-# already knew costs nothing.
-_bad_gave = []
-for starter, per_stage in raw["sections"].items():
-    _last = {}
+# fielded here first the moves it has learnt by its level (optimize.levelup_moveset,
+# which the solver reads too). A row that gives a move up must name one of those that
+# the section's moveset no longer has, and a move the line already knew costs nothing.
+def _gave_wrong(per_stage):
+    out, last = [], {}
     for st in sorted((s for s in per_stage if per_stage[s]), key=int):
         sec = per_stage[st]
-        _now = {t["species"]: [m["name"] for m in t["moves"]] for t in sec["team"]}
-        _lv = {t["species"]: t["level"] for t in sec["team"]}
+        now = {t["species"]: [m["name"] for m in t["moves"]] for t in sec["team"]}
+        lv = {t["species"]: t["level"] for t in sec["team"]}
         for p in sec.get("hms", []):
-            if p["how"] != "sacrifice" or p.get("species") not in _now: continue
+            if p["how"] != "sacrifice" or p.get("species") not in now: continue
             sp = p["species"]
-            before = _last.get(C.line_root(sp)) or [
-                E.MOVES[mv]["name"] for mv in E.default_moveset(sp, _lv[sp])]
-            if p["name"] in before or p["gave"] not in before or p["gave"] in _now[sp]:
-                _bad_gave.append((starter, int(st), p["by"], p["name"], p["gave"], before))
-        _last.update({C.line_root(sp): mv for sp, mv in _now.items()})
+            before = last.get(C.line_root(sp)) or [
+                E.MOVES[mv]["name"] for mv in _O.levelup_moveset(sp, lv[sp], av)]
+            if p["name"] in before or p["gave"] not in before or p["gave"] in now[sp]:
+                out.append((int(st), p["by"], p["name"], p["gave"], before))
+        last.update({C.line_root(sp): mv for sp, mv in now.items()})
+    return out
+_bad_gave = [(_k, *x) for _k, _per in raw["sections"].items() for x in _gave_wrong(_per)]
 check("every move a field-move row gives up is one its carrier had going in",
       not _bad_gave, f"{len(_bad_gave)} rows, e.g. {_bad_gave[:2]}")
+# A Gyarados first fielded at 25 was a Magikarp until 20 (src/data/pokemon/evolution.h):
+# it has Splash and Tackle, and never the Thrash of its own level-1 learnset. No real run
+# fields one with an HM, so the solver's rows and the guard are both tried on a made-up one.
+_GYARA = "SPECIES_GYARADOS"
+def _gyara_rows(gave, *moves):
+    """as_played's rows for that Gyarados, shown with `moves` after Surf and Strength
+    each took the slot of `gave`, a move its own learnset lists."""
+    member = types.SimpleNamespace(species=_GYARA, level=25, moves=list(moves))
+    return _SEC.as_played([{"move": mv, "species": _GYARA, "by": "Gyarados", "how": "sacrifice", "gave": gave}
+                           for mv in ("MOVE_SURF", "MOVE_STRENGTH")], [member], 22)
+def _gyara_run(gave):
+    return {"22": {"team": [{"species": _GYARA, "level": 25, "moves": [
+                       {"name": n} for n in ("Surf", "Strength", "Bite", "Dragon Rage")]}],
+                   "hms": [{"how": "sacrifice", "species": _GYARA, "by": "Gyarados", "name": "Surf", "gave": gave}]}}
+check("a Gyarados first fielded at 25 gives up only moves it learnt on the way there",
+      [E.MOVES[mv]["name"] for mv in _O.levelup_moveset(_GYARA, 25, av)] == ["Splash", "Tackle", "Bite", "Dragon Rage"]
+      and [r["gave"] for r in _gyara_rows("Thrash", "MOVE_SURF", "MOVE_STRENGTH", "MOVE_BITE", "MOVE_DRAGON_RAGE")]
+      == ["Splash", "Tackle"]
+      and _gave_wrong(_gyara_run("Thrash")) and not _gave_wrong(_gyara_run("Splash")),
+      str(_gyara_rows("Thrash", "MOVE_SURF", "MOVE_STRENGTH", "MOVE_BITE", "MOVE_DRAGON_RAGE")))
 
 # The battle log and the moveset beside it are the same fight: every move the log
 # has a Pokemon pick, including one it faints before using, is in the moves the
