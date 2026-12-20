@@ -2366,8 +2366,14 @@ check("the starter stop says to meet Oak at the north exit first",
       _oak_tiles and all(e["y"] <= 1 for e in _oak_tiles) and len(_starter_rows) == _runs_shown
       and all(s[12] != -1 and "north exit" in _pool[s[12]] for s in _starter_rows),
       f"{len(_starter_rows)} rows for {_runs_shown} runs, {len(_oak_tiles)} tiles")
-# The first Poké Balls are the five Oak gives for his Parcel, so a catch stop before that
-# must say to come back. Read in walking order from each run's own packed stops.
+# ...and the walk drawn to the starter really goes there.
+_to_oak = _routej["stages"][0]["steps"][0]
+check("the walk to the starter passes the exit tile where Oak appears",
+      _to_oak["what"] == "Choose your starter"
+      and {(e["x"], e["y"]) for e in _oak_tiles} & {(x, y) for m, x, y in _to_oak["path"] if m == "PalletTown"},
+      str(_to_oak["path"]))
+# The first Poké Balls are the five Oak gives for his Parcel, so no catch stop may come
+# before it. Read in walking order from each run's own packed stops.
 _early_catch, _runs_with_parcel = [], 0
 for _run in [r for per in _pl["sections"].values() for r in per.values()] + [
         o["s"]
@@ -2375,8 +2381,7 @@ for _run in [r for per in _pl["sections"].values() for r in per.values()] + [
     for _s in [s for k in sorted((k for k in _run if str(k).isdigit()), key=int)
                for L in _run[k]["legs"] for s in L["rt"]]:
         if _pool[_s[1]].startswith("Deliver the Parcel"): _runs_with_parcel += 1; break
-        if _pool[_s[0]] == "catch" and (_s[12] == -1 or "no Poké Balls yet" not in _pool[_s[12]]):
-            _early_catch.append((_pool[_s[1]], _s[2]))
+        if _pool[_s[0]] == "catch": _early_catch.append((_pool[_s[1]], _s[2]))
 check("no run sends the player to catch Pokémon before the first Poké Balls",
       not _early_catch and _runs_with_parcel == _runs_shown
       and "ITEM_POKE_BALL, 5" in open(f"{E.REPO}/data/maps/PalletTown_ProfessorOaksLab/scripts.inc").read(),
