@@ -2366,6 +2366,21 @@ check("the starter stop says to meet Oak at the north exit first",
       _oak_tiles and all(e["y"] <= 1 for e in _oak_tiles) and len(_starter_rows) == _runs_shown
       and all(s[12] != -1 and "north exit" in _pool[s[12]] for s in _starter_rows),
       f"{len(_starter_rows)} rows for {_runs_shown} runs, {len(_oak_tiles)} tiles")
+# The first Poké Balls are the five Oak gives for his Parcel, so a catch stop before that
+# must say to come back. Read in walking order from each run's own packed stops.
+_early_catch, _runs_with_parcel = [], 0
+for _run in [r for per in _pl["sections"].values() for r in per.values()] + [
+        o["s"]
+        for per in _pl["coreOptions"].values() for opts in per.values() for o in opts]:
+    for _s in [s for k in sorted((k for k in _run if str(k).isdigit()), key=int)
+               for L in _run[k]["legs"] for s in L["rt"]]:
+        if _pool[_s[1]].startswith("Deliver the Parcel"): _runs_with_parcel += 1; break
+        if _pool[_s[0]] == "catch" and (_s[12] == -1 or "no Poké Balls yet" not in _pool[_s[12]]):
+            _early_catch.append((_pool[_s[1]], _s[2]))
+check("no run sends the player to catch Pokémon before the first Poké Balls",
+      not _early_catch and _runs_with_parcel == _runs_shown
+      and "ITEM_POKE_BALL, 5" in open(f"{E.REPO}/data/maps/PalletTown_ProfessorOaksLab/scripts.inc").read(),
+      f"{len(_early_catch)}: {_early_catch[:3]}; {_runs_with_parcel} of {_runs_shown} runs")
 # Each of Oak's aides hands his item over only at a number of caught species (his
 # scripts.inc, compared with GetPokedexCount). Count what each run has by his stop: the
 # route's catch stops, gifts and trades, plus the evolutions of the parties fielded before.
