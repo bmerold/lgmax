@@ -576,6 +576,30 @@ check("a Gyarados first fielded at 25 gives up only moves it learnt on the way t
       and _gave_wrong(_gyara_run("Thrash")) and not _gave_wrong(_gyara_run("Splash")),
       str(_gyara_rows("Thrash", "MOVE_SURF", "MOVE_STRENGTH", "MOVE_BITE", "MOVE_DRAGON_RAGE")))
 
+# A base form caught past its evolution level evolves at its next level-up, so it learns
+# what it would have as itself until then (optimize.levelup_known).
+def _late_evolver(base, evolved, caught, level, has, lacks):
+    """Whether `evolved` at `level` has one move and not the other, its base caught at `caught`."""
+    recs = {base: {"stage": 1, "source": "Route 1 (grass)", "levels": [caught, caught]},
+            evolved: {"stage": 1, "source": "Evolve " + E.SPECIES[base]["name"]}}
+    real = _O.TC.obtained_level
+    _O.TC.obtained_level = lambda sp, _av: caught
+    try: known = {E.MOVES[mv]["name"] for mv in _O.levelup_moveset(evolved, level, recs)}
+    finally: _O.TC.obtained_level = real
+    return has in known and lacks not in known, sorted(known)
+_late = [_late_evolver("SPECIES_HORSEA", "SPECIES_SEADRA", 35, 37, "Agility", "Smokescreen"),
+         _late_evolver("SPECIES_KOFFING", "SPECIES_WEEZING", 40, 42, "Explosion", "Self-Destruct"),
+         _late_evolver("SPECIES_REMORAID", "SPECIES_OCTILLERY", 25, 30, "Aurora Beam", "Octazooka")]
+check("a Pokemon caught past its evolution level evolves at its next level-up",
+      all(ok for ok, _ in _late), str([k for ok, k in _late if not ok]))
+
+# Koffing surfs in at 30-40 (Celadon), so a run may field Weezing at 40: it evolved by
+# then, and at 42 it lacks Koffing's Explosion (41) until Weezing's own (44).
+_shown = {E.MOVES[mv]["name"] for mv in _O.levelup_known(
+    "SPECIES_WEEZING", 42, av, {"SPECIES_WEEZING": 40})}
+check("a form already shown evolved learns nothing more as its base",
+      "Explosion" not in _shown and "Sludge" in _shown, str(sorted(_shown)))
+
 # The battle log and the moveset beside it are the same fight: every move the log
 # has a Pokemon pick, including one it faints before using, is in the moves the
 # section shows for it (sections.logged_moves keeps it there).
