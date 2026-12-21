@@ -4,7 +4,7 @@ fetch. Same information, far fewer bytes: repeated object
 keys become positional arrays, and shared strings become indices into pools.
 """
 import base64, functools, json, os, re, sys
-import aides, engine, progression, capture, spares, stones, strip
+import aides, balls, engine, progression, capture, spares, stones, strip
 import constraints as C
 import hms as HM
 from economy import COIN_MAP, ENDGAME_ONLY, suggestible
@@ -83,6 +83,33 @@ def with_picked(listed, picks):
                     "pickedModes": p["pickedModes"]} if p else r)
     return out + list(by_six.values())
 
+
+
+def _ball_notes(route):
+    """{id(step): text}: what balls.plan buys on a stop's walk, and what its catches throw.
+    The money for the buys is in the economy's ledger (economy.ball_buys)."""
+    plan, out = balls.plan(route), {}
+    steps = {(st["stage"], i): x for st in route["stages"] for i, x in enumerate(st["steps"])}
+    def add(key, text):
+        x = steps[key]; out[id(x)] = (out[id(x)] + " " + text) if id(x) in out else text
+    for b in plan["buys"]:
+        n = b["count"]
+        add((b["stage"], b["step"]), f"On the way, buy {n} {balls.NAME[b['ball']]}{'s' if n > 1 else ''} at the "
+            f"{balls.shop_name(b['mart'])} (¥{b['yen']:,}).")
+    by_stop = {}
+    for c in plan["catches"]: by_stop.setdefault((c["stage"], c["step"]), []).append(c)
+    for key, cs in by_stop.items():
+        # each species' own odds are on its catch line; the note is the bag's side of it
+        for ball in dict.fromkeys(c["ball"] for c in cs):
+            mine = [c for c in cs if c["ball"] == ball]
+            if ball == "Master": continue
+            n = max(1, round(sum(c["throws"] for c in mine)))
+            add(key, f"These catches take about {n} {balls.NAME[ball]}{'s' if n > 1 else ''}; "
+                     f"about {int(mine[-1]['left'])} left after.")
+    for c in plan["short"]:
+        add((c["stage"], c["step"]), f"Your {balls.NAME[c['ball']]}s may run out before {c['species']}: "
+            f"no shop is open before here, so catch it later if they do.")
+    return out
 
 def main():
     graph = json.load(open(f"{OUT}/encounters.json"))
@@ -272,6 +299,7 @@ def main():
     # catches and events in between land exactly where they happen.
     import collections as _c
     route_steps_by_stage = {st["stage"]: st["steps"] for st in route["stages"]}
+    ball_notes = _ball_notes(route)
 
     def path_runs(path):
         out = []
@@ -431,7 +459,9 @@ def main():
                 path_runs(s["path"]),
                 [S(x) for x in s.get("species", [])],
                 1 if s.get("underfoot") else 0,
-                S(s.get("renewable")), s.get("hunt", 0), S(s.get("note") or oak_note(s) or late_note(s) or aide_note(s)),
+                S(s.get("renewable")), s.get("hunt", 0),
+                S(" ".join(filter(None, [s.get("note") or oak_note(s) or late_note(s) or aide_note(s),
+                                         ball_notes.get(id(s))])) or None),
                 s.get("huntHi", 0),
                 s["teleport"] if isinstance(s.get("teleport"), str) else 0,
                 s["dig"] if isinstance(s.get("dig"), str) else 0,

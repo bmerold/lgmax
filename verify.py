@@ -2774,6 +2774,50 @@ check("no purchase is skipped while the money goes to one worth less",
       not _order_bad, f"{len(_order_bad)} {_order_bad[:4]}")
 check("the Money tab names every section the route is in Celadon",
       _econ["visits"] == sorted({s for s, _ in _in_city}), str(_econ["visits"]))
+
+# Poké Balls (balls.py). Each buy is at a shop the stop's walk passes, selling that ball
+# by then (its pokemart list; Viridian only after the Parcel, Two Island's Ultra Balls
+# only after Lostelle). A catch only runs the bag short where no shop selling its ball
+# has opened since the game began. And the balls are paid out of every run's money
+# where they are bought, without taking it below zero.
+import balls as _BALLS
+import celadon as _CEL
+_bp = _BALLS.plan(_routej)
+_stops = {(st["stage"], i): x for st in _routej["stages"] for i, x in enumerate(st["steps"])}
+_order = sorted(_stops)
+_bad_buy = []
+for _b in _bp["buys"]:
+    _town, _sold = _BALLS.marts()[_b["mart"]]
+    _s = _stops[(_b["stage"], _b["step"])]
+    _here = _BALLS._passes(_s)
+    _before = {_stops[k]["what"] for k in _order if k < (_b["stage"], _b["step"])}
+    _sold = (_BALLS.STOCK_UNTIL[_b["mart"]][1]
+             if _b["mart"] in _BALLS.STOCK_UNTIL and _BALLS.STOCK_UNTIL[_b["mart"]][0] not in _before else _sold)
+    if (not (_b["mart"] in _here or _town in _here) or _b["ball"] not in _sold
+            or (_b["mart"] in _BALLS.SHOP_AFTER and _BALLS.SHOP_AFTER[_b["mart"]] not in _before)
+            or _b["yen"] != _b["count"] * _BALLS.price(_b["ball"])):
+        _bad_buy.append((_b["stage"], _b["step"], _b["mart"], _b["ball"]))
+check("every Poké Ball buy is at a shop the walk passes, selling that ball then, at its price",
+      _bp["buys"] and not _bad_buy, str(_bad_buy[:4]))
+_first_shop = {}
+for _b in _bp["buys"]: _first_shop.setdefault(_b["ball"], (_b["stage"], _b["step"]))
+_late_short = [(_c["stage"], _c["step"], _c["species"]) for _c in _bp["short"]
+               if (_c["stage"], _c["step"]) > _first_shop.get(_c["ball"], (99, 0))]
+check("no catch runs short of balls once a shop selling them has been passed",
+      not _late_short, str(_late_short[:4]))
+_ball_debt = []
+for _k, _run in secs.items():
+    _earned = EC.earned(graph, _routej, _k.split("/")[-1], _run)
+    if sum(y for *_, y in _earned if y < 0) != -sum(_b["yen"] for _b in _bp["buys"]):
+        _ball_debt.append((_k, "not billed")); continue
+    for _b in _bp["buys"]:
+        _pt = (_b["stage"], _b["step"])
+        if _CEL.in_hand(_earned, (_pt[0], _pt[1] + 1)) < 0: _ball_debt.append((_k, _pt)); break
+check("every run pays for the Poké Balls where it buys them, without going below zero",
+      not _ball_debt, str(_ball_debt[:4]))
+_shown = {name: _econ.get("ballFor", {}).get(name) for name in {c["species"] for c in _bp["catches"]}}
+check("the guide's catch lines use the ball the plan throws",
+      all(_shown[c["species"]] == _BALLS.NAME[c["ball"]] for c in _bp["catches"]), str(list(_shown.items())[:4]))
 # The rule on its own: what the visit can't pay for waits for a flight that can, unless
 # the battle comes first or the run walks that stretch; and the money goes to the copy
 # used most, even one needed later, with the chosen six before a helper.
