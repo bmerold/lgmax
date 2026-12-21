@@ -436,6 +436,20 @@ for starter, per_stage in raw["sections"].items():
 check("wild routes are walked by a lead, not cherry-picked per encounter",
       not scatter, str(scatter[:2]))
 
+# The encounter odds are the game's (src/wild_encounter.c): GetMapBaseEncounterCooldown
+# gives 8 - rate/10 steps (Route 1, rate 21: 6), and the first grass step after a map
+# load gets past the 5% cooldown, the 60% tile-change gate and the 21% roll.
+import walking as _WK
+_first, _, _ = _WK.walk_encounters([(0, False), (1, True)], 21)
+check("wild encounters follow the game's cooldown and tile-change gate",
+      [_WK.cooldown_steps(r) for r in (5, 21, 45, 80)] == [8, 6, 4, 0]
+      and abs(_first - 0.05 * 0.6 * 0.21) < 1e-12
+      and 9 < _WK.steps_per_encounter(21) < 12, f"{_first} {_WK.steps_per_encounter(21)}")
+# A playthrough meets 1-3 wild battles crossing Route 1 to deliver the Parcel; the
+# old per-step model, without the cooldown, gave section 1 10.5 there.
+_r1 = sum(m["battles"] for m in _SEC.route_wild_load().get(1, []) if m["map"] == "Route1")
+check("section 1's Route 1 walks cost a few wild battles, not ten", 2 < _r1 < 5, str(_r1))
+
 # The Safari Zone is catch-only: you throw Safari Balls and never battle, so its
 # encounters must cost nothing in the section sim -- they keep the section non-empty
 # (so it still fields HM carriers for the walk) but are never fought. Any battle
