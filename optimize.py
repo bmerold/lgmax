@@ -180,6 +180,18 @@ def levelup_known(species, level, av, evolved=()):
     # at its own level, not the section's, and no higher than it is fielded at: a
     # Voltorb caught at 16 has yet to learn Spark (21)
     catch_lvl = min(TC.obtained_level(base, av), level)
+    # A LEVEL evolution is only tried on gaining a level (GetEvolutionTargetSpecies,
+    # EVO_MODE_NORMAL, src/pokemon.c), one form at a time: a Koffing caught at 40, past
+    # its 35, is a Koffing until 41 and learns that level's move as one first.
+    # A wild catch can come in below that (a range, data/wild_encounters.json), so a
+    # run that already fielded the evolved form at some level had evolved by then.
+    reached = catch_lvl
+    for i, (form, join, in_battle) in enumerate(chain[1:], 1):
+        if _TO_HOP[form][1] == "LEVEL":
+            join = max(join, reached + 1)
+            join = min(join, dict(evolved).get(form, join))
+        chain[i] = (form, join, in_battle)
+        reached = max(reached, join)
     # the initial moveset on capture -- the game's last-four-at-catch walk
     out = list(E.default_moveset(base, catch_lvl))
     # then every move learned as it levels from capture to `level`, by the
