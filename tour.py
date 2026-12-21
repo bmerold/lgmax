@@ -283,6 +283,18 @@ EVENT_BEFORE = [
     ("HM04 Strength for the Gold Teeth", "Rare Candy"),
 ]
 
+# Oak's five for the Parcel are the first Poké Balls in the game
+# (PalletTown_ProfessorOaksLab scripts.inc), and the Viridian clerk sells none until it is
+# delivered (ViridianCity_Mart, SayHiToOak). So no catch in that stage comes before it, nor
+# before the Town Map next door: the grass is on the way back north from both.
+BEFORE_ANY_CATCH = ("Deliver the Parcel — Pokédex from Oak", "Town Map from Daisy")
+
+def oak_exit():
+    """The tiles of Pallet Town's north exit where Oak stops a player with no Pokémon
+    and leads them to his lab (data/maps/PalletTown/map.json). He isn't in the lab before."""
+    return [("PalletTown", c["x"], c["y"]) for c in R.maps()["PalletTown"]["coord_events"]
+            if "OakTrigger" in (c.get("script") or "")]
+
 # The Exp. Share's gate opens with Route 15 (stage 19), but the route has caught only
 # 40 species there and its aide wants 50. Section 21, back in Fuchsia City beside his gate,
 # brings it past that. The stop is still searched with the stage it opens in and dropped
@@ -1502,6 +1514,8 @@ def solve(max_stage=None, verbose=True):
         for n in picked:
             if n["kind"] == "catch" and "rod" in (n.get("method") or ""):
                 pairs.append((n["method"].title(), n["what"]))
+            if n["kind"] == "catch":
+                pairs += [(w, n["what"]) for w in BEFORE_ANY_CATCH]
         # An in-game trade hands over a species, so the catch that provides that
         # give-away has to come first -- you can't trade a Poliwhirl for Jynx
         # before you've fished the Poliwhirl. Order the trade after the stop whose
@@ -1821,6 +1835,10 @@ def solve(max_stage=None, verbose=True):
                             path = WD.draw_path(landing, tgt, stage) or WD.expand_spins(raw, stage)
                     else:
                         path = WD.draw_path(cur2, tgt, stage) or [cur2, tgt]
+                        if n["what"] == "Choose your starter":
+                            # out to the exit first; Oak walks you back to the lab
+                            path = min((WD.draw_path(cur2, t, stage)
+                                        + WD.draw_path(t, tgt, stage)[1:] for t in oak_exit()), key=len)
                     # A Mansion leg may thread the ~pressed switch-state variant maps.
                     # Keep the raw end (carrying the switch state) as the running
                     # position for the next leg, but strip the tag for the displayed
