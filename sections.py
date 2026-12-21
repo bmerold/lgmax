@@ -937,20 +937,25 @@ def moves_going_in(species, level):
     return list(known) if known is not None else O.levelup_moveset(species, level, O._avail())
 
 def as_played(plan, team, stage):
-    """Restate each "sacrifice" row by the moves the player sees change. assign_hms
+    """Restate each "sacrifice" or "spare" row by the moves the player sees change. assign_hms
     gives up a slot of the moveset this solve chose, which can be a move the Pokemon
     never had (Rhydon "dropped Ice Beam" when it went in with Rock Blast, Strength,
     Stomp and Fury Attack), and keep_known can put a dropped move back afterwards.
     A field move the line already knew costs nothing; otherwise the move it gave up
     is one it had going in and no longer has, and with none of those it used a
-    free slot."""
+    free slot. A "spare" slot is only spare in the solve's moveset: a Voltorb that
+    arrives with four moves has to forget one for Flash."""
     by_species = {m.species: m for m in team}
     claimed, out = collections.defaultdict(set), []
+    filled = collections.Counter()     # free slots this section's earlier rows took
     for p in plan:
         m = by_species.get(p.get("species"))
-        if p["how"] != "sacrifice" or m is None:
+        if p["how"] not in ("sacrifice", "spare") or m is None:
             out.append(p); continue
         before = moves_going_in(m.species, m.level)
+        if p["how"] == "spare" and p["move"] not in before and len(before) + filled[m.species] < 4:
+            filled[m.species] += 1
+            out.append(p); continue
         if p["move"] in before:
             out.append({**p, "how": "known", "gave": None, "gaveBack": None, "permanent": False})
             continue
@@ -961,7 +966,8 @@ def as_played(plan, team, stage):
         mv = next((x for x in gone if E.MOVES[x]["name"] == p["gave"]), gone[0])
         claimed[m.species].add(mv)
         rank, why = move_recovery(m.species, mv, m.level, stage)
-        out.append({**p, "gave": E.MOVES[mv]["name"], "gaveBack": why, "permanent": rank >= 3})
+        out.append({**p, "how": "sacrifice", "gave": E.MOVES[mv]["name"], "gaveBack": why,
+                    "permanent": rank >= 3})
     return out
 
 def stuck_hms(species, stage):

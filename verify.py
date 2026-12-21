@@ -537,22 +537,31 @@ check("the Pokemon assigned an HM can actually learn it",
 # fielded here first the moves it has learnt by its level (optimize.levelup_moveset,
 # which the solver reads too). A row that gives a move up must name one of those that
 # the section's moveset no longer has, and a move the line already knew costs nothing.
-def _gave_wrong(per_stage):
+def _gave_wrong(per_stage, full):
+    """Rows that give up a move wrongly; "free slot" rows with no free slot go in `full`."""
     out, last = [], {}
     for st in sorted((s for s in per_stage if per_stage[s]), key=int):
         sec = per_stage[st]
         now = {t["species"]: [m["name"] for m in t["moves"]] for t in sec["team"]}
         lv = {t["species"]: t["level"] for t in sec["team"]}
         for p in sec.get("hms", []):
-            if p["how"] != "sacrifice" or p.get("species") not in now: continue
+            if p["how"] not in ("sacrifice", "spare") or p.get("species") not in now: continue
             sp = p["species"]
             before = last.get(C.line_root(sp)) or [
                 E.MOVES[mv]["name"] for mv in _O.levelup_moveset(sp, lv[sp], av)]
+            if p["how"] == "spare":
+                # no slot was free if it came with four and one of them is gone
+                if len(before) >= 4 and set(before) - set(now[sp]) and p["name"] not in before:
+                    full.append((int(st), p["by"], p["name"], before))
+                continue
             if p["name"] in before or p["gave"] not in before or p["gave"] in now[sp]:
                 out.append((int(st), p["by"], p["name"], p["gave"], before))
         last.update({C.line_root(sp): mv for sp, mv in now.items()})
     return out
-_bad_gave = [(_k, *x) for _k, _per in raw["sections"].items() for x in _gave_wrong(_per)]
+_not_free = []
+_bad_gave = [(_k, *x) for _k, _per in raw["sections"].items() for x in _gave_wrong(_per, _not_free)]
+check("no field-move row calls a slot free on a Pokemon that came with four moves",
+      not _not_free, f"{len(_not_free)} rows, e.g. {_not_free[:2]}")
 check("every move a field-move row gives up is one its carrier had going in",
       not _bad_gave, f"{len(_bad_gave)} rows, e.g. {_bad_gave[:2]}")
 # A Gyarados first fielded at 25 was a Magikarp until 20 (src/data/pokemon/evolution.h):
@@ -573,8 +582,20 @@ check("a Gyarados first fielded at 25 gives up only moves it learnt on the way t
       [E.MOVES[mv]["name"] for mv in _O.levelup_moveset(_GYARA, 25, av)] == ["Splash", "Tackle", "Bite", "Dragon Rage"]
       and [r["gave"] for r in _gyara_rows("Thrash", "MOVE_SURF", "MOVE_STRENGTH", "MOVE_BITE", "MOVE_DRAGON_RAGE")]
       == ["Splash", "Tackle"]
-      and _gave_wrong(_gyara_run("Thrash")) and not _gave_wrong(_gyara_run("Splash")),
+      and _gave_wrong(_gyara_run("Thrash"), []) and not _gave_wrong(_gyara_run("Splash"), []),
       str(_gyara_rows("Thrash", "MOVE_SURF", "MOVE_STRENGTH", "MOVE_BITE", "MOVE_DRAGON_RAGE")))
+
+# A slot free only in the solve's moveset: a Voltorb caught at 16 comes with four moves, so
+# Flash replaces one of them. One that came with three (at 8) has a slot free for it.
+def _volt_row(level, *moves):
+    sp = "SPECIES_VOLTORB"
+    return _SEC.as_played([{"move": "MOVE_FLASH", "species": sp, "by": "Voltorb", "how": "spare", "gave": None}],
+                          [types.SimpleNamespace(species=sp, level=level, moves=list(moves))], 13)[0]
+_volt = [_volt_row(16, "MOVE_SONIC_BOOM", "MOVE_TACKLE", "MOVE_FLASH"),
+         _volt_row(8, "MOVE_CHARGE", "MOVE_TACKLE", "MOVE_FLASH")]
+check("a field move taught to a Pokemon with four moves names the one it replaces",
+      [(r["how"], r["gave"]) for r in _volt] == [("sacrifice", "Charge"), ("spare", None)],
+      str([(r["how"], r["gave"]) for r in _volt]))
 
 # A base form caught past its evolution level evolves at its next level-up, so it learns
 # what it would have as itself until then (optimize.levelup_known).
