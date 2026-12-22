@@ -2920,13 +2920,43 @@ def league_throws():
     by these same replays (core.league_replays), so a move only they use is not idle."""
     import core
     z, n = LAST_SOLVE, collections.Counter()
-    for seed in range(core.LEAGUE_TRIALS):
-        run_section(z["team"], z["battles"], z["badges"], z["heal_idx"],
-                    carry=z["carry"], stage=z["stage"], rng=random.Random(seed))
-        n.update((m.species, mv) for m in z["team"] for mv, u in m.used.items() if u > 0)
-    return {k: v / core.LEAGUE_TRIALS for k, v in n.items()}
+    key = replay_key(z)
+    if key not in _THROWS:
+        for seed in range(core.LEAGUE_TRIALS):
+            run_section(z["team"], z["battles"], z["badges"], z["heal_idx"],
+                        carry=z["carry"], stage=z["stage"], rng=random.Random(seed))
+            n.update((m.species, mv) for m in z["team"] for mv, u in m.used.items() if u > 0)
+        _THROWS[key] = {k: v / core.LEAGUE_TRIALS for k, v in n.items()}
+    return dict(_THROWS[key])
 
 LAST_SOLVE = {}
+
+# A six is solved several times over (its measuring run, then budget.settle's rounds), and
+# most of those solves bring the same party to the League at the same levels. A batch of
+# seeded replays is decided by what it is played with, so each batch is remembered under
+# that (replay_key) and not played again: the replays were nine tenths of a core solve.
+# Per-solve state like the profile caches: reset_solve_caches() clears both.
+_THROWS = {}        # replay_key -> league_throws()' answer
+REPLAY_RATES = {}   # (replay_key, need) -> core.league_replays()' answer
+
+def replay_key(z):
+    """Everything a seeded replay of the solve in `z` (LAST_SOLVE) reads: each member's
+    Pokemon, moves, pool and obedience, the battles and the foes in them, badges, heals,
+    the HP/PP carried in, and the section's join state (who and which TM moves arrive
+    partway, set_join_at). Two solves with the same key replay identically."""
+    def canon(x):
+        if isinstance(x, dict): return tuple(sorted((str(k), canon(v)) for k, v in x.items()))
+        if isinstance(x, (list, tuple, set, frozenset)):
+            return tuple(canon(v) for v in (sorted(x, key=repr) if isinstance(x, (set, frozenset)) else x))
+        return x
+    return canon({
+        "team": [(m.mon, m.moves, m.pool, m.obey) for m in z["team"]],
+        "battles": [(e["id"], e.get("kind"), e.get("items"),
+                     [(o["species"], o["level"], o["stats"], o["moves"],
+                       o.get("ability"), o.get("item")) for o in e.get("_mons", [])])
+                    for e in z["battles"]],
+        "badges": z["badges"], "heal": z["heal_idx"], "carry": z["carry"],
+        "stage": z["stage"], "join": JOIN_AT, "crowd": CROWD, "moveJoin": MOVE_JOIN})
 
 def solve_section(stage, encs, starter, avail, tm_value=None, carry=None, moon_used=None,
                   level_override=None, heal_override=None, train_roster=None, plan=None,
@@ -3756,6 +3786,8 @@ def reset_solve_caches():
     _threat_cache.clear()
     _STOCK.clear()
     LAST_SOLVE.clear()
+    _THROWS.clear()
+    REPLAY_RATES.clear()
     O.reset_caches()
 
 def _worker_pass1(args):

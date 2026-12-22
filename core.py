@@ -429,6 +429,13 @@ def league_replays(team, need):
     the mean among those where every line lands a KO: the guide shows it where
     the median-outcome run isn't itself a win."""
     z = S.LAST_SOLVE
+    key = (S.replay_key(z), tuple(team), need)
+    if key not in S.REPLAY_RATES:
+        S.REPLAY_RATES[key] = _league_replays(z, team, need)
+    return S.REPLAY_RATES[key]
+
+def _league_replays(z, team, need):
+    """league_replays, played out (it remembers each answer: sections.REPLAY_RATES)."""
     allowed = LEAGUE_TRIALS - math.ceil(need * LEAGUE_TRIALS - 1e-9)
     won, lost = [], 0
     for seed in range(LEAGUE_TRIALS):
