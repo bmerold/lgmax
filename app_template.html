@@ -5787,7 +5787,9 @@ function renderMoney(){
   const earnedBefore = st => cum[routed.filter(x => x < st).pop()] ?? inc.start;
   const purchases = runPurchases(), wanted = purchases.filter(p => !p.optional);
   const planned = wanted.reduce((a, p) => a + p.yen, 0);
-  const gcOpen = earnedBefore(ECON.gcStage), lastStage = routed[routed.length - 1];
+  // the income curve leaves the ball buys out (economy.income), so take off the ones made by then
+  const ballsBefore = st => ballBuys().reduce((a, b) => a + (b.stage < st ? b.yen : 0), 0);
+  const gcOpen = earnedBefore(ECON.gcStage) - ballsBefore(ECON.gcStage), lastStage = routed[routed.length - 1];
   const bought = purchases.filter(p => p.can), copies = ps => ps.reduce((a, p) => a + p.count, 0);
   const spent = bought.reduce((a, p) => a + p.yen, 0), skips = copies(wanted) - copies(bought);
   const extra = copies(purchases) - copies(wanted);
