@@ -98,6 +98,25 @@ def _script_levels():
     return out
 
 _LEVELS = None
+_FIRST = {}   # species -> the earlier form of its line the route hands over first
+
+def use_route_handover(route, avail):
+    """Bill a line from the form the walk first hands over (standin.handed_over). The
+    route may also catch a later form for the Pokedex -- LeafGreen's section 19 fishes a
+    4% Kingler a few stops after its Krabby -- but the party member is the first one,
+    trained up and evolved (the guide's party lines follow that one: strip.held), so a
+    fielded Kingler owes the Krabby's grind, not a wild Kingler's. Opt-in like
+    progression.use_evo_timing: the grind simulator runs before the route exists."""
+    import standin, field_moves as FM
+    names = {v["name"]: k for k, v in E.SPECIES.items()}
+    stages = {st["stage"]: st["steps"] for st in route["stages"]}
+    _FIRST.clear()
+    for root, (stage, at) in standin.handed_over(route, avail, names).items():
+        n = FM.handed_as(stages[stage][at], root, names)
+        first = names[n] if n else root
+        _FIRST.update({sp: first for sp in C.line_members(root) if C.evolves_into(first, sp)})
+    return dict(_FIRST)
+
 def obtained_level(species, avail, _seen=None):
     """The level the run first holds this species at (see the module doc)."""
     global _LEVELS
@@ -106,6 +125,8 @@ def obtained_level(species, avail, _seen=None):
     # a version's availability built in its own process (training._VERSION_CODE)
     # carries the level from that version's scripts
     if "obtainedLevel" in rec: return rec["obtainedLevel"]
+    if species in _FIRST and _FIRST[species] not in (_seen or ()):
+        return obtained_level(_FIRST[species], avail, (_seen or set()) | {species})
     kind = rec.get("kind")
     if kind == "wild":
         return rec.get("maxLevel") or rec.get("minLevel") or 5

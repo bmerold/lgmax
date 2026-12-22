@@ -52,6 +52,14 @@ def gives(step, root, names, avail):
     fossil = (avail.get(root) or {}).get("kind") == "fossil"
     return root in _given(step, names) or (fossil and step["map"] == FOSSIL_LAB)
 
+def caught_as(step, root, names, name):
+    """The name a stop hands a line over under, where the section calls it `name`. The Safari
+    Zone's Super Rod stop lists Dratini and Dragonair: a section that fields Dragonair at the
+    level the water gives it means that catch, and the Dratini is the Pokédex's. Else the
+    first the stop lists, like field_moves.handed_as."""
+    got = [n for n in sorted(received(step, names)) if C.line_root(names[n]) == root]
+    return name if name in got else got[0] if got else None
+
 def handed_over(route, avail, names):
     """line root -> (stage, step index) of the first route stop that hands it over. A
     line with no such stop (the starter, a prize) isn't listed."""
@@ -290,8 +298,7 @@ def plan(result, route, avail, names, battle_key, pc_on_walk):
             if run.walk[t][0] != s: continue
             for r in outs: form[r] = name(r, s)
             # a catch is still what the route names there, not what the section trains it into
-            if how != "pc": form.update({r: n for n in sorted(received(run.walk[t][2], names))
-                                         if (r := C.line_root(names[n])) in ins})
+            if how != "pc": form.update({r: n for r in ins if (n := caught_as(run.walk[t][2], r, names, name(r, s)))})
             rec["events"].append({
                 "i": run.walk[t][1], "how": how, "at": run.pc[t][0] if how == "pc" else None,
                 "in": [{"name": form.get(r, name(r, s)), "as": name(r, s)} for r in sorted(ins)],

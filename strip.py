@@ -27,10 +27,10 @@ def handed_over(route, avail, names, starter):
     return got
 
 
-def _caught_as(root, at, steps, names):
+def _caught_as(root, at, steps, names, picks=None):
     """The species a stop hands a line over as. A fossil's stop names none: the lab revives
     the first form (data/maps/CinnabarIsland_PokemonLab_ExperimentRoom/scripts.inc)."""
-    n = FM.held_as({root: at}, steps, names)(root, at[0], None)
+    n = FM.handed_as(steps[at[0]][at[1]], root, names, picks)
     return names[n] if n else root
 
 
@@ -58,7 +58,7 @@ def uses(sec, steps, names, battle_key, wild=False, field=False):
     return out
 
 
-def held(run, route, got, names, battle_key, evolved, stones):
+def held(run, route, got, names, battle_key, evolved, stones, picks=None):
     """({stage: its party plan as the player has it}, {stage: {line root: the species the
     player has as it starts}}, {stage: the same before the section's Pokédex evolutions, which
     one in the PC can't make until it comes out}). Each seat gains
@@ -76,7 +76,7 @@ def held(run, route, got, names, battle_key, evolved, stones):
     for stage in sorted(int(s) for s, sec in run.items() if sec):
         sec = run.get(stage) or run[str(stage)]
         for r, at in got.items():
-            if at[0] < stage and r not in form: form[r] = _caught_as(r, at, steps, names)
+            if at[0] < stage and r not in form: form[r] = _caught_as(r, at, steps, names, picks)
         boxed[stage] = dict(form)
         # of rows that branch (Eevee's stones), the player's one takes the row to the form fielded next
         fielded = {C.line_root(m["species"]): m["species"] for s in sorted(map(int, run), reverse=True) if s >= stage
@@ -94,7 +94,7 @@ def held(run, route, got, names, battle_key, evolved, stones):
             r, here = C.line_root(p["species"]), got.get(C.line_root(p["species"]), (-1, 0))
             now = form.get(r)
             if here[0] == stage:
-                p["joins"], now = here[1], _caught_as(r, here, steps, names)
+                p["joins"], now = here[1], _caught_as(r, here, steps, names, picks)
             if p["role"] == "next":
                 if now and _older(now, p["species"]):
                     p.update(species=now, name=E.SPECIES[now]["name"], becomes=p.get("becomes") or p["name"])

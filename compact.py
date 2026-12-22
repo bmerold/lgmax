@@ -549,7 +549,7 @@ def main():
             per_stage, route, got, _species, _R.battle_key,
             {st: [(_species[r["from"]], _species[r["to"]]) for r in rs] for st, rs in evos.items()},
             {_species[n]: tuple(p["at"][0][:2]) for p in purchases if p.get("item") in stones.STORE_STONES
-             for n in p["teaches"]})
+             for n in p["teaches"]}, picks)
         per_stage = {k: {**sec, "partyPlan": [p for p in plans[int(k)]
                                               if (int(k), C.line_root(p["species"])) not in idle]} if sec else sec for k, sec in per_stage.items()}
         order = sorted(int(k) for k, v in per_stage.items() if v)

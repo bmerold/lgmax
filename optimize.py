@@ -42,6 +42,11 @@ FORM = {}
 KNOWN = {}
 # form -> the level it was first fielded at: from there on it learns as that form
 EVOLVED = {}
+# form -> the level it was last fielded at: a stone or trade evolution made after that
+# starts learning as the next form only above it. A Nidorina fielded at 23 and given
+# the Moon Stone is past Nidoqueen's Body Slam (22): evolving teaches nothing for the
+# level already held (the learn check runs on a level-up, MonTryLearningNewMove).
+FIELDED = {}
 # (line root, move) -> how many times the run has taught it since a shop sold it
 BOUGHT = collections.Counter()
 # line root -> the level-up moves it has passed up: learnt by then, but not in the moveset
@@ -61,6 +66,7 @@ def remember_team(team, stage):
     for species, level, moves in team:
         line, own = C.line_root(species), own_moves(species, level, stage)
         EVOLVED.setdefault(species, level)
+        FIELDED[species] = level
         BOUGHT.update((line, mv) for mv in moves
                       if sold(mv, stage) and mv not in own and mv not in KNOWN.get(line, ()))
         rec = {mv: mv in moves for mv in TAUGHT.get(line, {})}
@@ -72,9 +78,10 @@ def remember_team(team, stage):
 
 def memory():
     """The record so far, to hand back to set_memory."""
-    return dict(TAUGHT), dict(FORM), dict(FORGOT), dict(KNOWN), dict(EVOLVED), dict(BOUGHT)
+    return (dict(TAUGHT), dict(FORM), dict(FORGOT), dict(KNOWN), dict(EVOLVED), dict(BOUGHT),
+            dict(FIELDED))
 
-def set_memory(taught=(), form=(), forgot=(), known=(), evolved=(), bought=()):
+def set_memory(taught=(), form=(), forgot=(), known=(), evolved=(), bought=(), fielded=()):
     """Put the record back to an earlier point of the run (none starts a new one)."""
     TAUGHT.clear(); TAUGHT.update(taught)
     FORM.clear(); FORM.update(form)
@@ -82,6 +89,7 @@ def set_memory(taught=(), form=(), forgot=(), known=(), evolved=(), bought=()):
     KNOWN.clear(); KNOWN.update(known)
     EVOLVED.clear(); EVOLVED.update(evolved)
     BOUGHT.clear(); BOUGHT.update(bought)
+    FIELDED.clear(); FIELDED.update(fielded)
     _pool_cache.clear()
 
 SHOP_TM = {}       # move -> the section a shop first sells its TM in
@@ -140,11 +148,12 @@ def _levelup_pool(species, level, stage):
     one, but he takes a Big Mushroom or two Tiny ones per move
     (data/maps/TwoIsland_House/scripts.inc) and the route finds a single Big one
     (Pokemon Tower 5F), so no plan counts on him: that one is the player's to spend."""
-    return levelup_known(species, level, _avail(), EVOLVED)
+    return levelup_known(species, level, _avail(), EVOLVED, FIELDED)
 
-def levelup_known(species, level, av, evolved=()):
+def levelup_known(species, level, av, evolved=(), fielded=()):
     """_levelup_pool against a given availability (`av`, full_availability's records),
-    with `evolved` the run's form -> level first fielded. The grind simulator calls it
+    with `evolved` the run's form -> level first fielded and `fielded` its form -> level
+    last fielded. The grind simulator calls it
     once per version, before any run exists."""
     global _TO_HOP
     if _TO_HOP is None:
@@ -173,6 +182,8 @@ def levelup_known(species, level, av, evolved=()):
             # the section's level is only a guess: a party that fielded it lower has
             # an evolved Pokemon from that level on
             join = min(join, dict(evolved).get(cur, join) + 1)
+            # ...and one fielded as the earlier form evolved only after that level
+            join = max(join, dict(fielded).get(frm, 0) + 1)
         chain.append((cur, join, in_battle))
         cur = frm
     chain.reverse()          # caught base first
