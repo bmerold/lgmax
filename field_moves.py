@@ -67,7 +67,18 @@ def _pcs(route, pc_on_walk):
             for i, step in enumerate(st["steps"]) if (pc := pc_on_walk(step))]
 
 
-def held_as(got, steps, names):
+def handed_as(step, root, names, picks=None, name=None):
+    """The name a stop hands a line over under. The Fighting Dojo's stop names both
+    Hitmonlee and Hitmonchan, but its prize is one of them (SaffronCity_Dojo scripts.inc,
+    givemon VAR_TEMP_1), so it is the run's Dojo pick, else the one the section fields."""
+    got = [n for n in sorted(standin.received(step, names)) if C.line_root(names[n]) == root]
+    if len(got) > 1:
+        for want in ((picks or {}).get("dojo"), name):
+            if want in got: return want
+    return got[0] if got else None
+
+
+def held_as(got, steps, names, picks=None):
     """name_at(root, stage, name): what the player calls a line in a section, where the
     section calls it `name`. One the route hands over in that same section is still the form
     that stop names: the Krabby caught at stop 55 is not the Kingler the section trains it
@@ -75,8 +86,7 @@ def held_as(got, steps, names):
     def name_at(root, stage, name):
         at = got.get(root)
         if not at or at[0] != stage: return name
-        return next((n for n in sorted(standin.received(steps[stage][at[1]], names))
-                     if C.line_root(names[n]) == root), name)
+        return handed_as(steps[stage][at[1]], root, names, picks, name) or name
     return name_at
 
 

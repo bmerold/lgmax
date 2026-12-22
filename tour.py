@@ -72,6 +72,9 @@ EVENTS = [
     ("Oak's Parcel from the Mart clerk", "ViridianCity_Mart", 1),
     ("Deliver the Parcel — Pokédex from Oak", "PalletTown_ProfessorOaksLab", 1, "ProfOak"),
     ("Town Map from Daisy", "PalletTown_RivalsHouse", 1, "Daisy"),
+    # the Poké Mart clerk standing on Route 1 gives one free Potion
+    # (Route1_EventScript_MartClerk, FLAG_GOT_POTION_ON_ROUTE_1), on the walk north
+    ("Free Potion from the Route 1 Mart clerk", "Route1", 1, "MartClerk"),
     ("Old Amber from the scientist", "PewterCity_Museum_1F", 4, "OldAmberScientist"),
     ("Helix or Dome Fossil (pick one)", "MtMoon_B2F", 5, "Fossil"),
     # the salesman shares the Route 4 Center the walk heals at BEFORE Mt.
@@ -153,6 +156,10 @@ EVENTS = [
     # from the map in boulders.py); the note below spells out which to shove where.
     ("Shove Mt Ember's Strength boulders aside (Strength)", "MtEmber_Exterior", 28),
     ("Rescue Lostelle in the Berry Forest", "ThreeIsland_BerryForest", 28, "Lostelle"),
+    # once Paxton's gang is gone (VAR_MAP_SCENE_THREE_ISLAND 4) the defender at the
+    # harbour gives one Full Restore (ThreeIsland_EventScript_GiveFullRestore); he is
+    # hidden after Lostelle is home (ThreeIsland_EventScript_HideAntiBikers)
+    ("Full Restore from the Three Island defender", "ThreeIsland", 28, "AntiBiker1"),
     # the Dunsparce Tunnel is only dug out once the National Dex is enabled (post-game)
     ("The prospector's Nugget", "ThreeIsland_DunsparceTunnel", 33, "Prospector"),
     ("Togepi egg from the caretaker", "FiveIsland_WaterLabyrinth", 33, "EggGentleman"),
@@ -256,6 +263,12 @@ for _got, _give, _st, _map, _note in INGAME_TRADE_STOPS:
 # Story precedence inside a stage: the fetch has to happen before the stop
 # that spends it, even when the TSP would rather swing by the other way.
 EVENT_BEFORE = [
+    # Paxton's gang stops you leaving Three Island (its coord_events on
+    # VAR_MAP_SCENE_THREE_ISLAND) until he's beaten, and the defender who thanks you
+    # with a Full Restore goes home with Lostelle -- STRAIGHT_AFTER puts him right
+    # behind Paxton, so he is passed on the way
+    ("Cue Ball Paxton", "Full Restore from the Three Island defender"),
+    ("Cue Ball Paxton", "Rescue Lostelle in the Berry Forest"),
     ("Bike Voucher from the Fan Club", "Bicycle from the Bike Shop"),
     ("Trash-can switches (open Surge's door)", "Leader Lt. Surge"),
     ("Super Nerd Miguel", "Helix or Dome Fossil (pick one)"),
@@ -282,6 +295,11 @@ EVENT_BEFORE = [
     # this one, so the plain label is safe here.
     ("HM04 Strength for the Gold Teeth", "Rare Candy"),
 ]
+
+# A stop the scene before it makes the very next thing to do: the defender stands two
+# tiles from where Paxton's gang is beaten and thanks you there (ThreeIsland scripts.inc).
+# EVENT_BEFORE alone lets the TSP leave it for a lap of the island later.
+STRAIGHT_AFTER = {"Full Restore from the Three Island defender": "Cue Ball Paxton"}
 
 # Oak's five for the Parcel are the first Poké Balls in the game
 # (PalletTown_ProfessorOaksLab scripts.inc), and the Viridian clerk sells none until it is
@@ -1767,6 +1785,14 @@ def solve(max_stage=None, verbose=True):
             n["onVacatedTile"] = True
             order.remove(oi)
             order.insert(order.index(toi) + 1, oi)
+
+        # a STRAIGHT_AFTER stop goes right behind the stop that sets it up
+        for oi in list(order):
+            prev = STRAIGHT_AFTER.get(picked[oi - 1].get("what"))
+            at = next((o for o in order if picked[o - 1].get("what") == prev), None)
+            if at is not None:
+                order.remove(oi)
+                order.insert(order.index(at) + 1, oi)
 
         # Seafoam Islands is one-directional until its currents are stilled: each
         # floor's boulder-push (slotted among that floor's items) must land before the

@@ -522,11 +522,51 @@ def teleport_stages():
         _TELE_STAGES = {st["stage"] for st in rt["stages"] if st.get("teleport")}
     return _TELE_STAGES
 
+_CROWDS = None
+def crowds(avail):
+    """stage -> {line root: (the other lines handed over since the walk's last PC before
+    this line's own stop, the trainer ordinal of the walk's next PC or NO_PC)}.
+    A catch made with six along goes to the PC (GiveMonToPlayer falls through to
+    SendMonToPC once the party is full, src/pokemon.c), and only a PC brings it out:
+    LeafGreen's Route 12 wakes Snorlax seven stops before its Venonat, with no Center
+    between, so a party of five that keeps the Snorlax has no room for the Venonat."""
+    global _CROWDS
+    if _CROWDS is not None: return _CROWDS
+    _CROWDS = defaultdict(dict)
+    steps = {st["stage"]: st["steps"] for st in _route_stages()}
+    got = handed_stops(avail)
+    for root, (stage, at) in got.items():
+        walk = steps[stage]
+        if pc_on_walk(walk[at]): continue            # the PC is passed on the way to it
+        since = max((i for i in range(at) if pc_on_walk(walk[i])), default=0)
+        # a line counts where the walk first hands it over: a later stop that lists it
+        # again is a catch already made
+        others = tuple(sorted(r for r, where in got.items()
+                              if r != root and where[0] == stage and since <= where[1] < at))
+        nxt = next((i for i in range(at + 1, len(walk)) if pc_on_walk(walk[i])), None)
+        if others:
+            _CROWDS[stage][root] = (others, NO_PC if nxt is None
+                                    else sum(x["kind"] == "trainer" for x in walk[:nxt]))
+    return _CROWDS
+
+PARTY_SIZE = 6       # include/constants/global.h (standin.PARTY_SIZE)
+NO_PC = 10 ** 6      # a trainer ordinal no section reaches: no PC left on this stage's walk
+CROWD = {}       # line root -> crowds()' record for this section
+def has_room(m, team, trainers_seen):
+    """Is this member along for the fight, not sent to the PC by a full party? The party
+    it joins is the rest of `team` plus whatever else the walk handed over since its last
+    PC; past the walk's next PC the player has made the room."""
+    crowd = CROWD.get(C.line_root(m.species))
+    if not crowd or trainers_seen >= crowd[1]: return True
+    mine = {C.line_root(x.species) for x in team}
+    return len(team) - 1 + sum(r not in mine for r in crowd[0]) < PARTY_SIZE
+
 JOIN_AT = {}     # species const -> trainer ordinal it becomes usable at, this section
 MOVE_JOIN = {}   # move const -> trainer ordinal its TM is picked up at, this section
 MOVE_LOCKED = set()   # of MOVE_JOIN, the moves not yet held at the current battle
 def set_join_at(stage, avail):
-    JOIN_AT.clear()
+    JOIN_AT.clear(); CROWD.clear()
+    CROWD.update(crowds(avail).get(stage) or {})
     MOVE_JOIN.clear(); MOVE_LOCKED.clear()
     MOVE_JOIN.update(tm_joins().get(stage) or {})
     for root, j in line_joins(avail).get(stage, {}).items():
@@ -2170,8 +2210,9 @@ def run_section(team, battles, badges, heal_after_idx, tm_value=None,
         # its catch stop (Abra's grass is past Nugget Bridge, so its line sits
         # out the bridge). JOIN_AT holds the trainer ordinal each newly-caught
         # species becomes usable at, in this section's route order.
-        have = ([m for m in team if JOIN_AT.get(m.species, 0) <= trainers_seen]
-                if JOIN_AT else team)
+        have = ([m for m in team if JOIN_AT.get(m.species, 0) <= trainers_seen
+                 and has_room(m, team, trainers_seen)]
+                if JOIN_AT or CROWD else team)
         if MOVE_JOIN:
             MOVE_LOCKED.clear()
             MOVE_LOCKED.update(mv for mv, j in MOVE_JOIN.items() if j > trainers_seen)
@@ -3915,6 +3956,7 @@ if __name__ == "__main__":
     O.refresh_availability()
     print(f"evolution timing: {len(held)} held-back evolution(s)", flush=True)
     avail = P.full_availability()
+    TC.use_route_handover({"stages": _route_stages()}, avail)
     print("estimating the walk...", flush=True)
     wl = route_wild_load()
     with open(f"{OUT}/wildLoad.json", "w") as f:

@@ -37,6 +37,9 @@ def check(name, ok, detail=""):
 # ("Both") or this-version table, and not a static/gift/prize source -- is a true
 # exclusive of the other game and must be absent from availability.
 av = P.full_availability()
+import training_cost as TC
+# bill a line from the form the route hands over first, as sections.py does
+TC.use_route_handover(json.load(open(f"{OUT}/route.json")), av)
 _excl_tbl, _incl_tbl = set(), set()
 for _enc in E.WILD["encounters"]:
     for _tbl in (_enc.get("tables") or {}).values():
@@ -1801,6 +1804,49 @@ _unreviewed = sorted({(_s["map"], _o["local_id"], _s["what"])
 check("every stop on a script-moved NPC is seated where the scene leaves them",
       not _unreviewed, str(_unreviewed[:4]))
 
+# The Route 1 clerk's Potion is a one-time gift (FLAG_GOT_POTION_ON_ROUTE_1): one stop,
+# in the first section, at him.
+_potion = [(_st["stage"], tuple(_s["at"])) for _st in _routej["stages"] for _s in _st["steps"]
+           if _s["what"] == "Free Potion from the Route 1 Mart clerk"]
+check("the route takes the Route 1 clerk's free Potion once, in section 1",
+      _potion == [(1, (6, 28))], str(_potion))
+_after = [(TOUR.STRAIGHT_AFTER[_s["what"]], _st["steps"][_i - 1]["what"] if _i else None)
+          for _st in _routej["stages"] for _i, _s in enumerate(_st["steps"])
+          if _s["what"] in TOUR.STRAIGHT_AFTER]
+check("a stop the scene makes next comes straight after it",
+      _after and all(want == got for want, got in _after), str(_after))
+
+# Every NPC on a map the route visits whose script hands over an item (giveitem /
+# additem, here or one label down) has a stop on its tile, or is reviewed below. A
+# missed one-time gift is otherwise silent: the Route 1 Potion went unnoticed until a
+# playthrough asked about it.
+_GIFT_OK = {("CeruleanCity_BikeShop", "CeruleanCity_BikeShop_EventScript_Clerk"),  # counter clerk: door stop
+            ("MtMoon_B2F", "MtMoon_B2F_EventScript_HelixFossil"),                  # one of the fossil pick
+            ("Route25_SeaCottage", "Route25_SeaCottage_EventScript_Bill")}         # Clefairy-Bill: the ticket stop
+def _gift_items(txt, label):
+    if f"\n{label}::" not in txt: return set()
+    body = txt.split(f"\n{label}::", 1)[1].split("\n\n", 1)[0]
+    out = set(re.findall(r"(?:giveitem(?:_msg)?\s+(?:\w+,\s*)?|additem\s+)(ITEM_\w+)", body))
+    for sub in re.findall(r"(?:goto|call)(?:_if_\w+)?\s+(?:[\w ,]+,\s*)?(\w+)", body):
+        if sub != label and f"\n{sub}::" in txt:
+            b2 = txt.split(f"\n{sub}::", 1)[1].split("\n\n", 1)[0]
+            out |= set(re.findall(r"(?:giveitem(?:_msg)?\s+(?:\w+,\s*)?|additem\s+)(ITEM_\w+)", b2))
+    return out
+_stop_tiles = {(_s["map"], tuple(_s["at"])) for _st in _routej["stages"] for _s in _st["steps"]}
+_missed_gifts = []
+for _gm in sorted({m for m, _ in _stop_tiles}):
+    _sp = f"{E.REPO}/data/maps/{_gm}/scripts.inc"
+    if not os.path.exists(_sp): continue
+    _txt = open(_sp).read()
+    for _o in RO.maps().get(_gm, {}).get("object_events", []):
+        _sc = _o.get("script") or ""
+        if (_sc and _o.get("graphics_id") != "OBJ_EVENT_GFX_ITEM_BALL"
+                and (_gm, (_o["x"], _o["y"])) not in _stop_tiles and (_gm, _sc) not in _GIFT_OK
+                and _gift_items(_txt, _sc)):
+            _missed_gifts.append((_gm, _sc, sorted(_gift_items(_txt, _sc))))
+check("every NPC item gift on a map the route visits has a stop, or is reviewed",
+      not _missed_gifts, str(_missed_gifts[:4]))
+
 # Moon Stones are finite: a party can only hold as many stone evolutions as
 # the route has picked up stones by that stage.
 _stones = 0; _stones_by = {}
@@ -1839,9 +1885,31 @@ for run, per_stage in raw["sections"].items():
                 by = x.get("by")
                 if by and _j.get(by, 0) > t:
                     _early_by.append((run, int(stg), by, row.get("enc")))
-            t += 1
+            # the solver's ordinal counts the route's trainer stops, not the Tower's Marowak
+            t += row["kind"] != "scripted"
 check("no fight is answered by a Pokémon not yet caught at that point",
       not _early_by, str(_early_by[:4]))
+
+# Nor one the game sent to the PC: a catch made with six along is stored
+# (GiveMonToPlayer -> SendMonToPC, src/pokemon.c) until the walk next passes a PC.
+# LeafGreen's Route 12 Venonat once fought straight after its catch in a party of
+# five that had woken and kept Snorlax seven stops earlier (sections.crowds).
+_no_room = []
+for run, per_stage in raw["sections"].items():
+    for stg, sec in per_stage.items():
+        _crowd = _SEC.crowds(av).get(int(stg)) if sec else None
+        if not _crowd: continue
+        _mine = {C.line_root(m["species"]) for m in sec["team"]}
+        t = 0
+        for row in sec["log"]:
+            if row["kind"] == "wild": continue
+            for x in row["steps"]:
+                _c = _crowd.get(C.line_root(x["bySpecies"])) if x.get("bySpecies") else None
+                if _c and t < _c[1] and len(_mine) - 1 + sum(r not in _mine for r in _c[0]) >= _SEC.PARTY_SIZE:
+                    _no_room.append((run, int(stg), x["by"], row.get("enc")))
+            t += row["kind"] != "scripted"
+check("no fight is answered by a catch the full party sent to the PC",
+      not _no_room, str(_no_room[:4]))
 
 # The same in route order, for every way a line is handed over (catch, gift, trade,
 # fossil lab) and across sections: Jynx was planned from 14, five sections before
