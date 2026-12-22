@@ -74,6 +74,7 @@ def exp_on_ko(exp_yield, foe_level):
 # ------------------------------------------------------------------ grind cost
 import json as _json, os as _os, math as _math
 import engine as E
+import walking as WK
 import progression as P
 import optimize as O
 import hms as HM
@@ -107,31 +108,13 @@ GRIND_ALT_MOVES = 3
 SEC_PER_STEP, SEC_PER_TURN, SEC_PER_FIGHT, HEAL_SEC = 0.28, 5.0, 10.0, 15.0
 
 # --- time to find the next wild battle -------------------------------------
-# In grass/cave/water each eligible step rolls `WildEncounterRandom() % 1600 <
-# 16*rate` (src/wild_encounter.c DoWildEncounterRateTest/DiceRoll), so the
-# per-step chance is rate/100; a ramping buff adds `buff*16/200` to the roll and
-# grows by `rate` each dry step (AddToWildEncounterRateBuff), pulling low-rate
-# water in a little sooner. _steps_per_encounter sums that to its expectation.
-_STEPS_CACHE = {}
+# walking.steps_per_encounter has the game's own rules for that (src/wild_encounter.c):
+# the cooldown after each battle, then the rate roll and its buff.
 def _steps_per_encounter(rate):
     """Expected steps walked between wild battles for a terrain of this encounter-
-    rate byte, decomp-faithful (rate/100 per step, ramped by the encounter-rate
-    buff). Route 1 (rate 21) ~5 steps, Mt. Moon B1F (rate 5) ~20, surf (rate 1) ~80."""
+    rate byte. Route 1 (rate 21) ~10 steps, Mt. Moon B1F (rate 5) ~26, surf (rate 1) ~85."""
     rate = int(rate or 0)
-    if rate <= 0:
-        return 0.0
-    if rate in _STEPS_CACHE:
-        return _STEPS_CACHE[rate]
-    base = rate / 100.0
-    exp_steps, surv = 0.0, 1.0            # surv = P(no battle in the first k-1 steps)
-    for k in range(1, 4001):
-        p = min(1.0, base * (1.0 + (k - 1) / 200.0))   # step k's chance, with buff
-        exp_steps += k * surv * p
-        surv *= (1.0 - p)
-        if surv < 1e-9:
-            break
-    _STEPS_CACHE[rate] = exp_steps
-    return exp_steps
+    return (WK.steps_per_encounter(rate) or 0.0) if rate > 0 else 0.0
 
 # Fishing (src/field_player_avatar.c Task_Fishing). Each cast is a 50/50 for a bite
 # (Fishing6: `Random() & 1` -> NO_BITE), so it takes ~2 casts to land one fish, on

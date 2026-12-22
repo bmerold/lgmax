@@ -11,7 +11,10 @@ Nothing here is guessed at where the ROM can answer it:
   (`src/wild_encounter.c`). `DoWildEncounterRateTest` multiplies the map's
   encounter rate by 16 and rolls against `MAX_ENCOUNTER_RATE` (1600), so the
   base chance is simply `rate / 100` per step. Failed checks add the rate to a
-  pity buff worth `buff * 16 / 200`, which is modelled exactly below.
+  pity buff worth `buff * 16 / 200`. Two brakes come first: a cooldown after
+  every map change and battle (`HandleWildEncounterCooldown`), and a 60% gate
+  on stepping onto a different kind of tile (`DoGlobalWildEncounterDiceRoll`).
+  All of it is modelled exactly below.
 * **Which tiles can trigger** comes from the real map: each map's `map.bin`
   gives a metatile id per tile, and the tileset's `metatile_attributes.bin`
   gives that metatile's `METATILE_ATTRIBUTE_ENCOUNTER_TYPE` (bits 24-26).
@@ -49,13 +52,16 @@ def tileset_attrs(name):
     raw = open(path, "rb").read()
     return struct.unpack(f"<{len(raw)//4}I", raw[:len(raw)//4*4])
 
-def encounter_type(metatile_id, primary, secondary):
+def _attr(metatile_id, primary, secondary):
+    """A metatile's attribute word, from whichever tileset holds it."""
     if metatile_id < NUM_METATILES_IN_PRIMARY:
         attrs = tileset_attrs(primary); idx = metatile_id
     else:
         attrs = tileset_attrs(secondary); idx = metatile_id - NUM_METATILES_IN_PRIMARY
-    if idx >= len(attrs): return 0
-    return (attrs[idx] & 0x07000000) >> 24
+    return attrs[idx] if idx < len(attrs) else 0
+
+def encounter_type(metatile_id, primary, secondary):
+    return (_attr(metatile_id, primary, secondary) & 0x07000000) >> 24
 
 # ------------------------------------------------------------------ layouts
 @functools.lru_cache(maxsize=1)
@@ -84,6 +90,23 @@ def encounter_tiles(map_name):
         if encounter_type(cell & 0x03FF, primary, secondary) == TILE_ENCOUNTER_LAND:
             out.add((i % w, i // w))
     return frozenset(out)
+
+@functools.lru_cache(maxsize=None)
+def tile_behaviours(map_name):
+    """(x,y) -> the metatile's METATILE_ATTRIBUTE_BEHAVIOR (bits 0-8, src/fieldmap.c),
+    which StandardWildEncounter compares step to step."""
+    mp = f"{REPO}/data/maps/{map_name}/map.json"
+    if not os.path.exists(mp): return {}
+    lay = layouts().get(json.load(open(mp)).get("layout", ""))
+    if not lay or "blockdata_filepath" not in lay: return {}
+    path = os.path.join(REPO, lay["blockdata_filepath"])
+    if not os.path.exists(path): return {}
+    raw = open(path, "rb").read()
+    grid = struct.unpack(f"<{len(raw)//2}H", raw[:len(raw)//2*2])
+    w = lay.get("width", 0) or 1
+    primary, secondary = lay.get("primary_tileset", ""), lay.get("secondary_tileset", "")
+    return {(i % w, i // w): _attr(cell & 0x03FF, primary, secondary) & 0x1FF
+            for i, cell in enumerate(grid)}
 
 def tile_profile(layout_id):
     """(walkable tiles, tiles that can start a land encounter) for a layout."""
@@ -135,20 +158,75 @@ def tour_length(start, pts, end=None):
     return total
 
 # ------------------------------------------------------------------ encounter odds
+# HandleWildEncounterCooldown: until a run of encounter steps reaches the map's
+# cooldown, each step goes on to the rate roll only 5% of the time (encRate 5).
+# The run and the buff restart on every map load and battle
+# (RestartWildEncounterImmunitySteps, src/overworld.c and src/battle_setup.c).
+COOLDOWN_PASS = 0.05
+# StandardWildEncounter: a step onto encounter ground whose behaviour differs from
+# the last tile's goes on only if `Random() % 100 < 60` (DoGlobalWildEncounterDiceRoll).
+TILE_CHANGE_PASS = 0.60
+BUFF_CAP = 400          # failed rolls tracked; past it the roll is already near certain
+
+def cooldown_steps(rate):
+    """GetMapBaseEncounterCooldown for land/water: encounter steps after a reset
+    before every step reaches the rate roll."""
+    if rate >= 80: return 0
+    if rate < 10: return 8
+    return 8 - rate // 10
+
+def _roll(rate, fails):
+    """DoWildEncounterRateTest's chance after `fails` dry rolls: the buff grows by
+    `rate` per dry roll (AddToWildEncounterRateBuff) and adds buff*16/200."""
+    return min(MAX_ENCOUNTER_RATE, rate * 16 + (fails * rate) * 16 // 200) / MAX_ENCOUNTER_RATE
+
+def _encounter_step(dist, rate, changed):
+    """One step onto encounter ground. `dist` maps (cooldown run, dry rolls) to its
+    probability; returns the next distribution and the chance a battle starts."""
+    mins, out, hit = cooldown_steps(rate), {}, 0.0
+    def add(k, p):
+        if p: out[k] = out.get(k, 0.0) + p
+    for (run, fails), p in dist.items():
+        go = 1.0 if run >= mins else COOLDOWN_PASS
+        run2 = run if run >= mins else run + 1
+        add((run2, fails), p * (1 - go))
+        q = p * go
+        if changed:
+            add((run2, fails), q * (1 - TILE_CHANGE_PASS)); q *= TILE_CHANGE_PASS
+        r = _roll(rate, fails)
+        hit += q * r
+        add((0, 0), q * r)                          # a battle restarts both
+        add((run2, min(fails + 1, BUFF_CAP)), q * (1 - r))
+    return out, hit
+
+FRESH = {(0, 0): 1.0}
+
+def walk_encounters(tiles, rate, dist=None, prev=None):
+    """Expected wild battles over a walk on one map, from `dist` (FRESH after a map
+    load or battle). `tiles` is [(behaviour, can_encounter)] in the order entered;
+    `prev` is the behaviour stood on before the first. Returns (battles, dist, prev)
+    so a walk that goes on afterwards on the same map keeps its state."""
+    dist, battles = dict(dist or FRESH), 0.0
+    for beh, enc in tiles:
+        if enc:
+            dist, hit = _encounter_step(dist, rate, beh != prev)
+            battles += hit
+        prev = beh
+    return battles, dist, prev
+
 @functools.lru_cache(maxsize=None)
 def steps_per_encounter(rate):
-    """Expected steps on encounter ground before a battle starts, using the
-    game's rate test including the pity buff that builds on failed checks."""
+    """Expected steps on encounter ground from one battle to the next, pacing the
+    same kind of tile (grinding, or hunting a catch): the cooldown, then the rate
+    roll with its buff."""
     if rate <= 0: return None
-    total, survive = 0.0, 1.0
-    for k in range(0, 4000):
-        r = rate * 16 + (k * rate * 16) // 200
-        p = min(1.0, r / MAX_ENCOUNTER_RATE)
-        total += survive * (k + 1) * p
-        survive *= (1 - p)
-        if survive < 1e-9: break
+    dist, total, alive = dict(FRESH), 0.0, 1.0
+    for k in range(1, 4000):
+        dist, hit = _encounter_step(dist, rate, False)
+        dist.pop((0, 0), None)      # only a battle lands there: that walk is over
+        total += k * hit; alive -= hit
+        if alive < 1e-9: break
     return total if total > 0 else None
-
 # ------------------------------------------------------------------ per map
 def estimate_map(map_name, land_rate):
     """Expected wild battles from clearing this map once."""

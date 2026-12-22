@@ -182,6 +182,32 @@ def _segment_tiles(a, b):
     elif (x0, y0) != (x1, y1):     # diagonal corner artifact: just the endpoint
         yield (x1, y1)
 
+def _stage_walk_encounters(route_steps, info):
+    """(tiles entered, encounter tiles entered, expected wild battles) per map over
+    a section's walk, in order. The game restarts its encounter cooldown on every map
+    load and battle (RestartWildEncounterImmunitySteps), so the state starts fresh
+    on each map change and after each trainer or catch stop; the tile underfoot
+    carries over."""
+    import collections as _c
+    steps, enc, wild = _c.defaultdict(int), _c.defaultdict(int), _c.defaultdict(float)
+    dist, prev, here = None, None, None
+    for s2 in route_steps:
+        path = s2.get("path") or []
+        for a, b in zip(path, path[1:]):
+            if a[0] != b[0]: continue
+            mp = a[0]
+            if mp != here: dist, here = W.FRESH, mp
+            et, beh = W.encounter_tiles(mp), W.tile_behaviours(mp)
+            tiles = [(beh.get(t), t in et) for t in _segment_tiles(a, b)]
+            steps[mp] += len(tiles); enc[mp] += sum(e for _, e in tiles)
+            rate = (info.get(mp) or {}).get("rate")
+            if rate:
+                n, dist, _ = W.walk_encounters(tiles, rate, dist, prev)
+                wild[mp] += n
+            if tiles: prev = tiles[-1][0]
+        if s2.get("kind") in ("trainer", "catch"): dist = W.FRESH   # it ended in a battle
+    return steps, enc, wild
+
 def route_wild_load():
     """Wild battles per section, counted from the ACTUAL route walk rather
     than a generic map clear: the tiles the path really covers on each map,
@@ -201,25 +227,13 @@ def route_wild_load():
         # (grass/cave), not the whole map's grass share applied to every step --
         # otherwise a route that skirts the grass (Cycling Road, a road across
         # Route 13) is charged wild battles it never fights.
-        steps = _c.defaultdict(int)          # map -> tiles entered
-        enc = _c.defaultdict(int)            # map -> tiles entered that are grass/cave
-        for s2 in st["steps"]:
-            path = s2.get("path") or []
-            for a, b in zip(path, path[1:]):
-                if a[0] != b[0]: continue
-                et = W.encounter_tiles(a[0])
-                for t in _segment_tiles(a, b):
-                    steps[a[0]] += 1
-                    if t in et: enc[a[0]] += 1
+        steps, enc, wild = _stage_walk_encounters(st["steps"], info)
         entries = []
-        for mp, enc_steps in enc.items():
+        for mp, battles in wild.items():
             m = info.get(mp)
-            spe = m.get("stepsPerEncounter") if m else None
-            if not m or not spe: continue
-            battles = enc_steps / spe
             if battles < 0.5: continue
             e = dict(m); e["stage"] = stage; e["steps"] = steps[mp]
-            e["encounterSteps"] = enc_steps; e["battles"] = round(battles, 1)
+            e["encounterSteps"] = enc[mp]; e["battles"] = round(battles, 1)
             e["catchOnly"] = _catch_only_map(mp)
             entries.append(e)
         if entries: out[stage] = entries
