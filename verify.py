@@ -1770,6 +1770,37 @@ for _st in _routej["stages"]:
 check("every interacted-NPC stop shows its giver's overworld sprite on a reachable tile",
       not _npc_bad, str(_npc_bad[:4]))
 
+# Daisy hands over the Town Map from the table (MoveDaisyToTable, PalletTown_RivalsHouse
+# scripts.inc), not from where map.json spawns her (10,6).
+_daisy = [tuple(_s["at"]) for _st in _routej["stages"] for _s in _st["steps"]
+          if _s["what"] == "Town Map from Daisy"]
+check("the Town Map stop is at Daisy's seat by the table", _daisy == [(5, 4)], str(_daisy))
+# Bill gives the S.S. Ticket after walking out of the teleporter at (3,3): down one,
+# right four, down two (Route25_SeaCottage scripts.inc), not from map.json's (7,5).
+_bill = [tuple(_s["at"]) for _st in _routej["stages"] for _s in _st["steps"]
+         if _s["what"] == "S.S. Ticket from Bill"]
+check("the S.S. Ticket stop is where Bill walks to after the teleporter", _bill == [(7, 6)], str(_bill))
+# Every route stop anchored on a script-moved NPC is one SCRIPT_SEATS has reviewed: a
+# new giver that a script moves must be checked against its scene and added there
+# (or listed here as already at its map.json tile when the route meets it).
+_SEATED_OK = {("PalletTown_ProfessorOaksLab", "LOCALID_OAKS_LAB_PROF_OAK"),  # at his desk for the Parcel
+              ("OneIsland_PokemonCenter_1F", "LOCALID_CELIO")}               # first meeting seat is (15,6)
+_moved_by_script = {}
+for _mf in os.listdir(f"{E.REPO}/data/maps"):
+    _sp = f"{E.REPO}/data/maps/{_mf}/scripts.inc"
+    if os.path.exists(_sp):
+        for _lid in re.findall(r"setobjectxyperm (\w+),", open(_sp).read()):
+            _moved_by_script.setdefault(_mf, set()).add(_lid)
+_unreviewed = sorted({(_s["map"], _o["local_id"], _s["what"])
+                      for _st in _routej["stages"] for _s in _st["steps"]
+                      for _o in RO.maps().get(_s["map"], {}).get("object_events", [])
+                      if (_o["x"], _o["y"]) == tuple(_s["at"])
+                      and _o.get("local_id") in _moved_by_script.get(_s["map"], ())
+                      and _s["map"] not in RO.SCRIPT_SEATS
+                      and (_s["map"], _o["local_id"]) not in _SEATED_OK})
+check("every stop on a script-moved NPC is seated where the scene leaves them",
+      not _unreviewed, str(_unreviewed[:4]))
+
 # Moon Stones are finite: a party can only hold as many stone evolutions as
 # the route has picked up stones by that stage.
 _stones = 0; _stones_by = {}
