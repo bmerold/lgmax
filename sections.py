@@ -1599,19 +1599,40 @@ def _boost_actions(m, kit):
     acts += [("item", it, gain) for it, gain in kit.x_items.items()]
     return acts
 
-def _tactic_eval(m, opp, badges, H, s, k, boosts, heal, n, item_drag, rest, team, kit):
+def _tactic_eval(m, opp, badges, H, s, k, boosts, heal, n, item_drag, rest, team, kit, memo):
     """Price one League line for member `m` against `opp` at H HP: switch in (s),
     spend k turns boosting to `boosts`, then attack, healing n times with `heal`
-    if that is what it takes to finish. Returns None if it cannot even damage."""
-    p = usable(m, opp, badges, boosts)
-    if not p or "table" not in p or E.MOVES[p["move"]]["effect"] == "EXPLOSION":
+    if that is what it takes to finish. Returns None if it cannot even damage.
+    `memo` is league_variants' own dict for this one decision: nothing in the party
+    or the foe changes while the lines are compared, so what a line shares with the
+    others (its move and the hits it takes at those stages, the party's plain answer
+    to each later foe, a whole line asked for twice) is looked up once."""
+    stages = (id(m), tuple(sorted(boosts.items())))
+    line = (stages, k, heal, n)
+    if line not in memo:
+        memo[line] = _tactic_line(m, opp, badges, H, s, k, boosts, heal, n, item_drag,
+                                  rest, team, kit, memo, stages)
+    return memo[line]
+
+def _tactic_line(m, opp, badges, H, s, k, boosts, heal, n, item_drag, rest, team, kit,
+                 memo, stages):
+    """_tactic_eval, worked out (it remembers each answer in `memo`)."""
+    if stages not in memo:
+        p = usable(m, opp, badges, boosts)
+        if not p or "table" not in p or E.MOVES[p["move"]]["effect"] == "EXPLOSION":
+            memo[stages] = None
+        else:
+            mon_b = with_boosts(m.mon, boosts)
+            t = p["table"][min(H, len(p["table"]) - 1)]
+            memo[stages] = (p, mon_b, threat(opp, mon_b, badges),
+                            E.effective_speed(mon_b) > E.effective_speed(opp),
+                            t, item_drag(t, p["turns"]), {})
+    if memo[stages] is None:
         return None
-    mon_b = with_boosts(m.mon, boosts)
-    thr0 = threat(opp, m.bmon(), badges)              # hits taken while setting up
-    thr = threat(opp, mon_b, badges)
-    fast = E.effective_speed(mon_b) > E.effective_speed(opp)
-    t = p["table"][min(H, len(p["table"]) - 1)]
-    xt, xa, uses = item_drag(t, p["turns"])
+    p, mon_b, thr, fast, t, (xt, xa, uses), later = memo[stages]
+    if id(m) not in memo:
+        memo[id(m)] = threat(opp, m.bmon(), badges)   # hits taken while setting up
+    thr0 = memo[id(m)]
     t += xt
     hp1 = m.hp - (s + k) * thr0["avg"]
     if hp1 <= 0:
@@ -1632,15 +1653,19 @@ def _tactic_eval(m, opp, badges, H, s, k, boosts, heal, n, item_drag, rest, team
     saving = 0.0
     if lands and boosts:
         run = hp_end
-        for f in rest:
-            pj = usable(m, f, badges, boosts)
-            if not pj: break
-            thj = threat(f, mon_b, badges)
-            fj = E.effective_speed(mon_b) > E.effective_speed(f)
+        for j, f in enumerate(rest):
+            if j not in later:
+                pj = usable(m, f, badges, boosts)
+                later[j] = pj and (pj, threat(f, mon_b, badges),
+                                   E.effective_speed(mon_b) > E.effective_speed(f))
+            if not later[j]: break
+            pj, thj, fj = later[j]
             if acting_turns(run, thj["avg"], 0, fj) < pj["turns"]: break
-            base = min((q["turns"] + (0 if o is m else 1)
-                        for o in team if o.alive()
-                        for q in [usable(o, f, badges, {})] if q), default=pj["turns"])
+            if ("plain", j) not in memo:
+                memo["plain", j] = [(o, q["turns"]) for o in team if o.alive()
+                                    for q in [usable(o, f, badges, {})] if q]
+            base = min((q_turns + (0 if o is m else 1) for o, q_turns in memo["plain", j]),
+                       default=pj["turns"])
             saving += max(0.0, base - pj["turns"])
             run -= max(0.0, pj["turns"] - (1.0 if fj else 0.0)) * thj["avg"]
     turns = s + k + n + (t if lands else acts)
@@ -1656,7 +1681,7 @@ def league_variants(team, opp, badges, active, H, item_drag, tac, fallback):
     would go down, the cheapest heals (up to MAX_HEALS) that let it finish.
     Yields (key, plan) with the same key shape as plan_vs."""
     kit, rest = tac
-    out = []
+    out, memo = [], {}
     for m in team:
         if not m.alive(): continue
         s = 0 if (active is None or m is active) else 1
@@ -1673,7 +1698,7 @@ def league_variants(team, opp, badges, active, H, item_drag, tac, fallback):
                 nb = _add_boosts(boosts, a[2])
                 if nb == boosts: continue
                 ev = _tactic_eval(m, opp, badges, H, s, len(seq) + 1, nb, None, 0,
-                                  item_drag, rest, team, kit)
+                                  item_drag, rest, team, kit, memo)
                 if not ev or not ev["lands"]: continue
                 score = ev["turns"] - ev["saving"]
                 if best is None or score < best[0]:
@@ -1684,7 +1709,7 @@ def league_variants(team, opp, badges, active, H, item_drag, tac, fallback):
         for seq_l, b in lines:
             for heal, n in [(None, 0)] + [(h, k) for h, _ in kit.heals for k in range(1, TAC.MAX_HEALS + 1)]:
                 ev = _tactic_eval(m, opp, badges, H, s, len(seq_l), b, heal, n,
-                                  item_drag, rest, team, kit)
+                                  item_drag, rest, team, kit, memo)
                 if not ev: continue
                 if n and not ev["lands"]: continue
                 if not seq_l and not n: continue        # the plain line is plan_vs's own
