@@ -1161,21 +1161,23 @@ def _passes_heal(step):
         prev = (m, x, y)
     return False
 
-def insert_heal(steps, stage, start_pos, fought_in, opened):
-    """Re-route one hop of this stage's walk past a Center door, if the stage
-    has a trainer coming, the party has fought since its last heal, and the
-    detour is cheap. Returns the added step count (0 if nothing changed)."""
+def heal_detour(steps, stage, start_pos, fought_in):
+    """The cheapest Center detour this stage's walk to its first trainer could take,
+    as (extra steps, hop index, door) -- or None when no heal is wanted (no trainer
+    coming, or nothing fought since the last heal) or none is within HEAL_DETOUR_MAX.
+    verify.py asks this of the finished route: an answer there is a heal the walk
+    dropped."""
     ft = next((k for k, s in enumerate(steps) if s["kind"] == "trainer"), None)
-    if ft is None: return 0
+    if ft is None: return None
     fought = fought_in
     for s in steps[:ft]:
         if _passes_heal(s): fought = False
         if s["kind"] in ("trainer", "catch"): fought = True
-    if not fought: return 0
+    if not fought: return None
 
     door_tiles = [(m, x, y) for m, xys in center_doors().items()
                   if WD._open_map(m, stage) for x, y in xys]
-    if not door_tiles: return 0
+    if not door_tiles: return None
     best = None       # (detour, k, door)
     for k in range(ft + 1):
         s = steps[k]
@@ -1196,7 +1198,14 @@ def insert_heal(steps, stage, start_pos, fought_in, opened):
             detour = d_at + db[b] - (s["walk"] - s.get("around", 0))     # both direct walks
             if detour >= 0 and (best is None or detour < best[0]):
                 best = (detour, k, door)
-    if best is None or best[0] > HEAL_DETOUR_MAX: return 0
+    return best if best and best[0] <= HEAL_DETOUR_MAX else None
+
+def insert_heal(steps, stage, start_pos, fought_in, opened):
+    """Re-route one hop of this stage's walk past a Center door, if the stage
+    has a trainer coming, the party has fought since its last heal, and the
+    detour is cheap. Returns the added step count (0 if nothing changed)."""
+    best = heal_detour(steps, stage, start_pos, fought_in)
+    if best is None: return 0
 
     detour, k, door = best
     s = steps[k]
@@ -1207,7 +1216,12 @@ def insert_heal(steps, stage, start_pos, fought_in, opened):
     p1 = draw_gated(a, door, stage, gates)
     # route to the stop the same body-aware way the main walk does, then trim any
     # trailing body tile so the post-heal leg stops beside a trainer, not on it
-    p2 = draw_gated(door, (s["map"], s["at"][0], s["at"][1]), stage, gates)
+    # A hidden item or an item ball sits on a tile nobody can stand on, so no path
+    # ends on it: draw to the tile the routed walk already stops on instead. (This
+    # used to drop the heal outright -- no Center after the Route 22 rival, because
+    # Viridian Forest opens on a hidden Antidote.)
+    p2 = (draw_gated(door, (s["map"], s["at"][0], s["at"][1]), stage, gates)
+          or draw_gated(door, tuple(s["path"][-1]), stage, gates))
     if not p1 or not p2: return 0
     p2 = stop_short(p2, s["map"], s["at"][0], s["at"][1])
     # the heal is its own stop, so the guide can say "heal here" out loud
