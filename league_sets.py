@@ -1,6 +1,7 @@
 """Which sixes can beat the League, and at what shared level: the League tab's
 data. build.sh runs it once per version and it reuses its last result while its
-inputs are unchanged (inputs_hash).
+inputs are unchanged (inputs_hash), or while a redone screen and a replayed sample
+of its sixes still match it (still_stands).
 
   1. Every line the player can hold before the League (trades on, the legendary
      birds included, no starter required) fights every Elite Four and Champion
@@ -591,19 +592,120 @@ def flags(six, starter, avail):
             "starterLine": any(C.starter_of(t) == starter for t in six)}
 
 
+# ------------------------------------------------------------------ the sampled check
+# The inputs hash covers whole files, so a billing rule in sections.py or a moved
+# route stop reruns ~5 hours of fights neither can change. Before a rerun the cached
+# result is checked instead (training.py re-checks its wild tables the same way):
+# the screen is redone in full (minutes), and it must list and rank the same sixes;
+# then a sample of the cached sixes is replayed through the full simulation, and
+# each must come out as cached. Only a result that fails either is recomputed.
+SAMPLE_PER_STARTER = 16     # cached sixes replayed per starter, spread over the clear levels
+
+def _plan_names(plan):
+    return {E.MOVES[mv]["name"]: [E.SPECIES[t]["name"] for t in h] for mv, h in plan.items()}
+
+def screened(starter, table, tbl, foes, need, avail):
+    """(found, flags, counts by level, deepest level, the sixes that go on to the
+    full simulation as (six, starter, screen level, TM hand-out)), ranked by the
+    screen's own hand-out (cheap); the hand-out is completed only for those."""
+    found, fl, counts, last = list_sixes(table, foes, starter, avail)
+    ranked = sorted(found.items(), key=lambda kv: (
+        kv[1][0], margin(kv[0], tbl, need, foes, kv[1][1]), kv[0]))
+    top = [(six, starter, lv, full_plan(six, plan, tbl, need, foes))
+           for six, (lv, plan) in pick_for_sim(ranked, fl)]
+    return found, fl, counts, last, top
+
+def screen_differs(old, screen, tbl, need, foes):
+    """Why the cached starter's rows can't stand on this screen, or None: the same
+    sixes must be listed and sent to the simulation, and every cached row must keep
+    its screen level, margin and TM hand-out (what the simulation is given)."""
+    found, _fl, counts, last, top = screen
+    if not old: return "no cached rows"
+    now = (len(found), last, len(top), {str(k): v for k, v in counts.items()})
+    was = (old["listed"], old["listedThrough"], old["simulated"],
+           {str(k): v for k, v in old["countsByLevel"].items()})
+    if now != was: return "the screen lists different sixes"
+    by = {six: (lv, plan) for six, _st, lv, plan in top}
+    for r in old["sixes"]:
+        six = tuple(r["species"])
+        if six not in by: return f"{', '.join(r['six'])} no longer reaches the simulation"
+        lv, plan = by[six]
+        if (lv, _plan_names(plan), margin(six, tbl, need, foes, plan)) != \
+                (r["screenLevel"], r["tms"], r["margin"]):
+            return f"{', '.join(r['six'])} screens differently"
+    return None
+
+def guide_sixes(starter):
+    """The sixes the guide leans on for this starter, as name sets: the ones the
+    player picked from the tab (core.PICKED_SIXES) and the solved core sixes
+    (sections.json, when the solve has run). Always part of the sample."""
+    out = {frozenset(six) for (v, _tr, st), sixes in K.PICKED_SIXES.items()
+           if v == E.VERSION and st == starter for six in sixes}
+    try:
+        opts = json.load(open(f"{S.OUT}/sections.json"))["core"]["options"]
+        out |= {frozenset(o["team"]) for mode in opts.values() for o in mode.get(starter, [])}
+    except (OSError, ValueError, KeyError):
+        pass
+    return out
+
+def sample_rows(rows, starter, seed=0):
+    """The cached rows to replay: the guide's own, plus SAMPLE_PER_STARTER spread
+    evenly down the list (it is sorted by clear level, so every level is hit).
+    `seed` (the new inputs hash) shifts the spread, so a result kept through
+    several changes is not checked on the same sixes each time."""
+    lean = guide_sixes(starter)
+    step = max(1, len(rows) // SAMPLE_PER_STARTER)
+    return [r for i, r in enumerate(rows)
+            if i % step == seed % step or frozenset(r["species"]) in lean]
+
+SIM_FIELDS = ("faints", "turns", "clearRate", "trials", "team")
+
+def replay_differs(rows, top):
+    """The first sampled row the full simulation no longer reproduces, or None."""
+    by = {six: (six, st, lv, plan) for six, st, lv, plan in top}
+    for r, (_six, lv, info) in zip(rows, simulate([by[tuple(r["species"])] for r in rows])):
+        # the cache is JSON: compare what a round trip would give
+        got = json.loads(json.dumps([lv] + [(info or {}).get(k) for k in SIM_FIELDS]))
+        was = [r["clearLevel"]] + [r.get(k) for k in SIM_FIELDS]
+        if got != was:
+            what = next(k for k, g, w in zip(("clearLevel",) + SIM_FIELDS, got, was) if g != w)
+            return (f"{', '.join(r['six'])} (cached at L{r['clearLevel']}) replays with a "
+                    f"different {what}")
+    return None
+
+def still_stands(old, screens, tbl, need, foes, seed=0):
+    """(does the cached report still hold?, sixes replayed, why not). The screen is
+    compared for every starter before any replay: it is the cheap half."""
+    for st, screen in screens.items():
+        why = screen_differs(old["starters"].get(st), screen, tbl, need[st], foes)
+        if why: return False, 0, f"[{st}] {why}"
+    n = 0
+    for st, screen in screens.items():
+        rows = sample_rows(old["starters"][st]["sixes"], st, seed)
+        print(f"[{st}] replaying {len(rows)} of {len(old['starters'][st]['sixes'])} cached sixes",
+              flush=True)
+        why = replay_differs(rows, screen[4])
+        if why: return False, n, f"[{st}] {why}"
+        n += len(rows)
+    return True, n, None
+
+
 if __name__ == "__main__":
     t0 = time.time()
     out_path = f"{S.OUT}/league_sets_{E.VERSION}.json"
     want = inputs_hash()
     dry = os.environ.get("LGMAX_LEAGUE_DRY") == "1"
-    if not dry and os.environ.get("LGMAX_FORCE_LEAGUE") != "1" and os.path.exists(out_path):
+    forced = os.environ.get("LGMAX_FORCE_LEAGUE") == "1"
+    cached = None
+    if not dry and not forced and os.path.exists(out_path):
         try:
-            if json.load(open(out_path)).get("inputsHash") == want:
+            cached = json.load(open(out_path))
+            if cached.get("inputsHash") == want:
                 print(f"league sets: inputs unchanged, reusing {out_path} "
                       f"(LGMAX_FORCE_LEAGUE=1 to rebuild)")
                 sys.exit(0)
         except ValueError:
-            pass
+            cached = None
     setup()
     avail = S._AVAIL_TABLE
     foes = league_foes()
@@ -624,15 +726,26 @@ if __name__ == "__main__":
     name = lambda t: E.SPECIES[t]["name"]
     report = {"version": E.VERSION, "inputsHash": want, "levels": [LEVELS[0], LEVELS[-1]],
               "starters": {}, "showPerCombo": SHOW_PER_COMBO}
+    screens = {}
     for st in starters:
-        found, fl, counts, last = list_sixes(table, foes, st, avail)
+        screens[st] = screened(st, table, tbl, foes, need[st], avail)
+        print(f"[{st}] {len(screens[st][0])} sixes through L{screens[st][3]}; "
+              f"{len(screens[st][4])} for the simulation", flush=True)
+    if cached and sorted(cached.get("starters", {})) == sorted(starters):
+        ok, n, why = still_stands(cached, screens, tbl, need, foes, seed=int(want[:8], 16))
+        if ok:
+            # keptBy: how this file came to carry a hash it wasn't computed under
+            cached["keptBy"] = {"from": cached["inputsHash"], "replayed": n}
+            cached["inputsHash"] = want
+            json.dump(cached, open(out_path, "w"), indent=1)
+            print(f"league sets: inputs changed, but the screen and {n} replayed sixes "
+                  f"match the cached result; keeping it ({time.time() - t0:.0f}s, "
+                  f"LGMAX_FORCE_LEAGUE=1 to rebuild)", flush=True)
+            sys.exit(0)
+        print(f"league sets: the cached result no longer holds: {why}; rebuilding", flush=True)
+    for st in starters:
+        found, fl, counts, last, top = screens[st]
         n_free = sum(1 for six in found if not fl[six]["bird"])
-        # rank by the screen's own hand-out (cheap), then complete the hand-out
-        # only for the sixes that go on to the full simulation
-        ranked = sorted(found.items(), key=lambda kv: (
-            kv[1][0], margin(kv[0], tbl, need[st], foes, kv[1][1]), kv[0]))
-        top = [(six, st, lv, full_plan(six, plan, tbl, need[st], foes))
-               for six, (lv, plan) in pick_for_sim(ranked, fl)]
         print(f"[{st}] {len(found)} sixes through L{last}; simulating {len(top)} "
               f"(the best {CANDIDATES_PER_COMBO} of each filter combination)", flush=True)
         if dry: continue
