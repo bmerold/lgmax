@@ -1170,7 +1170,7 @@ def _heals_first(steps):
 _lost, _fought = [], False
 for st in routej["stages"]:
     _d = None if _heals_first(st["steps"]) else \
-        TOUR.heal_detour(st["steps"], st["stage"], tuple(st["startsAt"]), _fought)
+        TOUR.heal_detour(st["steps"], st["stage"], tuple(st["startsAt"]), _fought, saved=True)
     if _d: _lost.append((st["stage"], _d[0], _d[2][0]))
     for s in st["steps"]:
         if TOUR._passes_heal(s): _fought = False

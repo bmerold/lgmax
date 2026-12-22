@@ -1161,12 +1161,14 @@ def _passes_heal(step):
         prev = (m, x, y)
     return False
 
-def heal_detour(steps, stage, start_pos, fought_in):
+def heal_detour(steps, stage, start_pos, fought_in, saved=False):
     """The cheapest Center detour this stage's walk to its first trainer could take,
     as (extra steps, hop index, door) -- or None when no heal is wanted (no trainer
     coming, or nothing fought since the last heal) or none is within HEAL_DETOUR_MAX.
-    verify.py asks this of the finished route: an answer there is a heal the walk
-    dropped."""
+    verify.py asks this of the finished route (`saved`): an answer there is a heal
+    the walk dropped. A saved step's `walk` is no longer the direct one (its
+    way-around is folded in and `straighten` has been over it), so there the hop is
+    measured afresh, the same body-blind way as the two detour legs."""
     ft = next((k for k, s in enumerate(steps) if s["kind"] == "trainer"), None)
     if ft is None: return None
     fought = fought_in
@@ -1195,7 +1197,10 @@ def heal_detour(steps, stage, start_pos, fought_in):
         for d_at, door in near:
             db = WD.bfs(door, stage, targets={b})
             if b not in db: continue
-            detour = d_at + db[b] - (s["walk"] - s.get("around", 0))     # both direct walks
+            direct = (WD.bfs(a, stage, targets={b}).get(b) if saved
+                      else s["walk"] - s.get("around", 0))                # both direct walks
+            if direct is None: continue
+            detour = d_at + db[b] - direct
             if detour >= 0 and (best is None or detour < best[0]):
                 best = (detour, k, door)
     return best if best and best[0] <= HEAL_DETOUR_MAX else None
@@ -1221,7 +1226,7 @@ def insert_heal(steps, stage, start_pos, fought_in, opened):
     # used to drop the heal outright -- no Center after the Route 22 rival, because
     # Viridian Forest opens on a hidden Antidote.)
     p2 = (draw_gated(door, (s["map"], s["at"][0], s["at"][1]), stage, gates)
-          or draw_gated(door, tuple(s["path"][-1]), stage, gates))
+          or (s["path"] and draw_gated(door, tuple(s["path"][-1]), stage, gates)))
     if not p1 or not p2: return 0
     p2 = stop_short(p2, s["map"], s["at"][0], s["at"][1])
     # the heal is its own stop, so the guide can say "heal here" out loud
