@@ -26,12 +26,63 @@ import progression as P
 REPO = G.REPO
 
 # ------------------------------------------------------------------ raw map data
+# Objects a map's scripts have moved by the time the route talks to them: a label that
+# seats them (setobjectxyperm, setobjectmovementtype), then any movement labels the
+# scene walks them through before they hand the thing over.
+#  - Daisy sits at the table until she gives the Town Map
+#    (PalletTown_RivalsHouse_EventScript_MoveDaisyToTable, scene var below 2).
+#  - Bill steps out of the teleporter at (3,3), then walks to the middle of the room,
+#    where he gives the S.S. Ticket (Route25_SeaCottage_EventScript_HideClefairyBill).
+SCRIPT_SEATS = {
+    "PalletTown_RivalsHouse": (("PalletTown_RivalsHouse_EventScript_MoveDaisyToTable",),),
+    "Route25_SeaCottage": (("Route25_SeaCottage_EventScript_HideClefairyBill",
+                            "Route25_SeaCottage_Movement_BillExitTeleporter",
+                            "Route25_SeaCottage_Movement_BillWalkToMiddleOfRoom"),),
+}
+_STEP = {"walk_up": (0, -1), "walk_down": (0, 1), "walk_left": (-1, 0), "walk_right": (1, 0)}
+_FACE = {(0, -1): "MOVEMENT_TYPE_FACE_UP", (0, 1): "MOVEMENT_TYPE_FACE_DOWN",
+         (-1, 0): "MOVEMENT_TYPE_FACE_LEFT", (1, 0): "MOVEMENT_TYPE_FACE_RIGHT"}
+
+def _label_body(txt, label):
+    """A label's lines up to its `return`, `end` or `step_end`."""
+    body = txt.split(f"\n{label}::", 1)[1]
+    stop = re.search(r"\n\t(return|end|step_end)\b", body)
+    return body[:stop.start()] if stop else body
+
+def script_seat(map_name, label, *movements):
+    """{local id: (x, y, movement type or None)}: where `label` puts each object
+    (setobjectxyperm / setobjectmovementtype), walked through `movements` in order,
+    facing its last step. Read from the map's scripts.inc."""
+    txt = open(f"{REPO}/data/maps/{map_name}/scripts.inc").read()
+    body = _label_body(txt, label)
+    kinds = dict(re.findall(r"setobjectmovementtype (\w+), (\w+)", body))
+    out = {}
+    for lid, x, y in re.findall(r"setobjectxyperm (\w+), (\d+), (\d+)", body):
+        x, y, mt = int(x), int(y), kinds.get(lid)
+        for mv in movements:
+            for step in re.findall(r"\t(walk_\w+)", _label_body(txt, mv)):
+                dx, dy = _STEP[step]
+                x, y, mt = x + dx, y + dy, _FACE[(dx, dy)]
+        out[lid] = (x, y, mt)
+    return out
+
+def _seat_objects(name, mj):
+    for label, *movements in SCRIPT_SEATS.get(name, ()):
+        for lid, (x, y, mt) in script_seat(name, label, *movements).items():
+            for o in mj.get("object_events", []):
+                if o.get("local_id") == lid:
+                    o["x"], o["y"] = x, y
+                    if mt: o["movement_type"] = mt
+
 @functools.lru_cache(maxsize=1)
 def maps():
+    """Every map.json, with SCRIPT_SEATS applied: the walk, the world grid and the
+    sprites all see an object where the game has it when the route gets there."""
     out = {}
     for f in glob.glob(f"{REPO}/data/maps/*/map.json"):
         name = os.path.basename(os.path.dirname(f))
         out[name] = json.load(open(f))
+        _seat_objects(name, out[name])
     return out
 
 @functools.lru_cache(maxsize=1)
