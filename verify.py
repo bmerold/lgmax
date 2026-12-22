@@ -1157,6 +1157,27 @@ for st in routej["stages"]:
 check("the route visits every stop exactly once", want == got,
       str(list(((want - got) + (got - want)).items())[:3]))
 
+# A stage that opens with fights owed heals first when a Center is a short detour
+# (tour.insert_heal). The detour used to be dropped without a word when the leg from
+# the Center could not be drawn -- the Route 22 rival ran straight into Viridian
+# Forest, and Nugget Bridge into the Cerulean Gym. Ask the finished route again:
+# any detour heal_detour still finds is a heal the walk lost. A stage gets one such
+# stop at most, so one that already heals before its first trainer has had its turn
+# (a catch between that Center and the trainer doesn't earn a second trip).
+def _heals_first(steps):
+    kinds = [s["kind"] for s in steps]
+    return "heal" in kinds[:kinds.index("trainer")] if "trainer" in kinds else False
+_lost, _fought = [], False
+for st in routej["stages"]:
+    _d = None if _heals_first(st["steps"]) else \
+        TOUR.heal_detour(st["steps"], st["stage"], tuple(st["startsAt"]), _fought, saved=True)
+    if _d: _lost.append((st["stage"], _d[0], _d[2][0]))
+    for s in st["steps"]:
+        if TOUR._passes_heal(s): _fought = False
+        if s["kind"] in ("trainer", "catch"): _fought = True
+check("no stage skips a Pokémon Center a short detour away with fights owed",
+      not _lost, str(_lost[:4]))
+
 # The Route 12/16 Leftovers sits on the exact tile the Snorlax blocks (both
 # underfoot, same coords in the decomp), so it can only be dug up after that
 # Snorlax is woken and beaten -- the route must order it after, never before.
