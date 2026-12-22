@@ -7,8 +7,9 @@ The route is walked stop by stop with a bag of balls:
     (PalletTown_ProfessorOaksLab scripts.inc, giveitem ITEM_POKE_BALL, 5);
   - ball item balls and hidden items the route picks up add one each;
   - each catch stop throws, per species it catches, the expected number of balls
-    (capture.expected_balls) under the guide's own catch line: from catch rate
-    CATCH_LINE_RATE up at full HP, below it at 1 HP and asleep.
+    (capture.expected_balls) under the guide's own catch line. Every catch is weakened
+    first: from catch rate CATCH_LINE_RATE up into the red, below it to 1 HP and asleep.
+    Thrown at full HP the catches before Pewter cost more than the money in hand.
 
 Poké Balls are the cheapest per catch at every catch rate under those odds, so they are
 the plan's ball. A catch that would throw more than MAX_THROWS of them (the legendary
@@ -34,7 +35,10 @@ BALLS = ("Poke", "Great", "Ultra")
 ITEM = {"Poke": "ITEM_POKE_BALL", "Great": "ITEM_GREAT_BALL", "Ultra": "ITEM_ULTRA_BALL"}
 NAME = {"Poke": "Poké Ball", "Great": "Great Ball", "Ultra": "Ultra Ball", "Master": "Master Ball"}
 BETTER = {"Poke": ("Poke", "Great", "Ultra"), "Great": ("Great", "Ultra"), "Ultra": ("Ultra",)}
-CATCH_LINE_RATE = 150        # app_template.html catchLine: full HP from here, else 1 HP + asleep
+CATCH_LINE_RATE = 150        # app_template.html catchLine: red HP from here, else 1 HP + asleep
+# The HP bar turns red at a fifth (GetHPBarLevel, src/battle_interface.c: above 20% of the
+# bar's pixels is yellow), which is what a player can see without counting damage
+RED_HP = 0.2
 MAX_THROWS = 10              # past this many expected throws a better ball saves turns
 OAK_BALLS = 5
 OAK_STOP = "Deliver the Parcel — Pokédex from Oak"
@@ -50,7 +54,7 @@ FOUND = {"Poke Ball": "Poke", "Great Ball": "Great", "Ultra Ball": "Ultra"}
 
 def odds(catch_rate):
     """(hp fraction, status) the guide's catch line assumes for this catch rate."""
-    return (1.0, "none") if catch_rate >= CATCH_LINE_RATE else (0.01, "sleep")
+    return (RED_HP, "none") if catch_rate >= CATCH_LINE_RATE else (0.01, "sleep")
 
 
 def throws(species_name, ball):

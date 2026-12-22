@@ -1568,7 +1568,7 @@ DEX.forEach(d => { CR_BY_NAME[S[d[1]]] = d[8] || 0; });
 function catchInfo(name){
   const cr = CR_BY_NAME[name]; if (cr == null) return null;
   const t = CATCH_BY_RATE[String(cr)];
-  return {cr, full: t ? t.full : null, opt: t ? t.opt : null};
+  return {cr, full: t ? t.full : null, opt: t ? t.opt : null, low: t ? t.low : null};
 }
 const oddsPct = p => p >= 1 ? "guaranteed"
   : (p * 100 < 1 ? (p * 100).toFixed(1) : Math.round(p * 100)) + "%";
@@ -1583,10 +1583,11 @@ function catchLine(name){
   const plan = (ECON.ballFor || {})[name];
   if (plan === "Master Ball") return "catch it with the Master Ball";
   if (BALL_KEY[plan]){
-    const full = ci.cr >= 150, p = (full ? ci.full : ci.opt)[BALL_KEY[plan]];
-    return `catch ~${oddsPct(p)}/throw (${oddsBalls(p)} balls) using ${plan}s ${full ? "at full HP" : "at 1 HP + asleep"}`;
+    /* every catch is weakened first (balls.py): into the red is enough for the easy ones */
+    const easy = ci.cr >= 150, p = (easy ? ci.low || ci.full : ci.opt)[BALL_KEY[plan]];
+    return `catch ~${oddsPct(p)}/throw (${oddsBalls(p)} balls) using ${plan}s ${easy ? "at red HP" : "at 1 HP + asleep"}`;
   }
-  if (ci.cr >= 150) return `catch ~${oddsPct(ci.full.Great)}/throw with Great Balls at full HP`;
+  if (ci.cr >= 150) return `catch ~${oddsPct((ci.low || ci.full).Great)}/throw with Great Balls at red HP`;
   const b = bestBall(ci.opt), p = ci.opt[b];
   return `catch ~${oddsPct(p)}/throw (${oddsBalls(p)} balls) using ${b} Balls at 1 HP + asleep`;
 }
@@ -5622,7 +5623,7 @@ function renderCatch(){
       return `<td><b>${oddsPct(p)}</b>${p > 0 && p < 1 ? `<span class="pb-balls">${oddsBalls(p)} balls</span>` : ""}</td>`;
     }).join("") + `</tr>`;
     return `<table class="pb-odds"><thead><tr><th></th><th>Poké</th><th>Great</th><th>Ultra</th></tr></thead>
-      <tbody>${row("Full HP", t.full)}${row("1 HP + asleep", t.opt)}</tbody></table>`;
+      <tbody>${row("Full HP", t.full)}${t.low ? row("Red HP", t.low) : ""}${row("1 HP + asleep", t.opt)}</tbody></table>`;
   };
   const cards = PLAYBOOKS.map(p => {
     const spr = SPRITES[p.name];

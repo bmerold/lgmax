@@ -884,6 +884,8 @@ def main():
         catch_by_rate[str(_cr)] = {
             "full": {b: round(capture.catch_chance(_cr, b, 1.0), 4) for b in _CATCH_BALLS},
             "opt":  {b: round(capture.catch_chance(_cr, b, 0.01, "sleep"), 4) for b in _CATCH_BALLS},
+            # in the red, no status: what the ball plan throws at the easy catches (balls.odds)
+            "low":  {b: round(capture.catch_chance(_cr, b, balls.RED_HP), 4) for b in _CATCH_BALLS},
         }
 
     # ---- Legendary / one-off playbooks for the Catching tab. The birds, Mewtwo
