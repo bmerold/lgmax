@@ -2790,11 +2790,11 @@ for _b in _bp["buys"]:
     _town, _sold = _BALLS.marts()[_b["mart"]]
     _s = _stops[(_b["stage"], _b["step"])]
     _here = _BALLS._passes(_s)
-    _before = {_stops[k]["what"] for k in _order if k < (_b["stage"], _b["step"])}
+    _seen_stops = {_stops[k]["what"] for k in _order if k < (_b["stage"], _b["step"])}
     _sold = (_BALLS.STOCK_UNTIL[_b["mart"]][1]
-             if _b["mart"] in _BALLS.STOCK_UNTIL and _BALLS.STOCK_UNTIL[_b["mart"]][0] not in _before else _sold)
+             if _b["mart"] in _BALLS.STOCK_UNTIL and _BALLS.STOCK_UNTIL[_b["mart"]][0] not in _seen_stops else _sold)
     if (not (_b["mart"] in _here or _town in _here) or _b["ball"] not in _sold
-            or (_b["mart"] in _BALLS.SHOP_AFTER and _BALLS.SHOP_AFTER[_b["mart"]] not in _before)
+            or (_b["mart"] in _BALLS.SHOP_AFTER and _BALLS.SHOP_AFTER[_b["mart"]] not in _seen_stops)
             or _b["yen"] != _b["count"] * _BALLS.price(_b["ball"])):
         _bad_buy.append((_b["stage"], _b["step"], _b["mart"], _b["ball"]))
 check("every Poké Ball buy is at a shop the walk passes, selling that ball then, at its price",

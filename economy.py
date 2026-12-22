@@ -184,7 +184,6 @@ def income(graph, route, starter, run):
     cum, total = {}, start
     for st in route["stages"]:
         total += sum(yen for stage, kind, _, yen in paid if stage == st["stage"] and kind != "missed")
-        total -= sum(b["yen"] for b in buys if b["stage"] == st["stage"])
         cum[st["stage"]] = total
     by_kind = {k: sum(yen for _, kind, _, yen in paid if kind == k)
                for k in ("prize", "coin", "missed", "sale")}
