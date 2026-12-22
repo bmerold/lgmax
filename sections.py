@@ -3890,6 +3890,50 @@ def _run_starters(fn, arglist):
                                 mp_context=mp.get_context("fork")) as ex:
         return list(ex.map(fn, arglist))
 
+WIPES, IDLE = "whose run wipes", "with a line the League never uses"
+def _core_drop(opt):
+    """Why a solved six can't be offered, or None. A six the League sim liked can still
+    meet a section its run can't clear (a Bulbasaur six wiped on Routes 12-15): offering
+    it would hand the player a dead end. And one carrying a passenger: a line the League
+    (at the run's real levels) never sends in, which the pick-level screen missed."""
+    import core as K
+    if opt["summary"]["unanswered"] or opt["summary"]["clearRate"] < K.LEAGUE_RATE: return WIPES
+    return IDLE if K.league_idle(opt["team"], _league_log(opt["result"])) else None
+
+def _solve_cores(args2, offered, finish):
+    """Solve each run's offered sixes in rank order, only as far down the list as the
+    guide needs: core.CORE_OPTIONS that can be offered (_core_drop), and every hand-picked
+    one. The spares below them were all solved in full and mostly thrown away, which was
+    most of the build's solve time. A six's solve is its own forked worker with its caches
+    reset, so the ones solved come out as they did when all were. `finish(trading, starter,
+    index, option)` completes a result (its summary) as it arrives; a spare is submitted
+    the moment a result shows one is needed, so the pool stays busy."""
+    import concurrent.futures as cf, multiprocessing as mp, core as K
+    workers = int(os.environ.get("LGMAX_WORKERS", os.cpu_count() or 1)) or 1
+    with cf.ProcessPoolExecutor(max_workers=max(1, workers), mp_context=mp.get_context("fork")) as ex:
+        flying, runs = {}, {}
+        def top_up(key):
+            run = runs[key]
+            while run["queue"] and run["kept"] + run["flying"] < K.CORE_OPTIONS:
+                flying[ex.submit(_worker_core_solve, run["queue"].pop(0))] = key
+                run["flying"] += 1
+        for a in args2:
+            key = (a[1], a[0])
+            mine = K.picked_sixes(a[0], a[1])
+            ranked = [a + (i, team) for i, team in enumerate(offered[key])]
+            runs[key] = {"queue": [x for x in ranked if x[-1] not in mine], "kept": 0, "flying": 0}
+            for x in ranked:
+                if x[-1] in mine: flying[ex.submit(_worker_core_solve, x)] = None
+            top_up(key)
+        while flying:
+            for fut in cf.wait(flying, return_when=cf.FIRST_COMPLETED).done:
+                key = flying.pop(fut)
+                opt = finish(*fut.result())
+                if key is None: continue
+                runs[key]["flying"] -= 1
+                runs[key]["kept"] += not _core_drop(opt)
+                top_up(key)
+
 def _calibrate_levels(args2):
     """Forward sweep for the recommended-level curve now that grass wilds are out of
     the sim: the LOWEST level per stage at which EVERY (starter, trade-mode) still
@@ -4071,9 +4115,9 @@ if __name__ == "__main__":
     if "core" in os.environ.get("LGMAX_APPROACHES", "max core").split():
         print("\n=== pass 3: core approach, both trade modes, all starters", flush=True)
         offered = {(tr, st): teams for tr, st, teams in _run_starters(_worker_core_pick, args2)}
-        args3 = [a + (i, team) for a in args2
-                 for i, team in enumerate(offered[(a[1], a[0])])]
-        for tr, st, idx, opt in _run_starters(_worker_core_solve, args3):
+        # results arrive as they finish: the runs keep their order in the file regardless
+        for a in args2: core_options[mode_of[a[1]]][a[0]] = []
+        def finish(tr, st, idx, opt):
             mode, result = mode_of[tr], opt["result"]
             keep_lists(result, avail)
             price_dex_evos(result, avail)
@@ -4096,29 +4140,21 @@ if __name__ == "__main__":
                                 if any(h.get("species") and C.line_root(h["species"])
                                        not in {C.line_root(t) for t in opt["team"]}
                                        for h in sec.get("hms", [])))}
-            core_options[mode].setdefault(st, []).append((idx, opt))
+            core_options[mode][st].append((idx, opt))
             print(f"  [{mode}] {st} #{idx}: {[E.SPECIES[t]['name'] for t in opt['team']]} "
                   f"{opt['summary']} ({time.time()-t0:.0f}s)", flush=True)
-        # A six the League sim liked can still meet a section its run can't clear
-        # (a Bulbasaur six wiped on Routes 12-15): offering it would hand the
-        # player a dead end, so it is dropped and the next spare offered instead.
+            return opt
+        _solve_cores(args2, offered, finish)
+        # a six that can't be offered is dropped, and the next spare is offered instead
         import core as K
         for mode in core_options:
             for st in core_options[mode]:
                 ranked = [o for _i, o in sorted(core_options[mode][st], key=lambda io: io[0])]
-                clean = [o for o in ranked if o["summary"]["unanswered"] == 0
-                         and o["summary"]["clearRate"] >= K.LEAGUE_RATE]
-                dropped = len(ranked) - len(clean)
-                if dropped:
-                    print(f"  [{mode}] {st}: dropped {dropped} six(es) whose run wipes", flush=True)
-                # ... and one carrying a passenger: a line the League (at the run's
-                # real levels) never sends in, which the pick-level screen missed
-                busy = [o for o in clean
-                        if not K.league_idle(o["team"], _league_log(o["result"]))]
-                if len(busy) < len(clean):
-                    print(f"  [{mode}] {st}: dropped {len(clean) - len(busy)} six(es) "
-                          f"with a line the League never uses", flush=True)
-                clean = busy
+                why = [_core_drop(o) for o in ranked]
+                for reason in (WIPES, IDLE):
+                    if why.count(reason):
+                        print(f"  [{mode}] {st}: dropped {why.count(reason)} six(es) {reason}", flush=True)
+                clean = [o for o, w in zip(ranked, why) if not w]
                 # a hand-picked six is offered on top of the solver's own
                 picked = [o for o in clean if o["picked"]]
                 core_options[mode][st] = ([o for o in clean if not o["picked"]][:K.CORE_OPTIONS]
