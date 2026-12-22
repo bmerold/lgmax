@@ -3112,7 +3112,9 @@ def _unbought(plan, needs):
 def _keyed(run): return {str(st): sec for st, sec in run.items()}      # as sections.json has it
 _SEC.set_repeatable(_TM.extract())
 _BUD.bind(_SEC, graph, _routej, av, _TM.extract())
-_LAX, _JOLT = "SPECIES_SNORLAX", "SPECIES_JOLTEON"
+# two lines that evolve without a stone: the money in these toys is the TMs' alone (a
+# Jolteon's Thunderstone took the last ¥2,100 the one copy needed once Poké Balls were paid for)
+_LAX, _MAGN = "SPECIES_SNORLAX", "SPECIES_MAGNETON"
 # by section 16 the route has earned one ¥80,000 Game Corner TM (about ¥100,000), not two
 _one = {16: [(_LAX, "MOVE_ICE_BEAM", 1)]}
 _lost_one = _unbought(_one, (16, _LAX))
@@ -3121,13 +3123,13 @@ check("budget.py marks a fight lost to money with the copy that won it unbudgete
       == [{"line": C.line_root(_LAX), "move": "MOVE_ICE_BEAM", "yen": _eco_sup["Ice Beam"]["yen"]}],
       str(_lost_one[16].get("budgetLost")))
 _spent = _keyed(_lost_one)
-_spent["16"] = {**_spent["16"], "team": _spent["16"]["team"] + _toy_run({16: [(_JOLT, "MOVE_THUNDERBOLT", 9)]}, None)[16]["team"]}
+_spent["16"] = {**_spent["16"], "team": _spent["16"]["team"] + _toy_run({16: [(_MAGN, "MOVE_THUNDERBOLT", 9)]}, None)[16]["team"]}
 check("the money-cost guard fails a run that could have bought the copy back, and no other",
       [x[:2] for x in _bought_back(_keyed(_lost_one), "Squirtle")] == [(16, "Snorlax Ice Beam")]
       and not _bought_back(_spent, "Squirtle"), str(_bought_back(_spent, "Squirtle")))
-# Jolteon's Thunderbolt is thrown more, so the ranking pays for it first and Snorlax loses
+# Magneton's Thunderbolt is thrown more, so the ranking pays for it first and Snorlax loses
 # its fight. The rescue pays for Ice Beam first and lets Thunderbolt wait for the money.
-_two = {16: [(_LAX, "MOVE_ICE_BEAM", 1), (_JOLT, "MOVE_THUNDERBOLT", 9)], 26: [(_JOLT, "MOVE_THUNDERBOLT", 9)]}
+_two = {16: [(_LAX, "MOVE_ICE_BEAM", 1), (_MAGN, "MOVE_THUNDERBOLT", 9)], 26: [(_MAGN, "MOVE_THUNDERBOLT", 9)]}
 _won, _said = _settled(_two, (16, _LAX))
 check("the budget rescue wins back a fight by paying for its copy first",
       " 1 rescue(s), 0 section(s) lost to money" in _said and not _won[16]["unanswered"]
