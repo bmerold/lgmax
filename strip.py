@@ -27,10 +27,11 @@ def handed_over(route, avail, names, starter):
     return got
 
 
-def _caught_as(root, at, steps, names, picks=None):
-    """The species a stop hands a line over as. A fossil's stop names none: the lab revives
-    the first form (data/maps/CinnabarIsland_PokemonLab_ExperimentRoom/scripts.inc)."""
-    n = FM.handed_as(steps[at[0]][at[1]], root, names, picks)
+def _caught_as(root, at, steps, names, picks=None, name=None):
+    """The species a stop hands a line over as, where the section calls it `name`. A fossil's
+    stop names none: the lab revives the first form
+    (data/maps/CinnabarIsland_PokemonLab_ExperimentRoom/scripts.inc)."""
+    n = FM.handed_as(steps[at[0]][at[1]], root, names, picks, name)
     return names[n] if n else root
 
 
@@ -94,7 +95,7 @@ def held(run, route, got, names, battle_key, evolved, stones, picks=None):
             r, here = C.line_root(p["species"]), got.get(C.line_root(p["species"]), (-1, 0))
             now = form.get(r)
             if here[0] == stage:
-                p["joins"], now = here[1], _caught_as(r, here, steps, names, picks)
+                p["joins"], now = here[1], _caught_as(r, here, steps, names, picks, p["name"])
             if p["role"] == "next":
                 if now and _older(now, p["species"]):
                     p.update(species=now, name=E.SPECIES[now]["name"], becomes=p.get("becomes") or p["name"])

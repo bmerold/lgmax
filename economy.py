@@ -226,6 +226,9 @@ UNUSED = 3         # the rank of a copy whose move no planned trainer battle use
 # one first wins back a fight the money cost the run. Empty outside that try, so the
 # guide's own bills never see it.
 FIRST = set()
+# A stone is placed ahead of every TM copy, a FIRST one included: a party fielded evolved
+# can't be bought any other way, while a TM copy that goes unpaid is only left out.
+STONE_RANK = (-1, 0)
 
 
 def tm_ledger(run, supply, core=()):
@@ -334,7 +337,7 @@ def place_purchases(stones, tms, route, paid, run):
         """Money free at a point, with everything already planned for later still paid."""
         return min(left(q) for q in [point, *(at for at, _ in made if at > point)])
     copies = [(rank, row["stage"], n, row) for n, row in enumerate(stones + tms)
-              for rank in row.pop("rank", [(0, 0)])]
+              for rank in row.pop("rank", [STONE_RANK])]
     parts = {}                          # (row, point, verdict) -> copies
     for rank, need, n, row in sorted(copies, key=lambda c: c[:3]):
         unit = row.get("unitYen", row["yen"])

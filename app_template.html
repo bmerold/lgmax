@@ -368,6 +368,8 @@ tr.loses{opacity:.62}
 /* the tail of a mid-fight handover — reads as a continuation, not a new fight */
 .step.ho{border-style:dashed;background:transparent;margin-left:-2px}
 .healnote{font-size:11.5px;color:var(--good);font-weight:600;margin-top:8px}
+.lvnote{font-size:11.5px;color:var(--ink-3);margin-top:7px}
+.trainnote{font-size:11.5px;color:var(--accent);font-weight:600;margin-top:7px}
 .logno{display:inline-block;min-width:20px;height:20px;border-radius:0;margin-right:7px;
   background:var(--surface-3);color:var(--ink-2);font:600 11px/20px "IBM Plex Mono",monospace;
   text-align:center;vertical-align:1px;padding:0 4px}
@@ -641,6 +643,9 @@ tr.loses{opacity:.62}
   font-family:inherit;border-radius:0;display:flex;align-items:center;gap:2px;flex-shrink:0;
   min-height:86px;width:258px}
 .pt-mon:hover{background:var(--surface-2)}
+/* the approach the party is drawn for, read bottom to top so it costs the row one line's width */
+.pt-ap{flex-shrink:0;align-self:center;writing-mode:vertical-rl;transform:rotate(180deg);
+  font-size:9.5px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--ink-2)}
 .pt-mon img{width:48px;height:48px;image-rendering:pixelated;display:block;margin:0 auto}
 .pt-mon .pt-left{display:flex;flex-direction:column;align-items:center;flex-shrink:0}
 .pt-mon .pt-l{font-size:10px;color:var(--ink-2);font-weight:600;display:block;margin-top:-4px}
@@ -747,6 +752,8 @@ tr.loses{opacity:.62}
 .ans-bar{flex:1;height:5px;background:var(--surface-3);position:relative;overflow:hidden;min-width:24px}
 .ans-bar i{position:absolute;top:0;bottom:0;left:0;background:var(--good)}
 .ans-bar i.ko{background:var(--accent)}
+.ans-note{font-size:10.5px;line-height:1.4;color:var(--ink-2);margin-top:5px}
+.ans-note.warn{color:var(--warn)}
 .foe.wild{border-top-color:var(--warn);width:172px}
 .vsband.trade{align-items:center;gap:14px}
 .foe.trade{width:186px;position:relative;padding-top:16px}
@@ -2824,12 +2831,14 @@ function renderSecPanel(id, leg){
   // where the six's own experience had them, and who joins them here
   if (coreOn() && d.ap){
     const [led, after, spec] = d.ap;
-    const raised = d.lv > led;
+    const raised = d.lv > led, onWay = (d.tr || []).some(t => t[6]);
     prep += `<section class="card"><div class="card-h"><h2>Your six here</h2>
         <span class="note">Lv ${d.lv}${raised ? ` (their experience reached Lv ${led})` : ""} → about Lv ${after} after</span></div>
       <p class="note kitnote">${raised
         ? `The six can't clear this section at the level their trainer experience reached, so they grind to Lv ${d.lv} first (below).`
-        : `Trainer experience alone has the six at this level — no grinding needed for them here.`}
+        : onWay
+        ? `Trainer experience has the six at this level going in, and they gain more fight by fight. One fight on the way needs a grind first (below, and at that fight in Step by step).`
+        : `Trainer experience alone has the six at this level going in — no grinding needed for them here. They level up fight by fight: Step by step shows the level expected at each one.`}
       ${spec.length ? ` A specialist joins for this section only: <b>${spec.map(n => esc(str(n))).join(", ")}</b>.` : ""}
       </p>${d.si ? `<div class="note kitnote">${standInList(d, id)}</div>` : ""}</section>`;
   }
@@ -2837,19 +2846,22 @@ function renderSecPanel(id, leg){
     prep += `<section class="card"><div class="card-h"><h2>Amulet Coin</h2>
         <span class="note">Doubles the prize when its holder is sent out, even late in the fight</span></div>
       <div class="note kitnote">${coinList(d)}</div></section>`;
-  // tr: [name, fromLevel, toLevel, grindTurns, returning] -- the party is chosen to
-  // need as little of this as possible (sections.py least-training objective)
+  // tr: [name, fromLevel, toLevel, grindTurns, returning, grindSeconds, beforeFight,
+  // beforeFightName] -- the party is chosen to need as little of this as possible
+  // (sections.py least-training objective). beforeFight (core approach): the grind is
+  // made partway through, just before that fight, not before the section starts
   if (d.tr && d.tr.length){
     const tot = d.tr.reduce((a, t) => a + t[3], 0), secs = trainSeconds(d);
-    prep += `<section class="card"><div class="card-h"><h2>Train before this section</h2>
+    prep += `<section class="card"><div class="card-h"><h2>${
+      d.tr.every(t => t[6]) ? "Train during this section" : "Train before this section"}</h2>
         <span class="note">~${Math.round(tot)} turns of wild battles in all${secs ? ` · ${fmtDur(secs)}` : ""}</span></div>
       <div class="ctab-wrap"><table class="ctab"><thead><tr>
         <th>Pokémon</th><th>Level</th><th>Grind</th><th></th>
       </tr></thead><tbody>
-        ${d.tr.map(([name, from, to, turns, back, secs]) => `<tr><td><b>${esc(str(name))}</b></td>
+        ${d.tr.map(([name, from, to, turns, back, secs, at, atName]) => `<tr><td><b>${esc(str(name))}</b></td>
           <td class="mono">Lv ${from} → ${to}</td>
           <td class="mono">~${Math.round(turns)} turns${secs ? ` · ${fmtDur(secs)}` : ""}</td>
-          <td class="dim">${coreOn() ? (back ? "catch-up grind" : "new to the party") : (back ? "back from the bench" : "new to the party")}</td></tr>`).join("")}
+          <td class="dim">${at ? `on the way, just before ${esc(str(atName))}` : coreOn() ? (back ? "catch-up grind" : "new to the party") : (back ? "back from the bench" : "new to the party")}</td></tr>`).join("")}
       </tbody></table></div>
       <p class="note kitnote">The rest of the party either fought through the last section and kept
       pace, or joins already at this level. "Fastest places to grind" below shows where each
@@ -3092,7 +3104,7 @@ function renderSecPanel(id, leg){
       listHtml += logRow(seqLog[li++], 0);
   };
   stops.forEach((s, i) => {
-    const st = {key: keys[i], done: stopDone(s), next: i === nextIdx};
+    const st = {key: keys[i], done: stopDone(s), next: i === nextIdx, tr: d.tr};
     if (str(s[0]) === "trainer"){
       const pre = stopLines(d, s, id);      // a fight's own row has no room for them
       if (pre) listHtml += `<div class="rt-pre${st.done ? " done" : ""}">${pre}</div>`;
@@ -3598,21 +3610,29 @@ function rtRow(s, n, st, d, sid){
 
 /* Danger radar. Step indices match step_row in compact.py: by=2, hpLeft=8,
    worstTaken=14, ohkoRisk=15, faint=16. Tiers: 3 lose a mon / no answer,
-   2 an opponent can one-shot you, 1 a fight ends on fumes, 0 safe. */
-const RISK_HP = 34;
+   2 an opponent can one-shot you, 1 a thin margin or a fight that ends on fumes,
+   0 safe. The plan is drawn on typical damage rolls, so a thin margin (compact.py
+   thin_margin, same rule) is a Pokémon left with no more HP than the foe's best
+   hit, or with next to none: a critical hit or one missed turn faints it. */
+const RISK_HP = 34, THIN_HP = 10;
 function stepRisk(st){
   if (st[2] === -1) return {tier: 3, kind: "fail", label: "nothing on your team can damage this"};
   if (st[16])       return {tier: 3, kind: "faint", label: "you lose this Pokémon here"};
   if (st[15])       return {tier: 2, kind: "ohko", label: `foe's best hit is ${st[14]}% of your HP — a crit or bad roll KOs you`};
-  if (st[8] > 0 && st[8] < RISK_HP) return {tier: 1, kind: "close", label: `you finish at ~${st[8]}% HP`};
+  if (!st[8] && !st[14]) return {tier: 0, kind: "", label: ""};   /* no HP logged for this step (a wild walk) */
+  if (st[8] <= st[14]) return {tier: 1, kind: "thin", label: `planned on typical damage: you finish at ~${st[8]}% HP and the foe's best hit is ${st[14]}% — a critical hit or one missed turn faints you`};
+  if (st[8] <= THIN_HP) return {tier: 1, kind: "thin", label: `planned on typical damage: you finish at ~${st[8]}% HP — almost nothing to spare`};
+  if (st[8] < RISK_HP) return {tier: 1, kind: "close", label: `you finish at ~${st[8]}% HP`};
   return {tier: 0, kind: "", label: ""};
 }
 function fightRisk(steps){
   let worst = {tier: 0, kind: "", label: ""};
-  for (const s of steps){ const r = stepRisk(s); if (r.tier > worst.tier) worst = r; }
+  // within tier 1 a thin margin outranks a merely close finish
+  const rank = r => r.tier * 2 + (r.kind === "thin" ? 1 : 0);
+  for (const s of steps){ const r = stepRisk(s); if (rank(r) > rank(worst)) worst = r; }
   return worst;
 }
-const RISK_LABEL = ["", "close", "OHKO risk", "danger"];
+const RISK_LABEL = {close: "close", thin: "thin margin", ohko: "OHKO risk", faint: "danger", fail: "danger"};
 /* A section/leg danger badge from the packed leg counts (dg, ok, cf). */
 function dangerBadge(L){
   const tier = L.dg || 0; if (!tier) return "";
@@ -3620,10 +3640,21 @@ function dangerBadge(L){
   if (L.u) bits.push(`${L.u} unwinnable`);
   if (L.f) bits.push(`${L.f} faint${L.f === 1 ? "" : "s"}`);
   if (L.ok) bits.push(`${L.ok} OHKO risk`);
+  if (L.tm) bits.push(`${L.tm} thin margin${L.tm === 1 ? "" : "s"}`);
   if (L.cf) bits.push(`${L.cf} close`);
   const cls = tier === 3 ? "risk-hi" : tier === 2 ? "risk-mid" : "risk-lo";
   return `<span class="dchip ${cls}" title="Danger radar — ${esc(bits.join(", "))}">⚠ ${
-    esc(tier === 3 ? "danger" : tier === 2 ? "OHKO risk" : "close fights")}</span>`;
+    esc(tier === 3 ? "danger" : tier === 2 ? "OHKO risk" : L.tm ? "thin margins" : "close fights")}</span>`;
+}
+/* Core approach: the level each of the six goes into this fight at, from the experience
+   the fights before it paid (log row slot 8, [[name, level], ...]), and the grind it
+   needs first, if any: the tr rows whose slot 6 is this fight's id (compact.py). */
+function fightLevels(l, tr){
+  const levels = l[8] || [], train = (tr || []).filter(t => t[6] && t[6] === l[1]);
+  return train.map(([name, from, to, turns, , secs]) => `<div class="trainnote">Train first: ${esc(str(name))}
+      Lv ${from} → ${to} · ~${Math.round(turns)} turns of wild battles${secs ? ` · ${fmtDur(secs)}` : ""}</div>`).join("")
+    + (levels.length ? `<div class="lvnote" title="The level each of your six has reached by this fight, from the trainers before it">Expected going in: ${
+      levels.map(([n, lv]) => `${esc(str(n))} Lv ${lv}`).join(" · ")}</div>` : "");
 }
 function logRow(l, fightNo, st){
   st = st || {};
@@ -3654,8 +3685,9 @@ function logRow(l, fightNo, st){
           title="open this fight's matchup analysis">${esc(str(name))}</button>` : esc(str(name))}</span>
       <span class="log-l">${esc(str(location))}</span>${(() => {
         const r = fightRisk(steps); return r.tier
-          ? `<span class="rchip ${r.tier === 3 ? "risk-hi" : r.tier === 2 ? "risk-mid" : "risk-lo"}" title="Danger radar — ${esc(r.label)}">⚠ ${esc(RISK_LABEL[r.tier])}</span>`
+          ? `<span class="rchip ${r.tier === 3 ? "risk-hi" : r.tier === 2 ? "risk-mid" : "risk-lo"}" title="Danger radar — ${esc(r.label)}">⚠ ${esc(RISK_LABEL[r.kind])}</span>`
           : ""; })()}</div>
+    ${fightLevels(l, st.tr)}
     <div class="log-steps">${steps.map(st => {
       const opp = st[0], lvl = st[1], by = st[2], move = st[3], turns = st[6],
             selfKO = st[11], handover = st[13], tac = st[17];
@@ -3664,12 +3696,13 @@ function logRow(l, fightNo, st){
         ? `<span class="tchip" title="Used from the bag / set up before attacking">${esc(str(tac))}</span>` : "";
       if (by === -1) return `<span class="step" style="color:var(--bad)">
         <b>${esc(str(opp))}</b> <span class="num">no answer</span></span>`;
-      // per-step radar marker, shown only for the two hard tiers (a mon you lose
-      // here, or an opponent that can one-shot it); close finishes ride the badge
+      // per-step radar marker: a mon you lose here, an opponent that can one-shot
+      // it, or a thin margin; merely close finishes ride the badge
       const rk = stepRisk(st);
-      const mark = rk.tier >= 2 ? `<span class="rmark ${rk.tier === 3 ? "risk-hi" : "risk-mid"}" title="${esc(rk.label)}">⚠ ${esc(rk.tier === 3 ? "faints" : "OHKO")}</span>` : "";
+      const mark = rk.tier >= 2 || rk.kind === "thin" ? `<span class="rmark ${rk.tier === 3 ? "risk-hi" : rk.tier === 2 ? "risk-mid" : "risk-lo"}" title="${esc(rk.label)}">⚠ ${esc(rk.tier === 3 ? "faints" : rk.tier === 2 ? "OHKO" : "thin")}</span>` : "";
       // the second half of a mid-fight handover: same opponent, new Pokemon
-      if (handover) return `<span class="step ho" title="Switched in mid-fight to finish this Pokémon">
+      // (switched=7: it came in on your turn; otherwise it replaced a faint)
+      if (handover) return `<span class="step ho" title="${st[7] ? "Switched in mid-fight to finish this Pokémon — the switch takes your turn, so the foe gets a free hit" : "Sent in to finish this Pokémon"}">
         <span class="num">↳ then</span>
         <span class="by">${esc(str(by))}</span>${tchip}
         <span class="num">${esc(str(move))} · ${turns.toFixed(1)}t</span>${mark}</span>`;
@@ -3718,6 +3751,8 @@ function secNotes(d, L, multi){
         at no cost. After a faint the next send-out is free too, as in the real game.</li>
       <li><strong>Mid-fight handovers are allowed</strong>: one Pokémon softens a target and a
         second finishes it, shown as <span class="step ho"><span class="num">↳ then</span></span>.
+        The switch takes your turn, so the target gets a free hit on the Pokémon coming in;
+        the fight card says who starts, for about how long, and who finishes.
         The softening is priced off the same expected-turn maths as the whole fight, so it costs
         exactly the turns it saves the finisher. Because expected turns are almost perfectly
         linear in the target's remaining HP, a handover is essentially never <em>faster</em> than
@@ -4339,7 +4374,7 @@ function renderPlay(){
     railHtml = `<section class="rail-sec rail-step"><div class="po-desc">
       ${key ? `<span class="chk big${bigOn ? " on" : ""}" ${allkeys ? `data-allkeys="${esc(allkeys)}"` : `data-key="${esc(key)}"`} title="${allkeys ? "mark every species here caught" : "mark this step done"}">✓</span>` : ""}
       <div class="po-body">${desc}${stopNote ? `<div class="stop-note">⚠ ${esc(stopNote)}</div>` : ""}</div></div></section>`;
-    if (row) railHtml += railSection("The fight", vsBand(row));
+    if (row) railHtml += railSection("The fight", fightLevels(row, ctx.d.tr) + vsBand(row));
     else if (node && node.stop && str(node.stop[0]) === "event")
       // an in-game trade shows GIVE→GET; a static-mon catch shows the mon + odds
       railHtml += railSection(hasOwnAction(node.stop) ? "The trade" : "Catch it",
@@ -4426,7 +4461,12 @@ function renderPlayTeam(ctx){
     return `<span class="pt-m">${esc(str(m[0]))}${
       src ? `<span class="msrc" title="${esc(moveSrcTitle(src))}">${esc(src)}</span>` : ""}</span>`;
   }).join("");
-  el.innerHTML = pp.map(p => {
+  /* A playthrough's approach is its own pick, so name the one these parties come from: a
+     run on the wrong one otherwise shows only as a fight plan that looks off. */
+  const apLbl = coreOn()
+    ? `<span class="pt-ap" title="Core six: ${esc(CORE_TEAM().join(", "))}. Change it at the top of any other tab.">Core six</span>`
+    : `<span class="pt-ap" title="Maximalist: the best party for every section. Change it at the top of any other tab.">Maximalist</span>`;
+  el.innerHTML = apLbl + (pp.map(p => {
     const nm = str(p[0]), role = p[1], hms = (p[2] || []).map(x => str(x)),
           nextSt = p[3], lvl = p[4], becomes = str(p[5] || "");
     if (role === FREE_SEAT)
@@ -4485,7 +4525,7 @@ function renderPlayTeam(ctx){
         <span class="pt-l">${esc(nm)}${role >= 2 || !lvl || as !== nm ? "" : " · L" + lvl}</span>${tag}
       </span>
       ${body}</span>`;
-  }).join("") || `<span class="note" style="padding:6px">no party needed on this stretch</span>`;
+  }).join("") || `<span class="note" style="padding:6px">no party needed on this stretch</span>`);
 }
 
 function moveSrcTitle(src){
@@ -4670,6 +4710,45 @@ function wildBand(st){
   return cards ? `<div class="vsband"><div class="foes">${cards}</div></div>` : "";
 }
 
+/* A foe's plan in words when more than one Pokémon is listed under it. Step
+   indices (compact.py step_row): by=2, move=3, turns=6, switched=7, faint=16,
+   foeHpLeft=18. A mid-fight switch takes the turn (the foe attacks the Pokémon
+   coming in), so the finisher's turns include that one; a send-out after a faint
+   is free, as is the choice of who starts each foe (the default SHIFT style). */
+function handoverNote(group, foe, foeHp){
+  if (group.length < 2 || group.some(x => x[2] === -1)) return "";
+  const turnsTxt = t => { const n = Math.max(1, Math.round(t)); return `about ${n} turn${n === 1 ? "" : "s"}`; };
+  const own = x => x[6] - (x[13] && x[7] ? 1 : 0);      // turns spent attacking
+  const first = group[0];
+  let out = `Start with <b>${esc(str(first[2]))}</b>: ${esc(str(first[3]))} for ${turnsTxt(own(first))}`;
+  for (let j = 1; j < group.length; j++){
+    const prev = group[j - 1], x = group[j], by = esc(str(x[2])), mv = esc(str(x[3]));
+    const left = prev[18] > 0 ? `${esc(foe)} on about ${prev[18]} of ${foeHp} HP` : `${esc(foe)} nearly down`;
+    if (prev[16])
+      out += `. It is expected to faint with ${left}; send in <b>${by}</b> (no turn lost) and finish with ${mv}, ${turnsTxt(own(x))}`;
+    else if (x[7])
+      out += `, leaving ${left}. Then switch to <b>${by}</b>: the switch takes your turn, so ${esc(foe)} gets a free hit on it as it comes in. Finish with ${mv}, ${turnsTxt(own(x))}`;
+    else
+      out += `, leaving ${left}. Then <b>${by}</b> finishes with ${mv}, ${turnsTxt(own(x))}`;
+  }
+  return `<div class="ans-note">${out}.</div>`;
+}
+
+/* The danger radar's reading (stepRisk) for one Pokémon used on a foe, as a
+   sentence on the fight card. hpLeft=8 and worstTaken=14 are shares of its max HP. */
+function riskNote(x, foe){
+  const r = stepRisk(x);
+  if (!r.tier || x[2] === -1) return "";
+  const by = `<b>${esc(str(x[2]))}</b>`, f = esc(foe);
+  const txt = r.kind === "faint" ? `${by} is expected to faint here.`
+    : r.kind === "ohko" ? `${f}'s best hit does ${x[14]}% of ${by}'s HP: a critical hit or a high roll can knock it out in one.`
+    : r.kind === "thin" ? `Thin margin: the plan uses typical damage, and it leaves ${by} on about ${x[8]}% HP${
+        x[8] <= x[14] ? ` with ${f}'s best hit doing ${x[14]}%. A critical hit or one missed turn faints it.`
+                      : `, with almost nothing to spare.`}`
+    : `${by} is left on about ${x[8]}% HP.`;
+  return `<div class="ans-note${r.kind === "close" ? "" : " warn"}">${r.kind === "close" ? "" : "⚠ "}${txt}</div>`;
+}
+
 /* the fight, drawn: trainer sprite, their party as adversary cards, and
    under each opponent the run's answer — our sprite, move, turns, and a bar
    of damage per hit against that Pokémon's HP */
@@ -4696,13 +4775,14 @@ function vsBand(row){
         <span class="ans-bar"><i class="${pct >= 100 ? "ko" : ""}" style="width:${Math.max(4, Math.round(pct))}%"></i></span>
       </div>`;
     }).join("");
+    const risks = (groups[i] || []).map(x => riskNote(x, nm)).join("");
     return `<div class="foe">
       <div class="foe-h">
         ${spr ? `<img src="data:image/png;base64,${spr}" alt="">` : ""}
         <span class="foe-n">${esc(nm)}<span class="num"> L${m[2]} · ${m[3]} HP</span></span>
         <span class="tw">${typeChips(m[1])}</span></div>
       <div class="foe-mv">${(m[4] || []).map(x2 => `<span>${esc(str(x2))}</span>`).join("")}</div>
-      ${answers}
+      ${answers}${handoverNote(groups[i] || [], nm, m[3])}${risks}
     </div>`;
   }).join("");
   return `<div class="vsband">
@@ -5332,7 +5412,11 @@ function renderRuns(){
         <select class="sync-in" id="runVer" aria-label="Version">${opts(VERSIONS.map(v => [v, VER_NAME[v]]), VER)}</select>
         <select class="sync-in" id="runStarter" aria-label="Starter">${opts(STARTERS.map(x => [x, x]), starter)}</select>
         <select class="sync-in" id="runTrade" aria-label="Trading">${opts([["no", "Solo"], ["yes", "Trades OK"]], tradeKey())}</select>
+        <select class="sync-in" id="runApproach" aria-label="Approach">${opts([["max", "Maximalist"], ["core", "Core six"]],
+          approach === "max" && !coreWanted ? "max" : "core")}</select>
       </div>
+      <div class="sync-p">It starts on this playthrough's picks. A core run keeps this six where the
+        new run offers it, and otherwise starts on its best one.</div>
       <div class="sync-row"><button class="sync-btn pri" data-ract="create">Start it</button></div>
     </div>
     <div class="sync-sec sync-adv">
@@ -5347,6 +5431,24 @@ function renderRuns(){
     <div class="sync-p">Playthroughs are saved in this browser. Deleting one leaves its last synced
       copy on the server, so its sync key can open it again.</div>`;
   renderRunList();
+}
+/* The approach a new playthrough is saved with, or null when it can't be on the core
+   approach. The sixes are fetched before the pick is saved, as everywhere else, so the
+   new run never opens on the Maximalist parties over a file that won't load. A six is
+   named by its members, so this run's carries over; with another starter it can't be the
+   same six, and "core:0" is the best one offered, which nameCore() names once it opens. */
+async function newRunApproach(kind, ver, startr, mode){
+  if (kind !== "core") return "max";
+  const part = corePart(mode, ver);
+  if (!part){ runMsg("This guide has no core sixes for that run."); return null; }
+  if (ver !== VER || !CORE_OPTS[mode]){
+    runMsg("Loading the core sixes…");
+    try { await loadPart(part); }
+    /* a 404 is a page two builds old: retrying can't help, a reload does */
+    catch (e){ runMsg(isStale(e) ? loadErrorText(e) : "Couldn't load the core sixes, so it wasn't started. Check your connection and try again."); return null; }
+    runMsg("");
+  }
+  return startr === starter && /^core:.+$/.test(approach) && !/^core:\d+$/.test(approach) ? approach : "core:0";
 }
 const runMsg = t => { const el = document.getElementById("runMsg"); if (el) el.textContent = t; };
 
@@ -5444,9 +5546,12 @@ async function runAction(b){
     dropRunFields(id);
     if (id === RUN) await openRun(next); else renderRunList();
   } else if (act === "create"){
-    const nid = addRun(runClean(val("runNew"), nextRunName()), {
-      ui: JSON.stringify({view: "play", version: val("runVer"), starter: val("runStarter"),
-                          trading: val("runTrade") === "yes", approach: "max"}),
+    const name = runClean(val("runNew"), nextRunName()), ui = {view: "play", version: val("runVer"),
+      starter: val("runStarter"), trading: val("runTrade") === "yes"};
+    ui.approach = await newRunApproach(val("runApproach"), ui.version, ui.starter, val("runTrade"));
+    if (!ui.approach) return;
+    const nid = addRun(name, {
+      ui: JSON.stringify(ui),
       ts: String(Date.now())});
     if (nid) await openRun(nid); else runMsg("This browser couldn't save a new playthrough.");
   } else if (act === "openkey"){

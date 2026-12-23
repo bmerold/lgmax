@@ -70,12 +70,10 @@ def _pcs(route, pc_on_walk):
 def handed_as(step, root, names, picks=None, name=None):
     """The name a stop hands a line over under. The Fighting Dojo's stop names both
     Hitmonlee and Hitmonchan, but its prize is one of them (SaffronCity_Dojo scripts.inc,
-    givemon VAR_TEMP_1), so it is the run's Dojo pick, else the one the section fields."""
-    got = [n for n in sorted(standin.received(step, names)) if C.line_root(names[n]) == root]
-    if len(got) > 1:
-        for want in ((picks or {}).get("dojo"), name):
-            if want in got: return want
-    return got[0] if got else None
+    givemon VAR_TEMP_1), so it is the run's Dojo pick; else standin.caught_as says."""
+    got = standin.caught_as(step, root, names, name)
+    want = (picks or {}).get("dojo")
+    return want if got and want in standin.received(step, names) and C.line_root(names[want]) == root else got
 
 
 def held_as(got, steps, names, picks=None):

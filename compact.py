@@ -19,6 +19,23 @@ OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
 # the leg badge and the per-step markers can never disagree. See sections.py for
 # the per-step worstTaken/ohkoRisk/faint the run simulator records.
 CLOSE_HP_PCT = 34
+# A thin margin: the plan is drawn on typical rolls (sections.run_section's median
+# outcome), so a member that ends a foe with no more HP than that foe's top roll
+# (worstTaken) is one extra hit from fainting -- a critical hit (double damage,
+# src/battle_script_commands.c Cmd_critcalc/Cmd_damagecalc) or one missed turn is
+# enough. Under THIN_HP_PCT it is flagged whatever the foe hits for. The page's
+# stepRisk and verify.py apply the same rule to the same packed steps.
+THIN_HP_PCT = 10
+
+
+def thin_margin(step):
+    """Whether a packed step (step_row) leaves its Pokemon standing on a thin margin.
+    An OHKO risk (ohkoRisk=15) is the stronger warning and is counted on its own."""
+    by, hp_left, worst, ohko, faint = step[2], step[8], step[14], step[15], step[16]
+    # a step the solve logged no HP for (a merged wild walk: no hpLeft, no worstTaken)
+    # packs as 0 and 0; that is "not measured", not "left on nothing"
+    return (by != -1 and not faint and not ohko and (hp_left > 0 or worst > 0)
+            and (hp_left <= THIN_HP_PCT or hp_left <= worst))
 PARTY_SIZE = 6      # include/constants/global.h
 
 
@@ -236,25 +253,33 @@ def main():
 
     def step_row(x):
         # [opp, lvl, by, move, moveType, eff, turns, switched, hpLeft, min, max,
-        #  selfKO, n, handover, worstTaken, ohkoRisk, faint, tactics]
+        #  selfKO, n, handover, worstTaken, ohkoRisk, faint, tactics, foeHpLeft]
         # tactics: League-only bag/setup use on this foe ("X Special ×2"), or -1
+        # foeHpLeft: the foe's HP when this Pokemon's share ends, so the page can
+        # say where a mid-fight handover happens (0: this step lands the KO)
         return [S(x["opp"]), x["lvl"], S(x.get("by")), S(x.get("move")),
                 S(x.get("moveType")), x.get("eff", 1), x.get("turns", 0),
                 1 if x.get("switched") else 0, x.get("hpLeft", 0),
                 x.get("dmgMin", 0), x.get("dmgMax", 0), 1 if x.get("selfKO") else 0,
                 x.get("n", 0), 1 if x.get("handover") else 0,
                 x.get("worstTaken", 0), 1 if x.get("ohkoRisk") else 0,
-                1 if x.get("faint") else 0, S(x.get("tactics"))]
+                1 if x.get("faint") else 0, S(x.get("tactics")),
+                x.get("foeHpLeft", 0)]
 
     def log_row(l):
-        # [encName, id, kind, location, steps, healedAfter, wildCount, patchedAfter]
+        # [encName, id, kind, location, steps, healedAfter, wildCount, patchedAfter,
+        #  levels]
         # patchedAfter: HP healed/revived from the bag after this fight, PP NOT
         # restored (between Elite Four members; sections.Member.patch_up)
+        # levels (core approach, route fights only): [[name, level], ...] the six go
+        # into this fight at, from the experience the fights before it paid
+        # (core.FightLevels); 0 where a section has one level throughout
         return [S(l["enc"]), l["id"], S(l["kind"]), S(l["location"]),
                 [step_row(x) for x in l["steps"]],
                 S(l["healedAfter"]) if isinstance(l.get("healedAfter"), str)
                     else (1 if l.get("healedAfter") else 0),
-                l.get("count", 0), 1 if l.get("patchedAfter") else 0]
+                l.get("count", 0), 1 if l.get("patchedAfter") else 0,
+                [[S(n), lv] for n, lv in l["levels"].items()] if l.get("levels") else 0]
 
     def merge_walks(log):
         """Interleaving scatters a map's wild battles between the trainers, which
@@ -514,13 +539,17 @@ def main():
             packed_log = [log_row(l) for l in merged]
             # Danger radar, derived from the packed steps the app renders (step_row
             # slots: hpLeft=8, ohkoRisk=15, faint=16): count opponents that can
-            # one-shot a mon and fights that finish on fumes, then a leg tier of
-            # 3 (lose a mon / no answer) > 2 (OHKO risk) > 1 (close) > 0 (safe).
+            # one-shot a mon, steps that end on a thin margin (thin_margin) and
+            # fights that finish on fumes, then a leg tier of 3 (lose a mon / no
+            # answer) > 2 (OHKO risk) > 1 (thin margin or close) > 0 (safe).
+            # A thin step is not also counted as close.
             ohko = sum(1 for lg in packed_log for s in lg[4] if s[15])
+            thin = sum(1 for lg in packed_log for s in lg[4] if thin_margin(s))
             close = sum(1 for lg in packed_log for s in lg[4]
-                        if not s[16] and not s[15] and 0 < s[8] < CLOSE_HP_PCT)
+                        if not s[16] and not s[15] and 0 < s[8] < CLOSE_HP_PCT
+                        and not thin_margin(s))
             u, f = leg["unanswered"], leg["faints"]
-            dg = 3 if (u or f) else 2 if ohko else 1 if close else 0
+            dg = 3 if (u or f) else 2 if ohko else 1 if (close or thin) else 0
             # The sim names a leg after its battles, so a leg that also threads a
             # multi-floor dungeon with no trainers (Seafoam Islands) gets titled after
             # the routes its trainers sit on, hiding the dungeon. Append the dungeon
@@ -545,7 +574,7 @@ def main():
                 "wb": leg["wildBattles"], "t": leg["turns"],
                 "wt": leg["wildTurns"], "f": f, "u": u,
                 # Danger radar: tier 0-3 + the OHKO-risk / close-fight counts.
-                "dg": dg, "ok": ohko, "cf": close,
+                "dg": dg, "ok": ohko, "cf": close, "tm": thin,
                 "st": sum(s["walk"] for s in stops),
                 "team": [member_row(t) for t in leg["team"]],
                 "log": packed_log,
@@ -640,9 +669,13 @@ def main():
                 "legs": leg_rows(sec, int(stage)),
                 # least-training objective: who has to be ground up to field this
                 # party -- [name, fromLevel, toLevel, grindTurns, returning 0/1,
-                #           grindSeconds]
+                #           grindSeconds, beforeFight, beforeFightName]
+                # beforeFight: the battle id (a log row's slot 1) this grind is made
+                # just before, partway through the section (core.FightLevels), or 0
+                # for one made before the section starts
                 "tr": [[S(b["name"]), b["from"], b["to"], b["turns"],
-                        1 if b["returning"] else 0, b.get("sec", 0)]
+                        1 if b["returning"] else 0, b.get("sec", 0),
+                        b.get("before", 0), S(b.get("beforeName"))]
                        for b in sec.get("training", [])],
             }
             if any(p["joins"] is not None or p["was"] for p in sec["partyPlan"]):
