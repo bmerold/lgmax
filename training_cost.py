@@ -105,7 +105,10 @@ def use_route_handover(route, avail):
     route may also catch a later form for the Pokedex -- LeafGreen's section 19 fishes a
     4% Kingler a few stops after its Krabby -- but the party member is the first one,
     trained up and evolved (the guide's party lines follow that one: strip.held), so a
-    fielded Kingler owes the Krabby's grind, not a wild Kingler's. Opt-in like
+    fielded Kingler owes the Krabby's grind, not a wild Kingler's. Where that one stop
+    lists two forms, standin.caught_as says which the later ones grew from (the rule the
+    page's party lines go by too), and each form the stop gives is its own catch:
+    Diglett's Cave gives a Dugtrio beside the Diglett. Opt-in like
     progression.use_evo_timing: the grind simulator runs before the route exists."""
     import standin, field_moves as FM
     names = {v["name"]: k for k, v in E.SPECIES.items()}
@@ -116,6 +119,11 @@ def use_route_handover(route, avail):
         first = names[n] if n else root
         _FIRST.update({sp: first for sp in C.line_members(root) if C.evolves_into(first, sp)})
     return dict(_FIRST)
+
+def first_form(species):
+    """The form this species' bill starts from (use_route_handover): itself, where the
+    route hands over no earlier one first."""
+    return _FIRST.get(species, species)
 
 def obtained_level(species, avail, _seen=None):
     """The level the run first holds this species at (see the module doc)."""
