@@ -176,10 +176,11 @@ EVENTS = [
 ]
 
 # In-game trades (src/data/ingame_trades.h), each at the building it lives in.
-# (received, given, stage, map, give-instruction). The instruction always asks for a
-# spare: a traded Pokémon leaves with its held item (TradeMons, src/trade_scene.c),
-# so handing over the team's could lose the Amulet Coin too. The stage is the first at
-# which the building is open AND you can hold the requested Pokémon.
+# (received, given, stage, map, what is worth knowing about the trade, or ""). The stage
+# is the first at which the building is open AND you can hold the requested Pokémon.
+# The last field says nothing of where the Pokémon to hand over comes from: spares.py
+# walks each run and names the real catch, the evolution and the PC visit, so a place
+# or a pre-evolution written here would only contradict it (`trade_note`).
 # each trade's NPC (a substring of the trader's object script label), so the stop
 # pins on the trader, not the door. Keyed by the species you RECEIVE, because the
 # Cinnabar Pokémon Lab holds three traders across two rooms (Clifton and Norma
@@ -193,47 +194,35 @@ INGAME_TRADE_NPC = {
 }
 _FR = E.VERSION == "fr"
 INGAME_TRADE_STOPS = [
+    # no wild table, gift or other trade has Mr. Mime, Farfetch'd or Lickitung
+    # (src/data/wild_encounters.json, data/maps/*/scripts.inc)
     ("Mr. Mime", "Abra",       13, "Route2_House",
-     f"Trade an Abra for Mr. Mime — the ONLY Mr. Mime in {'FireRed' if _FR else 'LeafGreen'}. Catch a "
-     "spare Abra on Route 24 to hand over (you keep your own)."),
-    ("Farfetch'd", "Spearow",  10, "VermilionCity_House2",
-     "Trade a Spearow for Farfetch'd — the only one in the game. Catch a "
-     "spare Spearow back on Route 22."),
+     f"the only Mr. Mime in {'FireRed' if _FR else 'LeafGreen'}"),
+    ("Farfetch'd", "Spearow",  10, "VermilionCity_House2", "the only one in the game"),
     # These three reverse/differ by version (ingame_trades.h INGAME_TRADE_NIDORAN /
     # _NIDORINOA / _LICKITUNG `#ifdef` blocks): FireRed gives the male Nidoran line
     # and asks for a Golduck, LeafGreen gives the female line and asks for a Slowbro.
-    (("Nidoran♀", "Nidoran♂", 9, "UndergroundPath_NorthEntrance",
-      "Trade a Nidoran♂ for a Nidoran♀ (fills the other gender's dex slot). Both "
-      "are on Route 3 — catch a spare Nidoran♂ to give; no leveling needed.") if _FR else
-     ("Nidoran♂", "Nidoran♀", 9, "UndergroundPath_NorthEntrance",
-      "Trade a Nidoran♀ for a Nidoran♂ (fills the other gender's dex slot). Both "
-      "are on Route 3 — catch a spare Nidoran♀ to give; no leveling needed.")),
-    (("Nidorina", "Nidorino",   12, "Route11_EastEntrance_2F",
-      "Trade a Nidorino for a Nidorina. LEVEL a Nidoran♂ to 16 to evolve it first — "
-      "catch a spare on Route 3 to raise, don't give your team's.") if _FR else
-     ("Nidorino", "Nidorina",   12, "Route11_EastEntrance_2F",
-      "Trade a Nidorina for a Nidorino. LEVEL a Nidoran♀ to 16 to evolve it first — "
-      "catch a spare on Route 3 to raise, don't give your team's.")),
-    ("Jynx", "Poliwhirl",      19, "CeruleanCity_House3",
-     "Trade a spare Poliwhirl for Jynx, not your team's. Super-Rod a Poliwag on Route 6 and LEVEL it "
-     "to 25 to evolve — or Super-Rod a Poliwhirl straight out of the water."),
-    (("Lickitung", "Golduck",   21, "Route18_EastEntrance_2F",
-      "Trade a spare Golduck for Lickitung, not your team's — the only Lickitung in the game. Catch a "
-      "Psyduck (Routes near water) and LEVEL it to 33 to evolve.") if _FR else
-     ("Lickitung", "Slowbro",   21, "Route18_EastEntrance_2F",
-      "Trade a spare Slowbro for Lickitung, not your team's — the only Lickitung in the game. LeafGreen "
-      "has no Psyduck, so you must LEVEL a spare Slowpoke to 37 (Slowpoke is on "
-      "Route 10 / Seafoam).")),
-    ("Electrode", "Raichu",    26, "CinnabarIsland_PokemonLab_Lounge",
-     "Trade a spare Raichu for Electrode, not your team's. No wild Raichu exists — catch a Pikachu "
-     "(Power Plant or Viridian Forest) and use a Thunder Stone on it."),
+    (("Nidoran♀", "Nidoran♂", 9, "UndergroundPath_NorthEntrance", "") if _FR else
+     ("Nidoran♂", "Nidoran♀", 9, "UndergroundPath_NorthEntrance", "")),
+    (("Nidorina", "Nidorino",   12, "Route11_EastEntrance_2F", "") if _FR else
+     ("Nidorino", "Nidorina",   12, "Route11_EastEntrance_2F", "")),
+    ("Jynx", "Poliwhirl",      19, "CeruleanCity_House3", ""),
+    (("Lickitung", "Golduck",   21, "Route18_EastEntrance_2F", "the only Lickitung in the game") if _FR else
+     ("Lickitung", "Slowbro",   21, "Route18_EastEntrance_2F", "the only Lickitung in the game")),
+    ("Electrode", "Raichu",    26, "CinnabarIsland_PokemonLab_Lounge", ""),
+    # Clifton and Norma share the Lounge (CinnabarIsland_PokemonLab_Lounge/scripts.inc)
     ("Tangela", "Venonat",     26, "CinnabarIsland_PokemonLab_Lounge",
-     "Trade a Venonat for Tangela (Norma, same room as the Raichu trade). Catch "
-     "a spare Venonat on Routes 12-15 to hand over."),
-    ("Seel", "Ponyta",         28, "CinnabarIsland_PokemonLab_ExperimentRoom",
-     "Trade a Ponyta for Seel. Catch a spare Ponyta on Mt. Ember (Sevii "
-     "Islands) to give — Seel is also catchable in the Seafoam Islands."),
+     "the second trader in this lounge"),
+    ("Seel", "Ponyta",         28, "CinnabarIsland_PokemonLab_ExperimentRoom", ""),
 ]
+def trade_note(got, give, fact):
+    """The trade stop's note. It always asks for a spare: a traded Pokémon leaves with
+    its held item (TradeMons, src/trade_scene.c), so handing over the team's could lose
+    the Amulet Coin too. Which spare, and where it was caught, is the run's to say
+    (spares.py), not this note's."""
+    return (f"Trade a spare {give} for {got}{' — ' + fact if fact else ''}. "
+            "Hand over the spare, never one of your team: it leaves with whatever it holds.")
+
 # A trade can't happen before you could actually have a spare of the give species.
 # progression.full_availability already gives each species the earliest stage it
 # could be IN HAND: for an evolution (Slowbro from a L37 Slowpoke) that stage comes
@@ -252,7 +241,7 @@ def _trade_stage(give, location_stage):
         return location_stage
     return max(location_stage, rec["stage"])
 
-for _got, _give, _st, _map, _note in INGAME_TRADE_STOPS:
+for _got, _give, _st, _map, _fact in INGAME_TRADE_STOPS:
     # The give-away species rides along as the stop's catch sub-task: you must
     # obtain a spare to hand over (you keep your own team). It becomes a per-
     # species checkbox on the trade stop, alongside the trade action itself.
@@ -953,8 +942,8 @@ def walked_tiles(path):
 # mouth, so there's no post-pass here. TM28 goes unused in combat, so a rider
 # carries it for free from stage 9 (the Cerulean grunt hands it over at the
 # end of stage 8).
-for _got, _give, _st, _map, _note in INGAME_TRADE_STOPS:
-    STOP_NOTES[(f"Trade for {_got} (give {_give})", _map)] = _note
+for _got, _give, _st, _map, _fact in INGAME_TRADE_STOPS:
+    STOP_NOTES[(f"Trade for {_got} (give {_give})", _map)] = trade_note(_got, _give, _fact)
 
 DIG_COST = 12
 DIG_STAGE = 9
