@@ -3798,7 +3798,7 @@ check("every in-game trade asks for a spare, not the team's own", not _no_spare,
 # it adds names neither a Pokemon outside the trade nor a place the route catches at.
 _trade_fact = {f"Trade for {got} (give {give})": (got, give, fact)
                for got, give, _s3, _m3, fact in TOUR.INGAME_TRADE_STOPS}
-_names = {sp["name"] for sp in E.SPECIES.values()}
+_species_names = {sp["name"] for sp in E.SPECIES.values()}
 _catch_places = {_BG.pretty_location(s["map"]) for st in _routej["stages"] for s in st["steps"]
                  if s.get("kind") == "catch"}
 def _names_in(text, words):
@@ -3806,7 +3806,7 @@ def _names_in(text, words):
 _stale_note = [(s["what"], s.get("note")) for s in _rt_trades
                if s["what"] not in _trade_fact
                or not (s.get("note") or "").startswith(TOUR.trade_note(*_trade_fact[s["what"]]))]
-_plans = [(w, _names_in(fact, _names - {got, give}) + _names_in(fact, _catch_places))
+_plans = [(w, _names_in(fact, _species_names - {got, give}) + _names_in(fact, _catch_places))
           for w, (got, give, fact) in _trade_fact.items()]
 check("no in-game trade's note says where its spare comes from (the run does)",
       len(_rt_trades) == len(_trade_fact) and bool(_catch_places) and not _stale_note
