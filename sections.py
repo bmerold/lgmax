@@ -821,8 +821,12 @@ def choose_moveset(pm, pool, opponents, badges, keep=()):
 class Member:
     __slots__ = ("species", "name", "mon", "moves", "pp", "hp", "maxhp", "types",
                  "level", "used", "minHpPct", "fainted", "refills", "pool", "obey",
-                 "legBase", "legMinHpPct", "legFaints", "boosts", "stint")
+                 "legBase", "legMinHpPct", "legFaints", "boosts", "stint", "base", "learnt")
     def __init__(self, mon, moves, pool=None, obey=1.0):
+        # the Pokemon the section starts with: a core member gains levels on the
+        # way through (relevel), and every walk starts again from this one
+        self.base = (mon, obey)
+        self.learnt = {}      # move learnt on the way through -> where from ("Lv 13")
         # >1 for a traded Pokemon above the badge obedience cap: every turn it
         # spends loafing is a turn, but it is not a use of the move, so the
         # penalty lands on the clock and not on the PP bar.
@@ -867,8 +871,36 @@ class Member:
         pct = max(0.0, self.hp) / self.maxhp * 100
         self.minHpPct = min(self.minHpPct, pct)
         self.legMinHpPct = min(self.legMinHpPct, pct)
+    def relevel(self, mon, obey):
+        """A level gained partway through the section (core.FightLevels): the same
+        species and moves with the new level's stats. HP in hand rises by the
+        max-HP gain and a fainted one stays down (CalculateMonStats, src/pokemon.c:
+        `if (currentHP != 0) currentHP += newMaxHP - oldMaxHP`)."""
+        gain = mon["stats"]["hp"] - self.maxhp
+        self.mon, self.obey = mon, obey
+        self.maxhp = mon["stats"]["hp"]; self.level = mon["level"]
+        if self.hp > 0: self.hp += gain
+    def learn(self, move, origin):
+        """A level-up move that lands in a free slot partway through the section."""
+        self.teach(move); self.learnt[move] = origin
+    def rebase(self):
+        """Back to the Pokemon the section started with -- the one the guide's
+        party shows -- on the same share of its HP, without the moves it learnt
+        on the way (every walk learns them afresh)."""
+        if self.learnt:
+            self.moves = [mv for mv in self.moves if mv not in self.learnt]
+            for mv in self.learnt:
+                self.pp.pop(mv, None); self.used.pop(mv, None)
+            self.learnt = {}
+        mon, obey = self.base
+        if self.mon is mon: return
+        share = self.hp / self.maxhp
+        self.mon, self.obey = mon, obey
+        self.maxhp = mon["stats"]["hp"]; self.level = mon["level"]
+        self.hp = share * self.maxhp
     def reset(self):
         """Start of section: wipe the ledger too."""
+        self.rebase()
         self.unboost()
         self.hp = float(self.maxhp); self.minHpPct = 100.0; self.fainted = 0
         self.refills = 0
@@ -2193,6 +2225,12 @@ def _roll_segment(rng, m, p, thr, opp, rem, hp_to, switched, faster, slots,
     return (out["done"], int(math.ceil(out["foe"] - 1e-9)), out["turns"], uses,
             out["stalled"])
 
+# The core approach's fight-by-fight levels (core.FightLevels), or None: set by
+# solve_section for the length of one solve, so every walk of that section --
+# the party build's and the final one -- levels the same way. Never on at the
+# League, whose replays (core.league_replays) are keyed without it.
+LEVELLING = None
+
 def run_section(team, battles, badges, heal_after_idx, tm_value=None,
                 carry=None, stage=None, rng=None):
     """Walk the section with one party, no items. Returns a full ledger.
@@ -2209,6 +2247,7 @@ def run_section(team, battles, badges, heal_after_idx, tm_value=None,
                 if mv in c["pp"]: m.pp[mv] = c["pp"][mv]
             m.hp = m.maxhp * c["hpPct"]
             m.leg_mark()
+    walk = LEVELLING.begin() if LEVELLING is not None else None
     log, total_turns, faints, failed = [], 0.0, 0, 0
     item_uses = 0.0     # expected trainer heals (Full Restores etc.) spent on us
     # the player's bag, opened only for the League (tactics.py)
@@ -2264,6 +2303,9 @@ def run_section(team, battles, badges, heal_after_idx, tm_value=None,
             active = None          # party order is free to set before a trainer
             # the ghost Marowak is no trainer, and JOIN_AT doesn't count it either
             trainers_seen += enc["kind"] != "scripted"
+            # between fights, not inside them: the levels the last fights' experience
+            # reached are the ones this fight is planned and fought at
+            if walk is not None: walk.enter(enc, have, failed)
         entries = []
         league = kit is not None and enc["kind"] in LEAGUE_KINDS
         for m in team: m.unboost()          # stat stages never outlive a battle
@@ -2424,6 +2466,8 @@ def run_section(team, battles, badges, heal_after_idx, tm_value=None,
         log.append({"enc": enc["name"], "id": enc["id"], "kind": enc["kind"],
                     "location": enc["location"], "steps": entries,
                     "group": enc.get("group"), "bag": len(slots)})
+        if walk is not None and enc["kind"] != "wild":
+            log[-1]["levels"] = walk.leave(enc, entries, have, failed)
         if enc["kind"] == "elite4" and bi not in heal_after_idx:
             # Between League members you may use the bag (Revives, Full Restores)
             # before walking into the next room, so every member is fought at full
@@ -2440,12 +2484,13 @@ def run_section(team, battles, badges, heal_after_idx, tm_value=None,
                 m.restore(); m.leg_mark()
             log[-1]["healedAfter"] = why
     if battles: mark(len(battles) - 1, None)
+    if walk is not None: walk.close(team)
     hp_lost = sum(1.0 - (max(0.0, m.hp) / m.maxhp) for m in team) / max(1, len(team))
     return {"turns": total_turns, "wildTurns": wild_turns, "hpLost": hp_lost,
             "wildLed": dict(wild_led),
 
             "faints": faints, "failed": failed, "log": log, "legMarks": marks,
-            "itemUses": item_uses,
+            "itemUses": item_uses, "walk": walk,
             "leagueKit": kit.ledger() if kit else None,
             "ppLeft": min([min(m.pp.values()) / max(1, max(E.MOVES[x]["pp"] for x in m.moves))
                            for m in team], default=1.0),
@@ -2590,6 +2635,12 @@ def swap_pass(team, chosen, members, battles, badges, heal_idx, carry, stage, mo
     return team, chosen, history
 
 
+def training_row(species, name, frm, to, turns, returning, avail):
+    """One line of a section's training bill."""
+    return {"species": species, "name": name, "from": frm, "to": to,
+            "turns": round(turns, 1), "returning": returning,
+            "sec": round(TC.grind_seconds(species, frm, to, avail))}
+
 def training_bill(team, level, avail, roster, levels=None):
     """The per-member grind the chosen party needs, for the guide."""
     if roster is None:
@@ -2599,9 +2650,7 @@ def training_bill(team, level, avail, roster, levels=None):
         to = (levels or {}).get(m.species, level)
         t, frm, back = roster.owed(m.species, to, avail)
         if t > 0:
-            out.append({"species": m.species, "name": m.name, "from": frm, "to": to,
-                        "turns": round(t, 1), "returning": back,
-                        "sec": round(TC.grind_seconds(m.species, frm, to, avail))})
+            out.append(training_row(m.species, m.name, frm, to, t, back, avail))
     return out
 
 def pick_key(res, sp, obj=TURNS_ONLY, team=()):
@@ -2793,6 +2842,7 @@ def keep_known(m, stage, opponents, badges):
         if len(m.moves) < 4 and mv not in m.moves: m.teach(mv)
 
 def specimen_origin(m, mv, stage):
+    if mv in m.learnt: return m.learnt[mv]      # learnt on the way: its own level-up
     """move_origin for a party member this section. One this specimen doesn't have by
     level is from its TM, whatever the learnsets say: a Charizard's Flamethrower let go
     and bought back, or the Psychic of a traded Jynx that never was a Smoochum."""
@@ -2983,10 +3033,21 @@ def replay_key(z):
         "badges": z["badges"], "heal": z["heal_idx"], "carry": z["carry"],
         "stage": z["stage"], "join": JOIN_AT, "crowd": CROWD, "moveJoin": MOVE_JOIN})
 
-def solve_section(stage, encs, starter, avail, tm_value=None, carry=None, moon_used=None,
-                  level_override=None, heal_override=None, train_roster=None, plan=None,
-                  bill_weight=1.0, core=None, specialists=True, skip_hms=frozenset(),
-                  hm_helpers=(), member_levels=None, replay_seed=None, idle_share=LEAGUE_THROW_SHARE):
+def solve_section(*args, levelling=None, **kw):
+    """One section's party (_solve_section). `levelling` (core.FightLevels) has the
+    core gain its levels fight by fight on every walk of this solve; the result
+    then carries the chosen walk as "_walk", for core.solve_core_run to take off."""
+    global LEVELLING
+    LEVELLING = levelling
+    try:
+        return _solve_section(*args, **kw)
+    finally:
+        LEVELLING = None
+
+def _solve_section(stage, encs, starter, avail, tm_value=None, carry=None, moon_used=None,
+                   level_override=None, heal_override=None, train_roster=None, plan=None,
+                   bill_weight=1.0, core=None, specialists=True, skip_hms=frozenset(),
+                   hm_helpers=(), member_levels=None, replay_seed=None, idle_share=LEAGUE_THROW_SHARE):
     """One section's party. `core` (the core approach) is a list of species that
     are always fielded -- never pruned, swapped or evicted for an HM carrier --
     and `specialists` says whether anything else may join them for this section.
@@ -3108,7 +3169,7 @@ def solve_section(stage, encs, starter, avail, tm_value=None, carry=None, moon_u
                           # a copy counts by how many are paid for by now (O.tm_allowed),
                           # so neither the order nor a line with none left tells two apart
                           O.STORE and {k: sorted(v) for k, v in O.STORE.items() if v},
-                          O.LAST_USE, O.HANDED_STAGE))
+                          O.LAST_USE, O.HANDED_STAGE) + ((LEVELLING.key(),) if LEVELLING else ()))
 
     # ---- screen with the scalar model
     screened = []
@@ -3241,6 +3302,8 @@ def solve_section(stage, encs, starter, avail, tm_value=None, carry=None, moon_u
     final = run_section(team, battles, badges, heal_idx, tm_value, carry=carry,
                         stage=stage,
                         rng=None if replay_seed is None else random.Random(replay_seed))
+    # the party shown is the one that starts the section, plus what it learnt on the way
+    if final["walk"]: final["walk"].show(final["team"])
     # what a replay needs to fight this section again with the chosen party
     # (league_sets' random-roll trials); in-process only, never serialized
     LAST_SOLVE.update(team=[Member(m.mon, list(m.moves), m.pool, m.obey) for m in team],
@@ -3326,7 +3389,10 @@ def solve_section(stage, encs, starter, avail, tm_value=None, carry=None, moon_u
         "stage": stage, "starter": starter, "level": level,
         "badges": badges["count"],
         "objective": "training" if train_roster is not None else "turns",
-        "training": training_bill(final["team"], level, avail, train_roster, own),
+        # ...and what a core member is ground up partway, at the fight that needs it
+        "training": (training_bill(final["team"], level, avail, train_roster, own)
+                     + (final["walk"].bills if final["walk"] else [])),
+        **({"_walk": final["walk"]} if final["walk"] else {}),
         "battles": len(trainer_battles),
         "noBattles": not trainer_battles,
         "wildBattles": len(wild_only),

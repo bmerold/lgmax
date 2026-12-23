@@ -107,7 +107,12 @@ JSON in `data/`. `tour.py` runs before `sections.py`, so `sections.py` may read 
   swapped, or evicted for an HM carrier; it gives up a move instead). Its levels come from
   `core.CoreLedger` (trainer XP actually earned, pooled to the laggard), not the curve; a
   section the six can't clear at that level gets the cheaper of a specialist or a grind, and
-  nothing else. Fly is required only once a core member can carry it;
+  nothing else. On the route the levels rise fight by fight (`core.FightLevels`, set as
+  `sections.LEVELLING` for one solve): each trainer's XP is in before the next fight, a level-up
+  move lands where a slot is free, the form stays the section's, and a grind is billed at the
+  fight that needs it (a training row with `before`). The League is entered at one level
+  (its replays are keyed without levelling). Each log row carries the `levels` it was fought at;
+  verify.py replays them from `approach.exp`. Fly is required only once a core member can carry it;
   before that `standin.py` names a bird the route has caught to make the flights (annotation only,
   after the solve: it never fights, so it must not change a party, level or battle). The user approved
   "one curve per approach"; the maximalist curve stays shared across all its combinations.

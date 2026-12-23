@@ -247,14 +247,19 @@ def main():
                 1 if x.get("faint") else 0, S(x.get("tactics"))]
 
     def log_row(l):
-        # [encName, id, kind, location, steps, healedAfter, wildCount, patchedAfter]
+        # [encName, id, kind, location, steps, healedAfter, wildCount, patchedAfter,
+        #  levels]
         # patchedAfter: HP healed/revived from the bag after this fight, PP NOT
         # restored (between Elite Four members; sections.Member.patch_up)
+        # levels (core approach, route fights only): [[name, level], ...] the six go
+        # into this fight at, from the experience the fights before it paid
+        # (core.FightLevels); 0 where a section has one level throughout
         return [S(l["enc"]), l["id"], S(l["kind"]), S(l["location"]),
                 [step_row(x) for x in l["steps"]],
                 S(l["healedAfter"]) if isinstance(l.get("healedAfter"), str)
                     else (1 if l.get("healedAfter") else 0),
-                l.get("count", 0), 1 if l.get("patchedAfter") else 0]
+                l.get("count", 0), 1 if l.get("patchedAfter") else 0,
+                [[S(n), lv] for n, lv in l["levels"].items()] if l.get("levels") else 0]
 
     def merge_walks(log):
         """Interleaving scatters a map's wild battles between the trainers, which
@@ -640,9 +645,13 @@ def main():
                 "legs": leg_rows(sec, int(stage)),
                 # least-training objective: who has to be ground up to field this
                 # party -- [name, fromLevel, toLevel, grindTurns, returning 0/1,
-                #           grindSeconds]
+                #           grindSeconds, beforeFight, beforeFightName]
+                # beforeFight: the battle id (a log row's slot 1) this grind is made
+                # just before, partway through the section (core.FightLevels), or 0
+                # for one made before the section starts
                 "tr": [[S(b["name"]), b["from"], b["to"], b["turns"],
-                        1 if b["returning"] else 0, b.get("sec", 0)]
+                        1 if b["returning"] else 0, b.get("sec", 0),
+                        b.get("before", 0), S(b.get("beforeName"))]
                        for b in sec.get("training", [])],
             }
             if any(p["joins"] is not None or p["was"] for p in sec["partyPlan"]):

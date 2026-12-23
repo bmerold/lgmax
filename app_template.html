@@ -368,6 +368,8 @@ tr.loses{opacity:.62}
 /* the tail of a mid-fight handover — reads as a continuation, not a new fight */
 .step.ho{border-style:dashed;background:transparent;margin-left:-2px}
 .healnote{font-size:11.5px;color:var(--good);font-weight:600;margin-top:8px}
+.lvnote{font-size:11.5px;color:var(--ink-3);margin-top:7px}
+.trainnote{font-size:11.5px;color:var(--accent);font-weight:600;margin-top:7px}
 .logno{display:inline-block;min-width:20px;height:20px;border-radius:0;margin-right:7px;
   background:var(--surface-3);color:var(--ink-2);font:600 11px/20px "IBM Plex Mono",monospace;
   text-align:center;vertical-align:1px;padding:0 4px}
@@ -2824,12 +2826,14 @@ function renderSecPanel(id, leg){
   // where the six's own experience had them, and who joins them here
   if (coreOn() && d.ap){
     const [led, after, spec] = d.ap;
-    const raised = d.lv > led;
+    const raised = d.lv > led, onWay = (d.tr || []).some(t => t[6]);
     prep += `<section class="card"><div class="card-h"><h2>Your six here</h2>
         <span class="note">Lv ${d.lv}${raised ? ` (their experience reached Lv ${led})` : ""} → about Lv ${after} after</span></div>
       <p class="note kitnote">${raised
         ? `The six can't clear this section at the level their trainer experience reached, so they grind to Lv ${d.lv} first (below).`
-        : `Trainer experience alone has the six at this level — no grinding needed for them here.`}
+        : onWay
+        ? `Trainer experience has the six at this level going in, and they gain more fight by fight. One fight on the way needs a grind first (below, and at that fight in Step by step).`
+        : `Trainer experience alone has the six at this level going in — no grinding needed for them here. They level up fight by fight: Step by step shows the level expected at each one.`}
       ${spec.length ? ` A specialist joins for this section only: <b>${spec.map(n => esc(str(n))).join(", ")}</b>.` : ""}
       </p>${d.si ? `<div class="note kitnote">${standInList(d, id)}</div>` : ""}</section>`;
   }
@@ -2837,19 +2841,22 @@ function renderSecPanel(id, leg){
     prep += `<section class="card"><div class="card-h"><h2>Amulet Coin</h2>
         <span class="note">Doubles the prize when its holder is sent out, even late in the fight</span></div>
       <div class="note kitnote">${coinList(d)}</div></section>`;
-  // tr: [name, fromLevel, toLevel, grindTurns, returning] -- the party is chosen to
-  // need as little of this as possible (sections.py least-training objective)
+  // tr: [name, fromLevel, toLevel, grindTurns, returning, grindSeconds, beforeFight,
+  // beforeFightName] -- the party is chosen to need as little of this as possible
+  // (sections.py least-training objective). beforeFight (core approach): the grind is
+  // made partway through, just before that fight, not before the section starts
   if (d.tr && d.tr.length){
     const tot = d.tr.reduce((a, t) => a + t[3], 0), secs = trainSeconds(d);
-    prep += `<section class="card"><div class="card-h"><h2>Train before this section</h2>
+    prep += `<section class="card"><div class="card-h"><h2>${
+      d.tr.every(t => t[6]) ? "Train during this section" : "Train before this section"}</h2>
         <span class="note">~${Math.round(tot)} turns of wild battles in all${secs ? ` · ${fmtDur(secs)}` : ""}</span></div>
       <div class="ctab-wrap"><table class="ctab"><thead><tr>
         <th>Pokémon</th><th>Level</th><th>Grind</th><th></th>
       </tr></thead><tbody>
-        ${d.tr.map(([name, from, to, turns, back, secs]) => `<tr><td><b>${esc(str(name))}</b></td>
+        ${d.tr.map(([name, from, to, turns, back, secs, at, atName]) => `<tr><td><b>${esc(str(name))}</b></td>
           <td class="mono">Lv ${from} → ${to}</td>
           <td class="mono">~${Math.round(turns)} turns${secs ? ` · ${fmtDur(secs)}` : ""}</td>
-          <td class="dim">${coreOn() ? (back ? "catch-up grind" : "new to the party") : (back ? "back from the bench" : "new to the party")}</td></tr>`).join("")}
+          <td class="dim">${at ? `on the way, just before ${esc(str(atName))}` : coreOn() ? (back ? "catch-up grind" : "new to the party") : (back ? "back from the bench" : "new to the party")}</td></tr>`).join("")}
       </tbody></table></div>
       <p class="note kitnote">The rest of the party either fought through the last section and kept
       pace, or joins already at this level. "Fastest places to grind" below shows where each
@@ -3092,7 +3099,7 @@ function renderSecPanel(id, leg){
       listHtml += logRow(seqLog[li++], 0);
   };
   stops.forEach((s, i) => {
-    const st = {key: keys[i], done: stopDone(s), next: i === nextIdx};
+    const st = {key: keys[i], done: stopDone(s), next: i === nextIdx, tr: d.tr};
     if (str(s[0]) === "trainer"){
       const pre = stopLines(d, s, id);      // a fight's own row has no room for them
       if (pre) listHtml += `<div class="rt-pre${st.done ? " done" : ""}">${pre}</div>`;
@@ -3601,6 +3608,16 @@ function dangerBadge(L){
   return `<span class="dchip ${cls}" title="Danger radar — ${esc(bits.join(", "))}">⚠ ${
     esc(tier === 3 ? "danger" : tier === 2 ? "OHKO risk" : "close fights")}</span>`;
 }
+/* Core approach: the level each of the six goes into this fight at, from the experience
+   the fights before it paid (log row slot 8, [[name, level], ...]), and the grind it
+   needs first, if any: the tr rows whose slot 6 is this fight's id (compact.py). */
+function fightLevels(l, tr){
+  const levels = l[8] || [], train = (tr || []).filter(t => t[6] && t[6] === l[1]);
+  return train.map(([name, from, to, turns, , secs]) => `<div class="trainnote">Train first: ${esc(str(name))}
+      Lv ${from} → ${to} · ~${Math.round(turns)} turns of wild battles${secs ? ` · ${fmtDur(secs)}` : ""}</div>`).join("")
+    + (levels.length ? `<div class="lvnote" title="The level each of your six has reached by this fight, from the trainers before it">Expected going in: ${
+      levels.map(([n, lv]) => `${esc(str(n))} Lv ${lv}`).join(" · ")}</div>` : "");
+}
 function logRow(l, fightNo, st){
   st = st || {};
   const name = l[0], kind = l[2], location = l[3], steps = l[4], healed = l[5],
@@ -3632,6 +3649,7 @@ function logRow(l, fightNo, st){
         const r = fightRisk(steps); return r.tier
           ? `<span class="rchip ${r.tier === 3 ? "risk-hi" : r.tier === 2 ? "risk-mid" : "risk-lo"}" title="Danger radar — ${esc(r.label)}">⚠ ${esc(RISK_LABEL[r.tier])}</span>`
           : ""; })()}</div>
+    ${fightLevels(l, st.tr)}
     <div class="log-steps">${steps.map(st => {
       const opp = st[0], lvl = st[1], by = st[2], move = st[3], turns = st[6],
             selfKO = st[11], handover = st[13], tac = st[17];
@@ -4315,7 +4333,7 @@ function renderPlay(){
     railHtml = `<section class="rail-sec rail-step"><div class="po-desc">
       ${key ? `<span class="chk big${bigOn ? " on" : ""}" ${allkeys ? `data-allkeys="${esc(allkeys)}"` : `data-key="${esc(key)}"`} title="${allkeys ? "mark every species here caught" : "mark this step done"}">✓</span>` : ""}
       <div class="po-body">${desc}${stopNote ? `<div class="stop-note">⚠ ${esc(stopNote)}</div>` : ""}</div></div></section>`;
-    if (row) railHtml += railSection("The fight", vsBand(row));
+    if (row) railHtml += railSection("The fight", fightLevels(row, ctx.d.tr) + vsBand(row));
     else if (node && node.stop && str(node.stop[0]) === "event")
       // an in-game trade shows GIVE→GET; a static-mon catch shows the mon + odds
       railHtml += railSection(hasOwnAction(node.stop) ? "The trade" : "Catch it",
