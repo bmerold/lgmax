@@ -5348,7 +5348,8 @@ async function newRunApproach(kind, ver, startr, mode){
   if (ver !== VER || !CORE_OPTS[mode]){
     runMsg("Loading the core sixes…");
     try { await loadPart(part); }
-    catch (e){ runMsg("Couldn't load the core sixes, so it wasn't started. Check your connection and try again."); return null; }
+    /* a 404 is a page two builds old: retrying can't help, a reload does */
+    catch (e){ runMsg(isStale(e) ? loadErrorText(e) : "Couldn't load the core sixes, so it wasn't started. Check your connection and try again."); return null; }
     runMsg("");
   }
   return startr === starter && /^core:.+$/.test(approach) && !/^core:\d+$/.test(approach) ? approach : "core:0";
