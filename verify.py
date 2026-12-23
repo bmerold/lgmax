@@ -453,6 +453,67 @@ check("wild encounters follow the game's cooldown and tile-change gate",
 _r1 = sum(m["battles"] for m in _SEC.route_wild_load().get(1, []) if m["map"] == "Route1")
 check("section 1's Route 1 walks cost a few wild battles, not ten", 2 < _r1 < 5, str(_r1))
 
+# On the Bicycle DoWildEncounterRateTest cuts the rate (x16) to 80/100 before the buff
+# is added (src/wild_encounter.c lines 312-313): rate 21 rolls 268/1600, not 336, and
+# twenty steps of one grass ride at 1.409 battles against 1.594 on foot. The route
+# rides from the Bike Shop on, wherever the map header allows cycling.
+_grass = [(0, False)] + [(1, True)] * 20
+_foot, _ride = (_WK.walk_encounters(_grass, 21, riding=r)[0] for r in (False, True))
+_leg = lambda m, y, x0, x1, **kw: dict({"kind": "item", "map": m, "at": [x1, y],
+                                        "path": [[m, x0, y], [m, x1, y]]}, **kw)
+_info = {m: {"rate": 21} for m in ("Route1", "PowerPlant")}
+_r1row = max({y for _, y in _WK.encounter_tiles("Route1")},
+             key=lambda y: sum(1 for _, yy in _WK.encounter_tiles("Route1") if yy == y))
+def _synthetic(steps, has_bike=False):
+    _, _, w, bike = _SEC._stage_walk_encounters(steps, _info, has_bike)
+    return dict(w), bike
+_shop = {"kind": "event", "map": "CeruleanCity_BikeShop", "at": [4, 9], "path": []}
+_r1leg = _leg("Route1", _r1row, 0, 23)
+_r1tiles = [(_WK.tile_behaviours("Route1").get((x, _r1row)), (x, _r1row) in _WK.encounter_tiles("Route1"))
+            for x in range(1, 24)]
+_walked, _ridden = (_WK.walk_encounters(_r1tiles, 21, riding=r)[0] for r in (False, True))
+_bike_stops = [st["stage"] for st in json.load(open(f"{OUT}/route.json"))["stages"]
+               for s in st["steps"] if s["kind"] == "event" and _WK.hands_over_bicycle(s["map"])]
+check("a ridden walk rolls wild battles at the Bicycle's 80% rate, from the Bike Shop on",
+      _WK._roll(21, 0, True) * _WK.MAX_ENCOUNTER_RATE == 268
+      and abs(_foot - 1.5935) < 1e-3 and abs(_ride - 1.4093) < 1e-3
+      and 0 < _ridden < _walked
+      and _synthetic([_r1leg]) == ({"Route1": _walked}, False)
+      and _synthetic([_shop, _r1leg]) == ({"Route1": _ridden}, True)
+      and _synthetic([_r1leg], True) == ({"Route1": _ridden}, True)
+      and _WK.allows_cycling("Route1") and not _WK.allows_cycling("PowerPlant")
+      and _synthetic([_leg("PowerPlant", 5, 1, 9)], True) == _synthetic([_leg("PowerPlant", 5, 1, 9)], False)[:1] + (True,)
+      and len(_bike_stops) == 1,
+      f"{_foot} {_ride} {_walked} {_ridden} {_bike_stops}")
+
+# Every battle restarts the cooldown and the buff, not just a trainer's or a catch's:
+# all of them start through Task_BattleStart (src/battle_setup.c), which calls
+# RestartWildEncounterImmunitySteps. Zapdos stands at (5,11) in the Power Plant
+# (PowerPlant_EventScript_Zapdos runs dowildbattle): the walk on from him starts cold,
+# 0.42 battles over eight steps where a walk that had not fought would meet 0.77.
+_pp = lambda x0, x1: [(_WK.tile_behaviours("PowerPlant").get((x, 5)), (x, 5) in _WK.encounter_tiles("PowerPlant"))
+                      for x in range(x0 + 1, x1 + 1)]
+_n1, _d1, _p1 = _WK.walk_encounters(_pp(1, 9), 21)
+_cold = _n1 + _WK.walk_encounters(_pp(9, 17), 21, None, _p1)[0]
+_warm = _n1 + _WK.walk_encounters(_pp(9, 17), 21, _d1, _p1)[0]
+_zap = lambda kind, at: _synthetic([_leg("PowerPlant", 5, 1, 9, kind=kind, at=at),
+                                    _leg("PowerPlant", 5, 9, 17)])[0]["PowerPlant"]
+_fights = sorted({s["what"] for st in json.load(open(f"{OUT}/route.json"))["stages"]
+                  for s in st["steps"] if s["kind"] not in ("trainer", "catch")
+                  and _SEC._stop_starts_battle(s)})
+check("the encounter cooldown restarts after every stop that starts a battle",
+      abs(_cold - _n1 - 0.4220) < 1e-3 and abs(_warm - _n1 - 0.7706) < 1e-3
+      and _zap("event", [5, 11]) == _cold and _zap("event", [5, 12]) == _warm
+      and _zap("hidden", [5, 11]) == _warm
+      and _zap("trainer", [9, 5]) == _cold and _zap("catch", [9, 5]) == _cold
+      and _WK.script_battle_at("PokemonTower_6F", 11, 15)
+      and _WK.script_battle_at("ThreeIsland_BerryForest", 4, 8)
+      and not _WK.script_battle_at("VermilionCity_PokemonFanClub", 5, 4)
+      and {"Catch Articuno", "Catch Zapdos", "Catch Moltres", "Wake & catch Snorlax (Poké Flute)",
+           "Rescue Lostelle in the Berry Forest"} <= set(_fights)
+      and any(f.startswith("Ghost Marowak") for f in _fights) and len(_fights) == 6,
+      f"{_cold - _n1} {_warm - _n1} {_fights}")
+
 # The Safari Zone is catch-only: you throw Safari Balls and never battle, so its
 # encounters must cost nothing in the section sim -- they keep the section non-empty
 # (so it still fields HM carriers for the walk) but are never fought. Any battle

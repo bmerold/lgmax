@@ -182,12 +182,25 @@ def _segment_tiles(a, b):
     elif (x0, y0) != (x1, y1):     # diagonal corner artifact: just the endpoint
         yield (x1, y1)
 
-def _stage_walk_encounters(route_steps, info):
+def _stop_starts_battle(stop):
+    """Does this route stop end in a battle? Trainers and catches do by kind; an
+    event or scripted stop does when the script on its tile starts one (Snorlax, the
+    birds, the Ghost Marowak, Lostelle's Hypno)."""
+    if stop.get("kind") in ("trainer", "catch"): return True
+    # an item can share the tile (the Leftovers under Route 12's Snorlax): only the
+    # stop that runs the script counts
+    at = stop.get("at") if stop.get("kind") in ("event", "scripted") else None
+    return bool(at) and W.script_battle_at(stop.get("map"), at[0], at[1])
+
+def _stage_walk_encounters(route_steps, info, has_bike=False):
     """(tiles entered, encounter tiles entered, expected wild battles) per map over
-    a section's walk, in order. The game restarts its encounter cooldown on every map
-    load and battle (RestartWildEncounterImmunitySteps), so the state starts fresh
-    on each map change and after each trainer or catch stop; the tile underfoot
-    carries over."""
+    a section's walk, in order, and whether the Bicycle is in the Bag at its end.
+    The game restarts its encounter cooldown on every map load and battle
+    (RestartWildEncounterImmunitySteps), so the state starts fresh on each map
+    change and after each stop that starts a battle; the tile underfoot carries
+    over. Once the route has the Bicycle (`has_bike`, or the Bike Shop stop on the
+    way) every walk on a map that allows cycling is taken as ridden -- it is the
+    faster way to cover the ground -- and rolls at the Bicycle's lower rate."""
     import collections as _c
     steps, enc, wild = _c.defaultdict(int), _c.defaultdict(int), _c.defaultdict(float)
     dist, prev, here = None, None, None
@@ -202,11 +215,13 @@ def _stage_walk_encounters(route_steps, info):
             steps[mp] += len(tiles); enc[mp] += sum(e for _, e in tiles)
             rate = (info.get(mp) or {}).get("rate")
             if rate:
-                n, dist, _ = W.walk_encounters(tiles, rate, dist, prev)
+                n, dist, _ = W.walk_encounters(tiles, rate, dist, prev,
+                                               riding=has_bike and W.allows_cycling(mp))
                 wild[mp] += n
             if tiles: prev = tiles[-1][0]
-        if s2.get("kind") in ("trainer", "catch"): dist = W.FRESH   # it ended in a battle
-    return steps, enc, wild
+        if _stop_starts_battle(s2): dist = W.FRESH
+        if s2.get("kind") == "event" and W.hands_over_bicycle(s2.get("map")): has_bike = True
+    return steps, enc, wild, has_bike
 
 def route_wild_load():
     """Wild battles per section, counted from the ACTUAL route walk rather
@@ -220,14 +235,14 @@ def route_wild_load():
     for maps in W.section_wild_load().values():
         for m in maps: info[m["map"]] = m
     rt = json.load(open(rp))
-    out = {}
+    out, has_bike = {}, False       # the Bicycle stays in the Bag from stage to stage
     for st in rt["stages"]:
         stage = st["stage"]
         # Count the tiles the path actually ENTERS that are encounter ground
         # (grass/cave), not the whole map's grass share applied to every step --
         # otherwise a route that skirts the grass (Cycling Road, a road across
         # Route 13) is charged wild battles it never fights.
-        steps, enc, wild = _stage_walk_encounters(st["steps"], info)
+        steps, enc, wild, has_bike = _stage_walk_encounters(st["steps"], info, has_bike)
         entries = []
         for mp, battles in wild.items():
             m = info.get(mp)
