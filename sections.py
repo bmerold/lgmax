@@ -3375,6 +3375,17 @@ def solve_section(stage, encs, starter, avail, tm_value=None, carry=None, moon_u
     }
 
 # ------------------------------------------------------------------ keep at level
+def held_form(root, stage, level, avail):
+    """constraints.form_at for a run at `level`: the most evolved form of the line the
+    run's own Pokemon can be by now (training_cost.first_level_as). A Koffing caught at
+    40 is kept in the PC as a Koffing, not as the Weezing the Mansion also has."""
+    have = [sp for sp in C.line_members(root)
+            if sp in avail and avail[sp]["stage"] <= stage and C.allowed(sp)
+            and TC.evolved_by(sp, level, avail) and not TC.outgrown(sp, stage, level, avail)]
+    return max(have, key=lambda sp: sum(E.SPECIES[sp][k] for k in (
+        "baseHP", "baseAttack", "baseDefense", "baseSpAttack", "baseSpDefense", "baseSpeed")),
+        default=None)
+
 def keep_lists(per_stage, avail):
     """For each section, the Pokemon a LATER section is going to want.
 
@@ -3420,11 +3431,13 @@ def keep_lists(per_stage, avail):
             # of the line that is reachable and allowed. Nothing to keep
             # levelled if the line is not obtainable yet at all.
             rw = avail.get(want_sp)
+            level = sec["level"]
             if (rw and rw["stage"] <= st and C.allowed(want_sp)
-                    and not C.outgrown(want_sp, st, avail)):
+                    and TC.evolved_by(want_sp, level, avail)
+                    and not TC.outgrown(want_sp, st, level, avail)):
                 now = want_sp
             else:
-                now = C.form_at(root, st, avail)
+                now = held_form(root, st, level, avail)
             if not now: continue
             keep.append({
                 "species": now, "name": E.SPECIES[now]["name"],

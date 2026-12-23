@@ -2072,6 +2072,13 @@ _too_early = [(run, st, t["name"], t["level"], _TC.first_level_as(t["species"], 
               for t in per[str(st)]["team"] if not _TC.evolved_by(t["species"], t["level"], av)]
 check("nobody is shown evolved before the one caught can have levelled into that form",
       not _too_early, f"{len(_too_early)}: {_too_early[:6]}")
+# ...nor asked to keep one in the PC as such a form (sections.held_form, at the section's level)
+_kept_early = [(run, st, k["name"], per[str(st)]["level"])
+               for run, per in secs.items() for st in sorted(int(k) for k, sec in per.items() if sec)
+               for k in per[str(st)].get("keep", [])
+               if not _TC.evolved_by(k["species"], per[str(st)]["level"], av)]
+check("nobody is kept in the PC as a form the one caught can't be yet",
+      not _kept_early, f"{len(_kept_early)}: {_kept_early[:6]}")
 def _first_as(caught, *chain):
     """first_level_as down `chain` (base first), its base caught at `caught`."""
     recs = {chain[0]: {"stage": 1, "kind": "wild"}}
