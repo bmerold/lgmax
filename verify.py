@@ -480,9 +480,11 @@ for starter, per_stage in raw["sections"].items():
             if starter in CORE_RUNS:
                 # a core levels by its own experience: it has outgrown a form
                 # only once its own level reaches the LEVEL evolution
-                grown = P.level_evolved(t["species"], t.get("level", sec["level"]), av)
+                grown = TC.level_evolved(t["species"], t.get("level", sec["level"]), av)
             else:
-                grown = C.outgrown(t["species"], int(st), av)
+                # ...and a party on the curve once the section's level is one its own
+                # Pokemon can have evolved at: a Koffing caught at 40 is one until 41
+                grown = TC.outgrown(t["species"], int(st), t.get("level", sec["level"]), av)
             if grown:
                 stale.append((starter, int(st), t["name"]))
 check("no section recommends a form it would have levelled out of",

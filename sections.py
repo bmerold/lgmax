@@ -1357,6 +1357,36 @@ def route_catch_stages():
     _ROUTE_CATCH = out
     return out
 
+def _late_evolution(tgt, avail):
+    """The level a late catch's level-up evolution into `tgt` happens at, a level past
+    its catch (training_cost.first_level_as), or 0 where the evolution level decides."""
+    rec = avail.get(tgt) or {}
+    frm, param = rec.get("from"), rec.get("evoParam")
+    if rec.get("evoMethod") != "LEVEL" or not isinstance(param, int): return 0
+    first = TC.first_level_as(tgt, avail)
+    return first if first > P.evolve_level(frm, tgt, param) else 0
+
+def seat_late_evos(result, avail):
+    """Move a late catch's Pokedex evolution up to the section of this run that first
+    fields the evolved form. dex_evolutions places the row by the shared curve, but a
+    core levels by its own experience and may show its Weezing sections before that:
+    the row is where the page tells the player the Koffing has become one."""
+    by_name = {v["name"]: k for k, v in E.SPECIES.items()}
+    first = {}                      # form -> the section that first fields it, or a later form
+    for st in sorted(result, key=int):
+        for t in (result[st] or {}).get("team", []):
+            sp = t["species"]
+            while sp:
+                first.setdefault(sp, st); sp = TC._pre_evo(sp)
+    for st in sorted(result, key=int):
+        for r in list((result[st] or {}).get("dexEvos", [])):
+            to = first.get(by_name.get(r["to"]))
+            if to is None or int(to) >= int(st) or not _late_evolution(by_name[r["to"]], avail):
+                continue
+            # new lists: the rows of dex_evolutions are shared by every run
+            result[st]["dexEvos"] = [x for x in result[st]["dexEvos"] if x is not r]
+            result[to]["dexEvos"] = sorted(result[to].get("dexEvos", []) + [r], key=lambda x: x["to"])
+
 _DEX_EVOS = None
 def dex_evolutions(avail):
     """stage -> [rows] of caught Pokémon that first fill a new Pokédex entry by
@@ -1376,9 +1406,14 @@ def dex_evolutions(avail):
         tname = E.SPECIES[tgt]["name"]
         hold = rec.get("holdTo")
         hold_mv = E.MOVES.get(rec.get("holdMove"), {}).get("name") if hold else None
+        # the level the run's own one can first be this form at, past the evolution
+        # level when it is caught at or above it (training_cost.first_level_as)
+        late = _late_evolution(tgt, avail)
         if meth and meth.startswith("LEVEL"):
             lv = param if isinstance(param, int) else None
             how = f"level it to {lv}" if lv else "level it up"
+            if late:
+                how = f"level it up once (caught past L{lv}, it evolves on its next level)"
             note = None
             if hold:
                 # the timing plan holds this one back for a move (evo_timing.py)
@@ -1446,6 +1481,11 @@ def dex_evolutions(avail):
             bs = rc if bs is None else max(bs, rc)
         if bs is not None and bs >= disp and bs + 1 <= _MAX_STAGE:
             disp = bs + 1
+        # a late catch is still its base while the sections are fought at or below its
+        # catch level, and the parties field it as that (solve_section's candidates):
+        # the row waits for the section whose level it evolves at
+        if late:
+            disp = max(disp, P._stage_reaching_level(None, late, disp) or disp)
         out[disp].append({"from": fname, "to": tname, "how": how, "note": note})
     for st in out: out[st].sort(key=lambda r: r["to"])
     _DEX_EVOS = dict(out)
@@ -1460,6 +1500,7 @@ def price_dex_evos(result, avail):
     Metapod -> Butterfree) is one mon raised up its chain, so each row pays only
     the levels past the previous one. Stones, trades and friendship cost no XP,
     unless the timing plan holds one until a move's level."""
+    seat_late_evos(result, avail)
     by_name = {v["name"]: k for k, v in E.SPECIES.items()}
     fielded = {t["species"] for sec in result.values() if sec for t in sec.get("team", [])}
     reached = set()
@@ -1481,6 +1522,8 @@ def price_dex_evos(result, avail):
                 lv = rec["holdTo"]
             elif str(rec.get("evoMethod", "")).startswith("LEVEL"):
                 lv = rec.get("evoParam")
+                if isinstance(lv, int):      # a late catch evolves a level past its catch
+                    lv = max(lv, TC.first_level_as(tgt, avail))
             else:
                 lv = None
             if tgt in reached or not frm or not isinstance(lv, int):
