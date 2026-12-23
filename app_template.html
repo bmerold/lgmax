@@ -2864,8 +2864,8 @@ function renderSecPanel(id, leg){
           <td class="dim">${at ? `on the way, just before ${esc(str(atName))}` : coreOn() ? (back ? "catch-up grind" : "new to the party") : (back ? "back from the bench" : "new to the party")}</td></tr>`).join("")}
       </tbody></table></div>
       <p class="note kitnote">The rest of the party either fought through the last section and kept
-      pace, or joins already at this level. "Fastest places to grind" below shows where each
-      of these levels quickest.</p></section>`;
+      pace, or joins already at this level. Each grind is a <b>Train</b> stop in Step by step, where
+      the walk needs it; "Fastest places to grind" below shows where each of these levels quickest.</p></section>`;
   }
 
   if (d.keep && d.keep.length){
@@ -2933,11 +2933,12 @@ function renderSecPanel(id, leg){
        underfoot: s[9], renew: str(s[10]), hunt: s[11] || 0, huntHi: s[13] || 0,
        key: keys[i], done: stopDone(s),
        allkeys: str(s[0]) === "catch" ? allSpeciesKeys(s) : "",
-       next: i === nextIdx, plan: planByStop[i + 1]});
+       next: i === nextIdx, plan: planByStop[i + 1],
+       train: trainRow(d, s) ? `Lv ${trainRow(d, s)[1]} → ${trainRow(d, s)[2]} · ${trainTime(trainRow(d, s))}` : ""});
   });
   const sideRow = p => {
     const k = RKIND[p.kind] || RKIND.event;
-    const bits = [k.label, p.walk + " steps"];
+    const bits = [k.label, p.train || p.walk + " steps"];
     if (p.fly) bits.push((p.walkFly ? "walk to " : "✈ fly to ") + prettyMap(p.fly));
     if (p.teleport) bits.push("⤢ teleport to " + prettyMap(p.teleport));
     if (p.dig) bits.push("⛏ dig out to " + prettyMap(p.dig));
@@ -3576,10 +3577,23 @@ function stopLines(d, st, sid){
     + coin(false) + buy(false) + lines(catchLines(d, st));
 }
 
+/* A Train stop (train_stops.py; stop slot 18 = [index of its row in the section's tr,
+   [[area, method, fromLevel, toLevel], ...]]): the grind a section bills, as a step of
+   the walk. It stands where you already are; the areas are the grind itinerary's, kept
+   to those you have reached by then, and empty when there is none yet. */
+const trainRow = (d, s) => (s[18] && d && d.tr && d.tr[s[18][0]]) || null;
+function trainWhere(s){
+  const areas = (s[18] || [0, []])[1] || [];
+  const how = m => { m = str(m) || ""; return !m || m.startsWith("Grass") ? "" : m === "Surfing" ? " (surfing)" : ` (${m})`; };
+  return areas.map(([a, m, , hi], i) =>
+    `<b>${esc(str(a))}</b>${esc(how(m))}${i < areas.length - 1 ? ` to Lv ${hi}` : ""}`).join(", then ");
+}
+const trainTime = t => `~${Math.round(t[3])} turns of wild battles${t[5] ? ` · ${fmtDur(t[5])}` : ""}`;
+
 function rtRow(s, n, st, d, sid){
   const kind = str(s[0]), what = stopName(s), mp = s[2], walk = s[5],
         flyFrom = s[6], teleFrom = s[14], digFrom = s[15], species = s[8] || [], underfoot = s[9],
-        renew = str(s[10]), hunt = s[11] || 0, huntHi = s[13] || 0;
+        renew = str(s[10]), hunt = s[11] || 0, huntHi = s[13] || 0, tr = trainRow(d, s);
   st = st || {};
   // a species-only stop (catch, static-mon catch) has no single box -- each
   // species carries its own, below; other stops show their own action box
@@ -3591,6 +3605,8 @@ function rtRow(s, n, st, d, sid){
       ${underfoot ? `<span class="tmtag" title="buried — only the Itemfinder digs it up">Itemfinder</span>`
         : renew ? `<span class="note" title="the game re-rolls its renewable hidden items every ~1500 steps you take on this map; only one rarity tier exists at a time">renewable — there ${RENEW_ODDS[renew] || "?"} of the time, regrows as you walk; skip and re-check on later passes</span>`
         : kind === "heal" ? `<span class="note">HP and PP fully restored — the next section budgets from full bars</span>`
+        : kind === "train" && tr ? `<span class="note">Lv ${tr[1]} → ${tr[2]} · ${trainTime(tr)}</span>
+          <div class="rt-fly">${trainWhere(s) ? `Fastest place you have reached: ${trainWhere(s)}` : "Grind in the first wild grass you reach"}</div>`
         : kind === "hidden" ? `<span class="note" title="hidden items have no sprite — they're there from the start of the game">invisible — face the pinned tile, press A</span>` : ""}
       ${str(s[12] || "") ? `<div class="stop-note">⚠ ${esc(str(s[12]))}</div>` : ""}
       ${flyFrom && !standInHop(d, s) ? `<div class="rt-fly">✈ Fly ${flyerOf(d, s) ? `with ${esc(flyerOf(d, s))} ` : ""}to ${esc(prettyMap(flyFrom))}, then walk</div>` : ""}
@@ -3604,7 +3620,8 @@ function rtRow(s, n, st, d, sid){
       }).join("")}${
         hunt > 3 ? `<span class="note">~${hunt} encounters on average for the rarest${huntHi > hunt ? `, up to ~${huntHi} on an unlucky run` : ""}</span>` : ""}</div>` : ""}
     </span>
-    <span class="rt-where">${esc(prettyMap(mp))}<br><span class="num">${walk} steps</span></span>
+    <span class="rt-where">${kind === "train" && tr && s[18][1].length ? esc(str(s[18][1][0][0])) : esc(prettyMap(mp))}<br><span class="num">${
+      kind === "train" && tr ? (tr[5] ? fmtDur(tr[5]) : `~${Math.round(tr[3])} turns`) : `${walk} steps`}</span></span>
   </div>`;
 }
 
@@ -3820,6 +3837,7 @@ function secNotes(d, L, multi){
 const RENEW_ODDS = {common: "60%", uncommon: "30%", rare: "10%"};
 const RKIND = {
   heal:   {color:"#2E7D46", label:"full heal"},
+  train:  {color:"#B4631A", label:"train"},
   item:   {color:"#9A7A00", label:"item ball"},
   hidden: {color:"#3E8E96", label:"hidden item"},
   trainer:{color:"#8A4A3A", label:"fight"},
@@ -4320,6 +4338,15 @@ function playDesc(ctx, row){
          ${species.join(", ") || "them"}${huntBit}. The party plan already budgets
          the wild damage.`;
   }
+  if (kind === "train"){
+    const tr = trainRow(ctx.d, st), where = trainWhere(st);
+    if (!tr) return "";
+    return `Before you go on, level <b>${esc(str(tr[0]))}</b> from Lv ${tr[1]} to Lv ${tr[2]}:
+      ${trainTime(tr)}. ${where ? `The fastest place you have reached: ${where}.`
+        : "Use the first wild grass you reach."} ${tr[6]
+        ? `${esc(str(tr[7]))} is planned at that level.`
+        : "The plan sends it into its next battle at that level."}${nextBit}`;
+  }
   if (kind === "heal")
     return `Step inside and heal at the counter — HP and PP fully restore, and
       every fight plan after this point budgets from full bars.${nextBit}`;
@@ -4379,7 +4406,7 @@ function renderPlay(){
       // an in-game trade shows GIVE→GET; a static-mon catch shows the mon + odds
       railHtml += railSection(hasOwnAction(node.stop) ? "The trade" : "Catch it",
                               hasOwnAction(node.stop) ? tradeBand(node.stop) : wildBand(node.stop));
-    else if (node && node.stop && str(node.stop[0]) === "heal"){
+    else if (node && node.stop && ["heal", "train"].includes(str(node.stop[0]))){
       // a heal stop: the evolve call-outs are shown at the section's end below
     }
     else if (node){

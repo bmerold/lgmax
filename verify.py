@@ -3213,6 +3213,52 @@ check("every change Play's party strip makes, within and between sections, is on
       not _strip_moves, f"{len(_strip_moves)}: {_strip_moves[:4]}")
 check("a party change between sections is made at a PC before anybody who joins is needed",
       not _swap_bad, f"{len(_swap_bad)}: {_swap_bad[:4]}")
+# Level grinding is a step of the walk (train_stops.py). The guide billed the grind in a card at
+# the top of the section and nowhere else, and a LeafGreen Squirtle run walked into the Route 22
+# rival at L9 where the core six's plan had L11. Every row a section bills has one Train stop,
+# named for it, before the first trainer the solve sends that Pokemon into (for a core grind made
+# partway through, core.FightLevels' `before`, the trainer it names) and after the stop that
+# hands the Pokemon over. It names only wild areas open by that section (encounters.json's
+# stage), and they cover the row's levels end to end. Read from the payload and the solved log,
+# not from train_stops' own placement.
+_wild_open = {(n.get("location") or n.get("name"), n.get("method")): n.get("stage", 99)
+              for n in json.load(open(f"{OUT}/encounters.json")) if n.get("kind") == "wild"}
+_train_bad = []
+for run, per_stage in secs.items():
+    _hand = _STRIP.handed_over(_routej, av, _names, run.split("/")[-1])
+    for stg, sec in per_stage.items():
+        if not sec: continue
+        row = _packed[run][str(stg)]
+        _rt = [x for L in row["legs"] for x in L["rt"]]
+        _tstops = [(j, x) for j, x in enumerate(_rt) if _pool[x[0]] == "train"]
+        _fight_at = [j for j, x in enumerate(_rt) if _pool[x[0]] == "trainer"]
+        _fights = [l for l in sec["log"] if l["kind"] not in ("wild", "scripted")]
+        if (sorted(x[18][0] if x[18] else -1 for _, x in _tstops) != list(range(len(sec.get("training") or [])))
+                or len(row["tr"]) != len(sec.get("training") or [])
+                or any(x[18] for x in _rt if _pool[x[0]] != "train")):
+            _train_bad.append((run, stg, "one stop per row")); continue
+        for j, x in _tstops:
+            e = sec["training"][x[18][0]]
+            _root = C.line_root(e["species"])
+            if _pool[x[1]] != f"Train {e['name']} to Lv {e['to']}":
+                _train_bad.append((run, stg, e["name"], "name"))
+            _first = next((n for n, l in enumerate(_fights)
+                           if (l["id"] == e["before"] if e.get("before") else
+                               any(st.get("bySpecies") and C.line_root(st["bySpecies"]) == _root for st in l["steps"]))),
+                          None)
+            if _first is not None and not j < _fight_at[_first]:
+                _train_bad.append((run, stg, e["name"], "after", _fights[_first]["enc"]))
+            _got = _hand.get(_root)
+            if _got and _got[0] == int(stg) and not j > _stops_of(int(stg), row)[_got[1]]:
+                _train_bad.append((run, stg, e["name"], "before it is handed over"))
+            _areas = [(_pool[a], _pool[m], lo, hi) for a, m, lo, hi in x[18][1]]
+            if any(_wild_open.get((a, m), 99) > int(stg) for a, m, _, _ in _areas):
+                _train_bad.append((run, stg, e["name"], "area not open yet", _areas))
+            if _areas and ([_areas[0][2], _areas[-1][3]] != [e["from"], e["to"]]
+                           or any(p[3] != q[2] for p, q in zip(_areas, _areas[1:]))):
+                _train_bad.append((run, stg, e["name"], "levels", _areas))
+check("every grind a section bills is a Train stop before the first trainer its Pokémon is sent into",
+      not _train_bad, f"{len(_train_bad)}: {_train_bad[:4]}")
 # The checks above compare the lines with the modules that wrote them. This one plays every run
 # by the page alone (playthrough.py), with each Pokédex catch in the party or the PC where the
 # game puts it. Seats kept for Geodude once filled with a Zubat, a line took a Kingler out of the

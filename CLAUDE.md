@@ -160,6 +160,13 @@ JSON in `data/`. `tour.py` runs before `sections.py`, so `sections.py` may read 
   reloads the page: `RUN` never changes under live state. One playthrough = one sync key, so the
   Worker knows nothing about them.
 
+- **Level grinding is a stop of the walk.** `train_stops.py` turns each `training` row a section
+  bills into a `train` stop, added by `compact.py` after the solve like the leg-end heals (it
+  changes no party, level or battle): before the first trainer the row's Pokémon is sent into, or
+  the fight a core row's `before` names, and never before the stop that hands the Pokémon over.
+  It names the grind itinerary's areas, kept to those the player has reached. Its tick is a
+  `stopKey` like any other (`train|Train <name> to Lv <n>|map|x|y`), so it is in `done`.
+
 - **Evolution timing is opt-in per stage.** `evo_timing.py` decides which evolutions to hold
   back for a pre-evolution move (weighing the weaker form's boss fights against the move) and
   writes `data/evo_timing_<v>.json`; `progression.use_evo_timing()` adopts it. `sections.py`,

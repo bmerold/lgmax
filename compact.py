@@ -5,6 +5,7 @@ keys become positional arrays, and shared strings become indices into pools.
 """
 import base64, functools, json, os, re, sys
 import aides, balls, engine, progression, capture, spares, stones, strip
+import train_stops
 import constraints as C
 import hms as HM
 from economy import COIN_MAP, ENDGAME_ONLY, suggestible
@@ -469,7 +470,11 @@ def main():
     def pack_stop(s):
         # [kind, what, map, x, y, walk, flyLanding, pathRuns, species, buried,
         #  renewable, hunt, note, huntHi, teleportLanding, digLanding, boulderPaths,
-        #  presses]
+        #  presses, train]
+        # train (slot 18): 0, or on a Train stop (train_stops.py) [index of its row in
+        # the section's "tr", [[area, method, fromLevel, toLevel], ...]] -- where to
+        # make the grind, in order; the list is empty where the itinerary names no
+        # area the player has reached.
         # boulderPaths (slot 16): flat [x0,y0,...] polylines for a Strength-boulder
         # push, drawn on this stop's own map; empty for every other stop.
         # presses (slot 17): [[x,y],...] secret-switch statue tiles this leg flips
@@ -491,11 +496,49 @@ def main():
                 s["teleport"] if isinstance(s.get("teleport"), str) else 0,
                 s["dig"] if isinstance(s.get("dig"), str) else 0,
                 s.get("boulderPaths") or [],
-                s.get("presses") or []]
+                s.get("presses") or [],
+                [s["train"][0], [[S(a), S(m), lo, hi] for a, m, lo, hi in s["train"][1]]]
+                if s.get("train") else 0]
 
-    def leg_rows(sec, stage):
+    # ---- Train stops (train_stops.py): the grind a section bills, as a step of the walk
+    _itin = (json.load(open(f"{OUT}/training.json"))["itineraries"]
+             if os.path.exists(f"{OUT}/training.json") else {})
+    # (area, method) as training.py names a grind spot -> (the stage that opens it, its map)
+    _folder_of = _W._const_to_folder()
+    _wild_area = {(n.get("location") or n.get("name"), n.get("method")):
+                  (n.get("stage", 99), _folder_of.get((n.get("id") or "").split(":")[1]))
+                  for n in graph if n.get("kind") == "wild" and (n.get("id") or "").count(":") >= 1}
+
+    def train_stop(stage, i, entry, before, after):
+        """The Train stop for a section's i-th training row. It stands where the player
+        already is (where the walk to the next stop sets off, else the stop before it): the
+        walk is not re-routed to the grind, the stop only names it.
+
+        An area is named if an earlier section opened it (encounters.json's stage, the
+        gate the grind simulator uses), or this section did and the walk has been on
+        its map by now. Route 22's grass opens in the Route 22 section, but a stop
+        made in Viridian before the walk gets there does not send the player to it."""
+        # the walk to the next stop counts too, unless that stop is a fight: a
+        # trainer's sight line may stand between the player and the grass
+        ahead = [after] if after and after["kind"] not in ("trainer", "scripted") else []
+        walked = {m for s in before + ahead for m in [s["map"]] + [p[0] for p in s["path"]]}
+        def behind(area, method):
+            opened, folder = _wild_area.get((area, method), (99, None))
+            return opened < stage or (opened == stage and folder in walked)
+        # where the walk to the next stop sets off from, which is on this leg's maps;
+        # a Fly, Teleport or Dig there starts at its landing, so then the stop before
+        hop = after and any(isinstance(after.get(k), str) for k in ("fly", "teleport", "dig"))
+        if after and after["path"] and not hop: mp, at = after["path"][0][0], after["path"][0][1:3]
+        elif before: mp, at = before[-1]["map"], before[-1]["at"]
+        else: mp, at = (after["map"], after["at"]) if after else (None, [0, 0])
+        return {"kind": train_stops.KIND, "what": train_stops.what(entry), "map": mp,
+                "at": list(at), "walk": 0, "path": [],
+                "train": [i, train_stops.areas(entry, _itin, behind)]}
+
+    def leg_rows(sec, stage, got):
         """A section split at its full heals. Each leg carries its own roster
-        ledger and log slice, so no PP bar shown ever spans a heal."""
+        ledger and log slice, so no PP bar shown ever spans a heal. `got`: line
+        root -> (section, route step) that hands it over (strip.handed_over)."""
         legs = sec.get("legs") or [{
             # a section with no battles at all still renders as one (empty) leg
             "title": None, "endsAt": None, "rows": len(sec["log"]),
@@ -505,6 +548,7 @@ def main():
             "unanswered": sec["unanswered"], "team": sec["team"]}]
         steps = route_steps_by_stage.get(stage, [])
         out, i0, cursor = [], 0, 0
+        cut = []
         for li, leg in enumerate(legs):
             chunk = sec["log"][i0:i0 + leg["rows"]]; i0 += leg["rows"]
             merged = merge_walks(chunk)
@@ -522,6 +566,11 @@ def main():
             if hs and not any(str(x.get("kind")) == "heal"
                               and x.get("map") == hs.get("map") for x in stops):
                 stops = stops + [hs]
+            cut.append((leg, merged, list(stops)))
+        train_stops.insert([stops for _, _, stops in cut], sec,
+                           lambda *a: train_stop(stage, *a),
+                           {root: steps[at] for root, (st, at) in got.items() if st == stage})
+        for leg, merged, stops in cut:
             # this leg's maps in the order the walk meets them, with the
             # walk itself as polyline runs per map
             seq, segs = [], _c.defaultdict(list)
@@ -666,7 +715,7 @@ def main():
                        for p in sec.get("partyPlan", [])],
                 "bench": [bench_row(b) for b in sec["bench"]
                           if suggestible(b["species"], stage)],
-                "legs": leg_rows(sec, int(stage)),
+                "legs": leg_rows(sec, int(stage), got),
                 # least-training objective: who has to be ground up to field this
                 # party -- [name, fromLevel, toLevel, grindTurns, returning 0/1,
                 #           grindSeconds, beforeFight, beforeFightName]
