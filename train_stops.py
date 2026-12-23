@@ -12,7 +12,9 @@ it): it reads the solved section and never changes a party, a level or a battle.
     Every other row goes before the first battle its Pokemon is sent into: the solver
     fights that battle at the trained level, so the grind cannot come later. Where
     that battle is wild grass on the way to a trainer, the stop goes ahead of the
-    whole stretch of walk, right after the trainer before it.
+    whole stretch of walk, right after the trainer before it. And only where the
+    Pokemon is in the party (`insert`): a catch may wait in the PC, and a section
+    may open with the swap that fetches its fighter.
   * Where. The grind simulator's journey itinerary (data/training_<v>.json, the one
     training_cost prices the row from) names the best area per level, but it gates
     areas by the level-to-stage proxy (training.stage_for_level), and a core six
@@ -48,25 +50,28 @@ def _sent(step):
 
 
 def place(sec, entry):
-    """(fight, early) for one training row: the stop goes before the section's
+    """(fight, early, needed) for one training row: the stop goes before the section's
     `fight`-th trainer fight (0-based; the section's fight count if none follows).
     `early`: it is needed for wild battles on the way there, so it goes ahead of that
-    walk, straight after fight `fight - 1`."""
+    walk, straight after fight `fight - 1`. `needed`: the first trainer fight the
+    Pokemon is sent into, which the stop cannot come after, or None where it fights
+    no trainer here."""
     log = sec["log"]
+    root = C.line_root(entry["species"])
+    used = [i for i, l in enumerate(log)
+            if any(_sent(x) and C.line_root(_sent(x)) == root for x in l["steps"])]
+    needed = next((_fights_before(log, i) for i in used if _is_fight(log[i])), None)
     if entry.get("before"):
         row = next((i for i, l in enumerate(log) if l["id"] == entry["before"]), None)
-        if row is not None: return _fights_before(log, row), False
-    root = C.line_root(entry["species"])
-    for i, l in enumerate(log):
-        if any(_sent(x) and C.line_root(_sent(x)) == root for x in l["steps"]):
-            return _fights_before(log, i), not _is_fight(l)
+        if row is not None: return _fights_before(log, row), False, _fights_before(log, row)
+    if used: return _fights_before(log, used[0]), not _is_fight(log[used[0]]), needed
     # in the party but never sent out (it carries an HM, or is kept for a later
-    # section): the bill is still owed before the section's fights
-    return 0, False
+    # section): the bill is owed before the section's fights, once it is along
+    return 0, False, None
 
 
 def places(sec):
-    """[(training row index, fight, early)] for a section, in row order."""
+    """[(training row index, fight, early, needed)] for a section, in row order."""
     return [(i, *place(sec, e)) for i, e in enumerate(sec.get("training") or [])]
 
 
@@ -110,35 +115,51 @@ def what(entry):
     return f"Train {entry['name']} to Lv {entry['to']}"
 
 
-def insert(legs, sec, make, handover=None):
+def insert(legs, sec, make, steps, held=None):
     """Put the section's Train stops into `legs` (one list of stops per leg, in walk
-    order), in place. `make(row index, entry, stops before it in the section, the stop
-    after it or None)` builds the stop. A stop that goes before a fight also goes
-    before the heal that directly precedes it in the same leg: grind, heal, then
-    fight. `handover`: line root -> the stop of this section that hands the line over;
-    its Train stop never comes before that one (the solver sends a Route 1 catch into
-    Route 1's own grass, but nobody trains a Pokemon they don't have yet)."""
-    trainers = [(li, si) for li, stops in enumerate(legs)
-                for si, s in enumerate(stops) if s["kind"] == "trainer"]
+    order), in place. `steps`: the section's route steps, the same objects the legs
+    hold. `make(row index, entry, stops before it in the section, the stop after it or
+    None, town)` builds the stop.
+
+    `held`: who is in the party at each step, by the page's own party lines
+    (playthrough.Player.held): one (line roots along as the walk to the step sets off,
+    {root: town of the PC it comes out at on that walk}) per step, and one more for the
+    section's end. Nobody trains a Pokemon that is in the PC: a Safari Zone Kangaskhan
+    caught with six along waits there for thirteen stops, and a section may open with
+    the swap that fetches its fighter. So the stop goes to the first step from its own
+    on, and no later than the fight that needs it, that the Pokemon sets off for; where
+    there is none, to the first one whose walk passes the PC it comes out at, and the
+    stop then says to make the grind after that PC (`town`). Without `held` (the first
+    packing pass, before the party lines exist) it stays at its own step.
+
+    A stop before a fight also goes before the heals that directly precede it in the
+    same leg, while the Pokemon is along there: grind, heal, then fight."""
+    n, order = len(steps), {id(s): i for i, s in enumerate(steps)}
+    trainers = [i for i, s in enumerate(steps) if s["kind"] == "trainer"]
+    at = {order[id(s)]: (li, si) for li, stops in enumerate(legs)
+          for si, s in enumerate(stops) if id(s) in order}
     todo = []
-    for i, fight, early in places(sec):
-        if not legs: continue
-        got = (handover or {}).get(C.line_root(sec["training"][i]["species"]))
-        held = next(((li, si + 1) for li, stops in enumerate(legs)
-                     for si, s in enumerate(stops) if s is got), (0, 0))
-        if fight < len(trainers) and not early:
-            li, si = trainers[fight]
-            while si and legs[li][si - 1]["kind"] == "heal": si -= 1
-        elif fight and trainers:
-            li, si = trainers[min(fight, len(trainers)) - 1]
-            si += 1
-        else:
-            li, si = 0, 0
-        todo.append((*max((li, si), held), i))
+    for i, fight, early, needed in places(sec) if legs else []:
+        root = C.line_root(sec["training"][i]["species"])
+        along = lambda k: held is None or root in held[k][0]
+        first = trainers[fight] if not early and fight < len(trainers) \
+            else trainers[min(fight, len(trainers)) - 1] + 1 if fight and trainers else 0
+        last = trainers[needed] if needed is not None and needed < len(trainers) else n
+        span = range(first, max(first, last) + 1)
+        step = next((k for k in span if along(k)), None)
+        town = None
+        if step is None:
+            step = next((k for k in span if root in held[k][1]), first)
+            town = held[step][1].get(root)
+        li, si = at.get(step, (len(legs) - 1, len(legs[-1])))
+        while (not early and town is None and si and legs[li][si - 1]["kind"] == "heal"
+               and along(order.get(id(legs[li][si - 1]), step))):
+            si -= 1
+        todo.append((li, si, i, town))
     # back to front, so an insertion never moves a place still to be filled; rows
     # that share a place keep their order
-    for li, si, i in sorted(todo, key=lambda t: (-t[0], -t[1], -t[2])):
+    for li, si, i, town in sorted(todo, key=lambda t: (-t[0], -t[1], -t[2])):
         before = [s for stops in legs[:li] for s in stops] + legs[li][:si]
         after = next((s for stops in [legs[li][si:]] + legs[li + 1:] for s in stops), None)
-        legs[li].insert(si, make(i, sec["training"][i], before, after))
+        legs[li].insert(si, make(i, sec["training"][i], before, after, town))
     return legs

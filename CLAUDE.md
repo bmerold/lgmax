@@ -163,9 +163,13 @@ JSON in `data/`. `tour.py` runs before `sections.py`, so `sections.py` may read 
 - **Level grinding is a stop of the walk.** `train_stops.py` turns each `training` row a section
   bills into a `train` stop, added by `compact.py` after the solve like the leg-end heals (it
   changes no party, level or battle): before the first trainer the row's Pokémon is sent into, or
-  the fight a core row's `before` names, and never before the stop that hands the Pokémon over.
-  It names the grind itinerary's areas, kept to those the player has reached. Its tick is a
-  `stopKey` like any other (`train|Train <name> to Lv <n>|map|x|y`), so it is in `done`.
+  the fight a core row's `before` names, and only where the Pokémon is in the party. Who is in
+  the party is read from the packed party lines by `playthrough.Player.held`, so `pack_run`
+  packs each run twice (the second pass places the stops; they must not change the party).
+  A Pokémon that only comes out of a PC on the walk to its fight gets the stop with that town
+  (slot 18's third field). It names the grind itinerary's areas, kept to those the player has
+  reached. Its tick is a `stopKey` like any other (`train|Train <name> to Lv <n>|map|x|y`), so
+  it is in `done`. Lines for a section's start go on `firstStop(d)` in the page, not stop 0.
 
 - **Evolution timing is opt-in per stage.** `evo_timing.py` decides which evolutions to hold
   back for a pre-evolution move (weighing the weaker form's boss fights against the move) and

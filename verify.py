@@ -3213,19 +3213,55 @@ check("every change Play's party strip makes, within and between sections, is on
       not _strip_moves, f"{len(_strip_moves)}: {_strip_moves[:4]}")
 check("a party change between sections is made at a PC before anybody who joins is needed",
       not _swap_bad, f"{len(_swap_bad)}: {_swap_bad[:4]}")
+# The checks above compare the lines with the modules that wrote them. This one plays every run
+# by the page alone (playthrough.py), with each Pokédex catch in the party or the PC where the
+# game puts it. Seats kept for Geodude once filled with a Zubat, a line took a Kingler out of the
+# PC that was still a Krabby, and one sent the player back down Victory Road to Viridian City for
+# a Pokémon that only led wild battles.
+import playthrough as _PT
+_played = collections.defaultdict(list)
+_held_by = {}            # run -> who is in the party at each step (Player.held)
+for run, per_stage in secs.items():
+    _way = run.split("/")
+    _picks = (_pl["commitments"][_way[0]] if len(_way) == 2
+              else _pl["coreOptions"][_way[1]][_way[2]][int(_way[0][4:])]["c"])
+    _player = _PT.Player(_packed[run], per_stage, _steps_of, _stops_of, _SEC.pc_on_walk, _names,
+                         _pool, _SEC.R.battle_key)
+    for _kind, _what in _player.play(run, _way[-1], _picks).items():
+        _played[_kind] += _what
+    _held_by[run] = _player.held
+for _kind, _name in _PT.CHECKS.items():
+    _what = list(dict.fromkeys(map(str, _played[_kind])))
+    check(f"played by the page alone, {_name}", not _what, f"{len(_what)}: {'; '.join(_what[:4])}")
+# What the lines above rest on. A party change with nobody in it reads "go back to the
+# Pokémon Center and ."; and a party that has shrunk before a Pokémon put away for a trade
+# comes back needs no spare boxed (a negative count once sliced most of them off).
+import spares as _SP
+_empty = [(run, s, k) for run, rows in _packed.items() for s, row in rows.items()
+          for k, lines in (("sw", [row["sw"][3:5]] if row.get("sw") else []),
+                           ("bx", [b[2:4] + b[5:] for b in row.get("bx", [])]),
+                           ("tb", [t[2:4] for t in row.get("tb", [])]))
+          if any(not any(x) for x in lines)]
+check("every party-change line has somebody to put in the PC or take out", not _empty, f"{len(_empty)}: {_empty[:4]}")
+check("no spare is boxed for a returning Pokémon the party already has room for",
+      [_SP.surplus(*x) for x in ((5, 1, 1), (4, 3, 1), (2, 1, 1), (3, 0, 2))] == [1, 2, 0, 0])
+check("the played runs raise no other kind of fault", not set(_played) - set(_PT.CHECKS), str(sorted(_played)))
 # Level grinding is a step of the walk (train_stops.py). The guide billed the grind in a card at
 # the top of the section and nowhere else, and a LeafGreen Squirtle run walked into the Route 22
 # rival at L9 where the core six's plan had L11. Every row a section bills has one Train stop,
 # named for it, before the first trainer the solve sends that Pokemon into (for a core grind made
-# partway through, core.FightLevels' `before`, the trainer it names) and after the stop that
-# hands the Pokemon over. It names only wild areas open by that section (encounters.json's
-# stage), and they cover the row's levels end to end. Read from the payload and the solved log,
-# not from train_stops' own placement.
+# partway through, core.FightLevels' `before`, the trainer it names). It names only wild areas
+# open by that section (encounters.json's stage), and they cover the row's levels end to end.
+# And its Pokemon is in the party there, by the page's own party lines as the player above
+# follows them: the first cut only kept the stop after the catch, so a Safari Zone Kangaskhan
+# caught with six along was trained thirteen stops before it came out of the PC, and a section
+# that opens with a swap at Fuchsia's PC trained the Dodrio that swap fetches before it. Where
+# the Pokemon only comes out at a PC on the walk to the fight that needs it, the stop names
+# that PC's town. Read from the payload and the solved log, not from train_stops' own placement.
 _wild_open = {(n.get("location") or n.get("name"), n.get("method")): n.get("stage", 99)
               for n in json.load(open(f"{OUT}/encounters.json")) if n.get("kind") == "wild"}
 _train_bad = []
 for run, per_stage in secs.items():
-    _hand = _STRIP.handed_over(_routej, av, _names, run.split("/")[-1])
     for stg, sec in per_stage.items():
         if not sec: continue
         row = _packed[run][str(stg)]
@@ -3248,47 +3284,18 @@ for run, per_stage in secs.items():
                           None)
             if _first is not None and not j < _fight_at[_first]:
                 _train_bad.append((run, stg, e["name"], "after", _fights[_first]["enc"]))
-            _got = _hand.get(_root)
-            if _got and _got[0] == int(stg) and not j > _stops_of(int(stg), row)[_got[1]]:
-                _train_bad.append((run, stg, e["name"], "before it is handed over"))
+            _at = _stops_of(int(stg), row)
+            _along, _out_of = _held_by[run][int(stg)][next((i for i, a in enumerate(_at) if a > j), len(_at))]
+            if x[18][2] != (0 if _root in _along else _out_of.get(_root, -1)):
+                _train_bad.append((run, stg, e["name"], "not in the party", x[18][2]))
             _areas = [(_pool[a], _pool[m], lo, hi) for a, m, lo, hi in x[18][1]]
             if any(_wild_open.get((a, m), 99) > int(stg) for a, m, _, _ in _areas):
                 _train_bad.append((run, stg, e["name"], "area not open yet", _areas))
             if _areas and ([_areas[0][2], _areas[-1][3]] != [e["from"], e["to"]]
                            or any(p[3] != q[2] for p, q in zip(_areas, _areas[1:]))):
                 _train_bad.append((run, stg, e["name"], "levels", _areas))
-check("every grind a section bills is a Train stop before the first trainer its Pokémon is sent into",
+check("every grind a section bills is a Train stop, with its Pokémon in the party, before the first trainer it is sent into",
       not _train_bad, f"{len(_train_bad)}: {_train_bad[:4]}")
-# The checks above compare the lines with the modules that wrote them. This one plays every run
-# by the page alone (playthrough.py), with each Pokédex catch in the party or the PC where the
-# game puts it. Seats kept for Geodude once filled with a Zubat, a line took a Kingler out of the
-# PC that was still a Krabby, and one sent the player back down Victory Road to Viridian City for
-# a Pokémon that only led wild battles.
-import playthrough as _PT
-_played = collections.defaultdict(list)
-for run, per_stage in secs.items():
-    _way = run.split("/")
-    _picks = (_pl["commitments"][_way[0]] if len(_way) == 2
-              else _pl["coreOptions"][_way[1]][_way[2]][int(_way[0][4:])]["c"])
-    for _kind, _what in _PT.Player(_packed[run], per_stage, _steps_of, _stops_of, _SEC.pc_on_walk, _names,
-                                   _pool, _SEC.R.battle_key).play(run, _way[-1], _picks).items():
-        _played[_kind] += _what
-for _kind, _name in _PT.CHECKS.items():
-    _what = list(dict.fromkeys(map(str, _played[_kind])))
-    check(f"played by the page alone, {_name}", not _what, f"{len(_what)}: {'; '.join(_what[:4])}")
-# What the lines above rest on. A party change with nobody in it reads "go back to the
-# Pokémon Center and ."; and a party that has shrunk before a Pokémon put away for a trade
-# comes back needs no spare boxed (a negative count once sliced most of them off).
-import spares as _SP
-_empty = [(run, s, k) for run, rows in _packed.items() for s, row in rows.items()
-          for k, lines in (("sw", [row["sw"][3:5]] if row.get("sw") else []),
-                           ("bx", [b[2:4] + b[5:] for b in row.get("bx", [])]),
-                           ("tb", [t[2:4] for t in row.get("tb", [])]))
-          if any(not any(x) for x in lines)]
-check("every party-change line has somebody to put in the PC or take out", not _empty, f"{len(_empty)}: {_empty[:4]}")
-check("no spare is boxed for a returning Pokémon the party already has room for",
-      [_SP.surplus(*x) for x in ((5, 1, 1), (4, 3, 1), (2, 1, 1), (3, 0, 2))] == [1, 2, 0, 0])
-check("the played runs raise no other kind of fault", not set(_played) - set(_PT.CHECKS), str(sorted(_played)))
 # Nothing is bought to fill a slot: a section that teaches a shop TM throws the move. At
 # the League a backup that the real-roll replays throw counts, since they set its level.
 _idle_buys = []

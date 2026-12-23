@@ -3247,6 +3247,11 @@ function partyCard(t){
    those out where that differs] */
 const isFlyStop = st => !!st[6];
 const secStops = d => legsOf(d).flatMap(L => (L && L.rt) || []);
+/* The stop that carries what is done as a section starts (the PC swap, who is along, the
+   field-move helpers, the coin's first holder). A Train stop ahead of it is a grind made with
+   the party as it comes in, so those lines stay on the stop they were written for; one that
+   waits for a PC (slot 18's town) comes after them. */
+const firstStop = d => { const xs = secStops(d); return xs.find(s => !(s[18] && !s[18][2])) || xs[0]; };
 /* the stand-in's hop for a ✈ stop, or null when one of the six flies it */
 function standInHop(d, st){
   if (!d || !d.si || !isFlyStop(st)) return null;
@@ -3320,7 +3325,7 @@ const earlyNote = (d, h) => {
 /* the same for one stop: what to do at the section's first one, and where a helper goes back */
 const helpLines = (d, st, back) => helperRows(d).flatMap(e => {
   const at = secStops(d).indexOf(st);
-  return back ? (e[6] && helpBackStop(d, e) === at ? [helpBackText(d, e, false)] : []) : at === 0 ? [helpText(d, e)] : [];
+  return back ? (e[6] && helpBackStop(d, e) === at ? [helpBackText(d, e, false)] : []) : st === firstStop(d) ? [helpText(d, e)] : [];
 }).filter(Boolean);
 const listOf = xs => xs.length < 2 ? xs.join("") : xs.slice(0, -1).join(", ") + " and " + xs[xs.length - 1];
 const partyMoves = (d, st) => d && d.si ? d.si[11].filter(e => e[0] === secStops(d).indexOf(st)) : [];
@@ -3552,7 +3557,7 @@ const coinList = d => `<ul class="movelist">${coinNote(d).map(x => `<li>${x}</li
    Where the next holder comes out at that same PC, the coin waits in the bag between. */
 function coinMoves(d, st, leaves){
   const at = d && d.ac ? secStops(d).indexOf(st) : -1;
-  return at < 0 ? [] : d.ac[1].filter(m => m[0] === at || (at === 0 && m[0] === -1))
+  return at < 0 ? [] : d.ac[1].filter(m => m[0] === at || (st === firstStop(d) && m[0] === -1))
     .flatMap(m => m[3] && m[0] >= 0 && takenOut(d, st, m[1]) ? [[at, -1, m[2], 1], [at, m[1], -1, 0]] : [m])
     .filter(m => !!m[3] === leaves);
 }
@@ -3571,7 +3576,7 @@ function stopLines(d, st, sid){
   const coin = leaves => coinMoves(d, st, leaves).map(m => `<div class="rt-fly">¥ ${coinMoveText(d, m, false)}</div>`).join("");
   const buy = trip => { const x = buyText(d, st, sid, trip); return x && `<div class="rt-fly">¥ ${x}</div>`; };
   const help = back => helpLines(d, st, back).map(x => `<div class="rt-fly">${x}</div>`).join("");
-  const swap = [d.sw && swapText(d), alongText(d)].filter(x => x && secStops(d)[0] === st).map(x => `<div class="rt-fly">${x}</div>`).join("");
+  const swap = [d.sw && swapText(d), alongText(d)].filter(x => x && firstStop(d) === st).map(x => `<div class="rt-fly">${x}</div>`).join("");
   const lines = xs => xs.map(x => `<div class="rt-fly">${x}</div>`).join("");
   return lines(boxRows(d, st).map(b => boxText(d, b))) + help(false) + buy(true) + coin(true) + swap + standInLines(d, st, sid) + help(true)
     + coin(false) + buy(false) + lines(catchLines(d, st));
@@ -3588,6 +3593,9 @@ function trainWhere(s){
   return areas.map(([a, m, , hi], i) =>
     `<b>${esc(str(a))}</b>${esc(how(m))}${i < areas.length - 1 ? ` to Lv ${hi}` : ""}`).join(", then ");
 }
+/* the PC a Train stop's Pokémon comes out of on the walk to the next stop (slot 18's town):
+   it is not in the party before that, so the grind is made from there */
+const trainAfter = s => s[18] && s[18][2] ? `<b>${esc(str(s[1]).replace(/^Train (.+) to Lv \d+$/, "$1"))}</b> is in the PC until the Pokémon Center in <b>${esc(prettyMap(s[18][2]))}</b>, which the walk to the next stop passes: take it out there, then train.` : "";
 const trainTime = t => `~${Math.round(t[3])} turns of wild battles${t[5] ? ` · ${fmtDur(t[5])}` : ""}`;
 
 function rtRow(s, n, st, d, sid){
@@ -3606,6 +3614,7 @@ function rtRow(s, n, st, d, sid){
         : renew ? `<span class="note" title="the game re-rolls its renewable hidden items every ~1500 steps you take on this map; only one rarity tier exists at a time">renewable — there ${RENEW_ODDS[renew] || "?"} of the time, regrows as you walk; skip and re-check on later passes</span>`
         : kind === "heal" ? `<span class="note">HP and PP fully restored — the next section budgets from full bars</span>`
         : kind === "train" && tr ? `<span class="note">Lv ${tr[1]} → ${tr[2]} · ${trainTime(tr)}</span>
+          ${trainAfter(s) ? `<div class="rt-fly">${trainAfter(s)}</div>` : ""}
           <div class="rt-fly">${trainWhere(s) ? `Fastest place you have reached: ${trainWhere(s)}` : "Grind in the first wild grass you reach"}</div>`
         : kind === "hidden" ? `<span class="note" title="hidden items have no sprite — they're there from the start of the game">invisible — face the pinned tile, press A</span>` : ""}
       ${str(s[12] || "") ? `<div class="stop-note">⚠ ${esc(str(s[12]))}</div>` : ""}
@@ -4342,7 +4351,7 @@ function playDesc(ctx, row){
     const tr = trainRow(ctx.d, st), where = trainWhere(st);
     if (!tr) return "";
     return `Before you go on, level <b>${esc(str(tr[0]))}</b> from Lv ${tr[1]} to Lv ${tr[2]}:
-      ${trainTime(tr)}. ${where ? `The fastest place you have reached: ${where}.`
+      ${trainTime(tr)}. ${trainAfter(st)} ${where ? `The fastest place you have reached: ${where}.`
         : "Use the first wild grass you reach."} ${tr[6]
         ? `${esc(str(tr[7]))} is planned at that level.`
         : "The plan sends it into its next battle at that level."}${nextBit}`;
