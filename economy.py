@@ -299,7 +299,7 @@ def tm_ledger(run, supply, core=()):
 
 
 def stone_ledger(run, route):
-    """One purchase per stone this run has to pay for (stones.plan)."""
+    """One purchase per stone this run has to pay for (stones.plan, stones.trade_stones)."""
     rows = []
     for stage, sp in ST.plan(run, route)[0]:
         item = ST.STONE_EVOS[sp][1]
@@ -307,6 +307,16 @@ def stone_ledger(run, route):
                      "where": "Celadon Dept. Store", "stage": stage, "item": item,
                      "coins": 0, "yen": E.ITEMS[item]["price"],
                      "teaches": [E.SPECIES[sp]["name"]]})
+    # one more for a spare an in-game trade asks for evolved, where the route's own
+    # stones are spoken for (stones.trade_stones). `trade` keeps it apart from the stone
+    # of the run's own Pokémon of that name (compact.py's party strip reads those)
+    for (stage, _), (sp, got) in sorted(ST.trade_stones(run, route).items()):
+        if got: continue
+        item = ST.STONE_EVOS[sp][1]
+        rows.append({"what": E.ITEMS[item]["name"], "kind": "Evolution stone",
+                     "where": "Celadon Dept. Store", "stage": stage, "item": item,
+                     "coins": 0, "yen": E.ITEMS[item]["price"],
+                     "teaches": [E.SPECIES[sp]["name"]], "trade": 1})
     return rows
 
 
