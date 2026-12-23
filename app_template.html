@@ -750,6 +750,8 @@ tr.loses{opacity:.62}
 .ans-bar{flex:1;height:5px;background:var(--surface-3);position:relative;overflow:hidden;min-width:24px}
 .ans-bar i{position:absolute;top:0;bottom:0;left:0;background:var(--good)}
 .ans-bar i.ko{background:var(--accent)}
+.ans-note{font-size:10.5px;line-height:1.4;color:var(--ink-2);margin-top:5px}
+.ans-note.warn{color:var(--warn)}
 .foe.wild{border-top-color:var(--warn);width:172px}
 .vsband.trade{align-items:center;gap:14px}
 .foe.trade{width:186px;position:relative;padding-top:16px}
@@ -3577,21 +3579,29 @@ function rtRow(s, n, st, d, sid){
 
 /* Danger radar. Step indices match step_row in compact.py: by=2, hpLeft=8,
    worstTaken=14, ohkoRisk=15, faint=16. Tiers: 3 lose a mon / no answer,
-   2 an opponent can one-shot you, 1 a fight ends on fumes, 0 safe. */
-const RISK_HP = 34;
+   2 an opponent can one-shot you, 1 a thin margin or a fight that ends on fumes,
+   0 safe. The plan is drawn on typical damage rolls, so a thin margin (compact.py
+   thin_margin, same rule) is a Pokémon left with no more HP than the foe's best
+   hit, or with next to none: a critical hit or one missed turn faints it. */
+const RISK_HP = 34, THIN_HP = 10;
 function stepRisk(st){
   if (st[2] === -1) return {tier: 3, kind: "fail", label: "nothing on your team can damage this"};
   if (st[16])       return {tier: 3, kind: "faint", label: "you lose this Pokémon here"};
   if (st[15])       return {tier: 2, kind: "ohko", label: `foe's best hit is ${st[14]}% of your HP — a crit or bad roll KOs you`};
-  if (st[8] > 0 && st[8] < RISK_HP) return {tier: 1, kind: "close", label: `you finish at ~${st[8]}% HP`};
+  if (!st[8] && !st[14]) return {tier: 0, kind: "", label: ""};   /* no HP logged for this step (a wild walk) */
+  if (st[8] <= st[14]) return {tier: 1, kind: "thin", label: `planned on typical damage: you finish at ~${st[8]}% HP and the foe's best hit is ${st[14]}% — a critical hit or one missed turn faints you`};
+  if (st[8] <= THIN_HP) return {tier: 1, kind: "thin", label: `planned on typical damage: you finish at ~${st[8]}% HP — almost nothing to spare`};
+  if (st[8] < RISK_HP) return {tier: 1, kind: "close", label: `you finish at ~${st[8]}% HP`};
   return {tier: 0, kind: "", label: ""};
 }
 function fightRisk(steps){
   let worst = {tier: 0, kind: "", label: ""};
-  for (const s of steps){ const r = stepRisk(s); if (r.tier > worst.tier) worst = r; }
+  // within tier 1 a thin margin outranks a merely close finish
+  const rank = r => r.tier * 2 + (r.kind === "thin" ? 1 : 0);
+  for (const s of steps){ const r = stepRisk(s); if (rank(r) > rank(worst)) worst = r; }
   return worst;
 }
-const RISK_LABEL = ["", "close", "OHKO risk", "danger"];
+const RISK_LABEL = {close: "close", thin: "thin margin", ohko: "OHKO risk", faint: "danger", fail: "danger"};
 /* A section/leg danger badge from the packed leg counts (dg, ok, cf). */
 function dangerBadge(L){
   const tier = L.dg || 0; if (!tier) return "";
@@ -3599,10 +3609,11 @@ function dangerBadge(L){
   if (L.u) bits.push(`${L.u} unwinnable`);
   if (L.f) bits.push(`${L.f} faint${L.f === 1 ? "" : "s"}`);
   if (L.ok) bits.push(`${L.ok} OHKO risk`);
+  if (L.tm) bits.push(`${L.tm} thin margin${L.tm === 1 ? "" : "s"}`);
   if (L.cf) bits.push(`${L.cf} close`);
   const cls = tier === 3 ? "risk-hi" : tier === 2 ? "risk-mid" : "risk-lo";
   return `<span class="dchip ${cls}" title="Danger radar — ${esc(bits.join(", "))}">⚠ ${
-    esc(tier === 3 ? "danger" : tier === 2 ? "OHKO risk" : "close fights")}</span>`;
+    esc(tier === 3 ? "danger" : tier === 2 ? "OHKO risk" : L.tm ? "thin margins" : "close fights")}</span>`;
 }
 function logRow(l, fightNo, st){
   st = st || {};
@@ -3633,7 +3644,7 @@ function logRow(l, fightNo, st){
           title="open this fight's matchup analysis">${esc(str(name))}</button>` : esc(str(name))}</span>
       <span class="log-l">${esc(str(location))}</span>${(() => {
         const r = fightRisk(steps); return r.tier
-          ? `<span class="rchip ${r.tier === 3 ? "risk-hi" : r.tier === 2 ? "risk-mid" : "risk-lo"}" title="Danger radar — ${esc(r.label)}">⚠ ${esc(RISK_LABEL[r.tier])}</span>`
+          ? `<span class="rchip ${r.tier === 3 ? "risk-hi" : r.tier === 2 ? "risk-mid" : "risk-lo"}" title="Danger radar — ${esc(r.label)}">⚠ ${esc(RISK_LABEL[r.kind])}</span>`
           : ""; })()}</div>
     <div class="log-steps">${steps.map(st => {
       const opp = st[0], lvl = st[1], by = st[2], move = st[3], turns = st[6],
@@ -3643,12 +3654,13 @@ function logRow(l, fightNo, st){
         ? `<span class="tchip" title="Used from the bag / set up before attacking">${esc(str(tac))}</span>` : "";
       if (by === -1) return `<span class="step" style="color:var(--bad)">
         <b>${esc(str(opp))}</b> <span class="num">no answer</span></span>`;
-      // per-step radar marker, shown only for the two hard tiers (a mon you lose
-      // here, or an opponent that can one-shot it); close finishes ride the badge
+      // per-step radar marker: a mon you lose here, an opponent that can one-shot
+      // it, or a thin margin; merely close finishes ride the badge
       const rk = stepRisk(st);
-      const mark = rk.tier >= 2 ? `<span class="rmark ${rk.tier === 3 ? "risk-hi" : "risk-mid"}" title="${esc(rk.label)}">⚠ ${esc(rk.tier === 3 ? "faints" : "OHKO")}</span>` : "";
+      const mark = rk.tier >= 2 || rk.kind === "thin" ? `<span class="rmark ${rk.tier === 3 ? "risk-hi" : rk.tier === 2 ? "risk-mid" : "risk-lo"}" title="${esc(rk.label)}">⚠ ${esc(rk.tier === 3 ? "faints" : rk.tier === 2 ? "OHKO" : "thin")}</span>` : "";
       // the second half of a mid-fight handover: same opponent, new Pokemon
-      if (handover) return `<span class="step ho" title="Switched in mid-fight to finish this Pokémon">
+      // (switched=7: it came in on your turn; otherwise it replaced a faint)
+      if (handover) return `<span class="step ho" title="${st[7] ? "Switched in mid-fight to finish this Pokémon — the switch takes your turn, so the foe gets a free hit" : "Sent in to finish this Pokémon"}">
         <span class="num">↳ then</span>
         <span class="by">${esc(str(by))}</span>${tchip}
         <span class="num">${esc(str(move))} · ${turns.toFixed(1)}t</span>${mark}</span>`;
@@ -3697,6 +3709,8 @@ function secNotes(d, L, multi){
         at no cost. After a faint the next send-out is free too, as in the real game.</li>
       <li><strong>Mid-fight handovers are allowed</strong>: one Pokémon softens a target and a
         second finishes it, shown as <span class="step ho"><span class="num">↳ then</span></span>.
+        The switch takes your turn, so the target gets a free hit on the Pokémon coming in;
+        the fight card says who starts, for about how long, and who finishes.
         The softening is priced off the same expected-turn maths as the whole fight, so it costs
         exactly the turns it saves the finisher. Because expected turns are almost perfectly
         linear in the target's remaining HP, a handover is essentially never <em>faster</em> than
@@ -4654,6 +4668,45 @@ function wildBand(st){
   return cards ? `<div class="vsband"><div class="foes">${cards}</div></div>` : "";
 }
 
+/* A foe's plan in words when more than one Pokémon is listed under it. Step
+   indices (compact.py step_row): by=2, move=3, turns=6, switched=7, faint=16,
+   foeHpLeft=18. A mid-fight switch takes the turn (the foe attacks the Pokémon
+   coming in), so the finisher's turns include that one; a send-out after a faint
+   is free, as is the choice of who starts each foe (the default SHIFT style). */
+function handoverNote(group, foe, foeHp){
+  if (group.length < 2 || group.some(x => x[2] === -1)) return "";
+  const turnsTxt = t => { const n = Math.max(1, Math.round(t)); return `about ${n} turn${n === 1 ? "" : "s"}`; };
+  const own = x => x[6] - (x[13] && x[7] ? 1 : 0);      // turns spent attacking
+  const first = group[0];
+  let out = `Start with <b>${esc(str(first[2]))}</b>: ${esc(str(first[3]))} for ${turnsTxt(own(first))}`;
+  for (let j = 1; j < group.length; j++){
+    const prev = group[j - 1], x = group[j], by = esc(str(x[2])), mv = esc(str(x[3]));
+    const left = prev[18] > 0 ? `${esc(foe)} on about ${prev[18]} of ${foeHp} HP` : `${esc(foe)} nearly down`;
+    if (prev[16])
+      out += `. It is expected to faint with ${left}; send in <b>${by}</b> (no turn lost) and finish with ${mv}, ${turnsTxt(own(x))}`;
+    else if (x[7])
+      out += `, leaving ${left}. Then switch to <b>${by}</b>: the switch takes your turn, so ${esc(foe)} gets a free hit on it as it comes in. Finish with ${mv}, ${turnsTxt(own(x))}`;
+    else
+      out += `, leaving ${left}. Then <b>${by}</b> finishes with ${mv}, ${turnsTxt(own(x))}`;
+  }
+  return `<div class="ans-note">${out}.</div>`;
+}
+
+/* The danger radar's reading (stepRisk) for one Pokémon used on a foe, as a
+   sentence on the fight card. hpLeft=8 and worstTaken=14 are shares of its max HP. */
+function riskNote(x, foe){
+  const r = stepRisk(x);
+  if (!r.tier || x[2] === -1) return "";
+  const by = `<b>${esc(str(x[2]))}</b>`, f = esc(foe);
+  const txt = r.kind === "faint" ? `${by} is expected to faint here.`
+    : r.kind === "ohko" ? `${f}'s best hit does ${x[14]}% of ${by}'s HP: a critical hit or a high roll can knock it out in one.`
+    : r.kind === "thin" ? `Thin margin: the plan uses typical damage, and it leaves ${by} on about ${x[8]}% HP${
+        x[8] <= x[14] ? ` with ${f}'s best hit doing ${x[14]}%. A critical hit or one missed turn faints it.`
+                      : `, with almost nothing to spare.`}`
+    : `${by} is left on about ${x[8]}% HP.`;
+  return `<div class="ans-note${r.kind === "close" ? "" : " warn"}">${r.kind === "close" ? "" : "⚠ "}${txt}</div>`;
+}
+
 /* the fight, drawn: trainer sprite, their party as adversary cards, and
    under each opponent the run's answer — our sprite, move, turns, and a bar
    of damage per hit against that Pokémon's HP */
@@ -4680,13 +4733,14 @@ function vsBand(row){
         <span class="ans-bar"><i class="${pct >= 100 ? "ko" : ""}" style="width:${Math.max(4, Math.round(pct))}%"></i></span>
       </div>`;
     }).join("");
+    const risks = (groups[i] || []).map(x => riskNote(x, nm)).join("");
     return `<div class="foe">
       <div class="foe-h">
         ${spr ? `<img src="data:image/png;base64,${spr}" alt="">` : ""}
         <span class="foe-n">${esc(nm)}<span class="num"> L${m[2]} · ${m[3]} HP</span></span>
         <span class="tw">${typeChips(m[1])}</span></div>
       <div class="foe-mv">${(m[4] || []).map(x2 => `<span>${esc(str(x2))}</span>`).join("")}</div>
-      ${answers}
+      ${answers}${handoverNote(groups[i] || [], nm, m[3])}${risks}
     </div>`;
   }).join("");
   return `<div class="vsband">
