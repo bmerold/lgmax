@@ -3383,6 +3383,9 @@ const swapTodo = (outs, take) => [outs.length ? `put ${listOf(outs)} in the PC` 
    the way to, town, names to put in the PC, [name, the section's name for
    it, 1 where the PC holds another of that name and this
    one has been fielded] to take out] (strip.py) */
+/* d.al = names the section seats that were handed over with the party open (spares.py) */
+const alongText = d => (d.al || []).length ? `${listOf(d.al.map(x => `<b>${esc(str(x))}</b>`))} ${
+  d.al.length > 1 ? "are" : "is"} in your party already.` : "";
 const takeName = ([x, as, two]) => `${two ? "your raised " : ""}${asNamed(x, as)}`;
 function swapText(d){
   const [how, at, town, outs, ins] = d.sw, mon = x => `<b>${esc(str(x))}</b>`, where = `<b>${esc(prettyMap(town))}</b>`;
@@ -3393,12 +3396,29 @@ function swapText(d){
 }
 /* what the Pokémon caught for the Pokédex alone mean for the party (spares.py).
    d.bx = other PC visits, [[stop, town, names to put in the PC, [name, the section's name for
-   it] to take out, names the room is for]]; d.fc = [[stop, names to catch first]] */
-const boxText = (d, [at, town, outs, ins, who]) => {
+   it] to take out, names the room is for(, [[name as it is in the PC, name the trade asks for,
+   name it gives, the trade's section, its stop] to take out for an in-game trade], names
+   of the party to put in the PC for those)]];
+   d.fc = [[stop, names to catch first]]; d.tc = [[stop, name to catch one more of, name the
+   trade asks for, name it gives, the trade's section, its stop]]; d.tb = [[trade stop, town,
+   names to put in the PC, [name, the section's name for it] to take out]], a walk back to
+   that PC after the trade for whoever made room */
+const boxText = (d, [at, town, outs, ins, who, trades, lent]) => {
   const mon = x => `<b>${esc(str(x))}</b>`;
+  // a spare kept for a trade may go in beside another of its name
+  const each = xs => [...new Set(xs)].map(x => [x, xs.filter(y => y === x).length])
+    .map(([x, n]) => n > 2 ? `all ${n} ${x}` : n > 1 ? `both ${x}` : x);
+  const todo = swapTodo([...each(outs.map(x => boxName(d, x, at, "pc"))), ...(lent || []).map(mon)], ins.map(takeName));
+  const says = [todo && `${todo}${outs.length && who.length ? ` to make room for ${listOf(who.map(mon))}` : ""}.`,
+    ...(trades || []).map(([x, give, ...deal]) => `take your spare ${mon(x)} out of the PC${
+      x === give ? "" : ` and evolve it into ${mon(give)}`}: ${tradeFor(d, x === give ? "it" : "that", ...deal)}.`)].filter(Boolean);
   return `At the Pokémon Center ${/^Route/.test(town) ? "on" : "in"} <b>${esc(prettyMap(town))}</b>, ${
-    swapTodo(outs.map(x => boxName(d, x, at, "pc")), ins.map(takeName))}${outs.length && who.length ? ` to make room for ${listOf(who.map(mon))}` : ""}.`;
+    says.map((x, i) => i ? x[0].toUpperCase() + x.slice(1) : x).join(" ")}`;
 };
+/* "you trade it for Farfetch'd at stop 1": an in-game trade takes a Pokémon from the party,
+   so the one it asks for has to be along (spares.py) */
+const tradeFor = (d, it, got, sec, at) => `you trade ${it} for <b>${esc(str(got))}</b> ${
+  secData(sec) === d ? `at ${stopNo(d, at)}` : `in section ${sec}`}`;
 const boxRows = (d, st) => (d.bx || []).filter(b => b[0] === secStops(d).indexOf(st));
 /* a Pokémon to put in the PC before a stop: the party may hold another of that name, which stays */
 const boxName = (d, x, at, when) => `${seatPlan(d, secStops(d)[at], when).some(p => p[1] !== FREE_SEAT && p[0] === x)
@@ -3408,7 +3428,11 @@ function catchLines(d, st){
   const at = secStops(d).indexOf(st), mon = x => `<b>${esc(str(x))}</b>`;
   const late = d.si && d.si[9] ? [] : (d.pp || []).filter(p => p[6] && p[6][3] === at);
   return [...(d.fc || []).filter(f => f[0] === at).map(f => `Catch ${listOf(f[1].map(mon))} first here, while your party has room.`),
-    ...late.map(p => `${mon(p[6][1] === -1 ? p[0] : p[6][1])} goes to the PC, because your party is full. The guide says when to take it out.`)];
+    ...(d.tc || []).filter(c => c[0] === at).map(([, x, give, ...deal]) => `Catch one more ${mon(x)} here${
+      x === give ? "" : ` and evolve it into ${mon(give)}`}: ${tradeFor(d, x === give ? "it" : "that", ...deal)}.`),
+    ...late.map(p => `${mon(p[6][1] === -1 ? p[0] : p[6][1])} goes to the PC, because your party is full. The guide says when to take it out.`),
+    ...(d.tb || []).filter(t => t[0] === at).map(([, town, outs, ins]) => `After the trade, go back to the Pokémon Center ${
+      /^Route/.test(town) ? "on" : "in"} <b>${esc(prettyMap(town))}</b> and ${swapTodo(outs.map(mon), ins.map(takeName))}.`)];
 }
 /* one party change as a sentence; `where` false leaves out which stop it comes before */
 function partyMoveText(d, e, sid, where){
@@ -3534,7 +3558,7 @@ function stopLines(d, st, sid){
   const coin = leaves => coinMoves(d, st, leaves).map(m => `<div class="rt-fly">¥ ${coinMoveText(d, m, false)}</div>`).join("");
   const buy = trip => { const x = buyText(d, st, sid, trip); return x && `<div class="rt-fly">¥ ${x}</div>`; };
   const help = back => helpLines(d, st, back).map(x => `<div class="rt-fly">${x}</div>`).join("");
-  const swap = d.sw && secStops(d)[0] === st ? `<div class="rt-fly">${swapText(d)}</div>` : "";
+  const swap = [d.sw && swapText(d), alongText(d)].filter(x => x && secStops(d)[0] === st).map(x => `<div class="rt-fly">${x}</div>`).join("");
   const lines = xs => xs.map(x => `<div class="rt-fly">${x}</div>`).join("");
   return lines(boxRows(d, st).map(b => boxText(d, b))) + help(false) + buy(true) + coin(true) + swap + standInLines(d, st, sid) + help(true)
     + coin(false) + buy(false) + lines(catchLines(d, st));
@@ -4367,7 +4391,7 @@ function renderPlay(){
   const buys = node ? [node.buyTrip && buyText(ctx.d, node.st, PLAY.sec, true),
                        node.buyHere && buyText(ctx.d, node.st, PLAY.sec, false)].filter(Boolean).join(" ") : "";
   const buyHtml = buys ? railSection("Shopping", `<div class="po-desc"><div class="po-body">${buys}</div></div>`) : "";
-  const party = [...(node && node.party || []), ctx.d.sw && atStart ? swapText(ctx.d) : ""].filter(Boolean).join(" ");
+  const party = [...(node && node.party || []), ctx.d.sw && atStart ? swapText(ctx.d) : "", atStart ? alongText(ctx.d) : ""].filter(Boolean).join(" ");
   const swapHtml = party
     ? railSection("Change your party", `<div class="po-desc"><div class="po-body">${party}</div></div>`) : "";
   railEl.hidden = !(prepHtml || railHtml || buyHtml || helpHtml || swapHtml || flyHtml || coinHtml || coinAfter);

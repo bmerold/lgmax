@@ -26,13 +26,17 @@ CHECKS = {          # what `play` files a fault under: what holds where there is
     "taken seat": "every seat a catch or gift is promised is open when it joins",
     "room after all": "whoever is said to go to the PC finds the party full",
     "detour": "nothing sends the player back to a PC but a fight, a field move or a full party",
+    "trade": "the Pokémon an in-game trade asks for is in the party at its stop",
 }
 
 
 class Mon:
     """`n`: the order they came in. `due`: the form a Pokédex evolution of this section gives
-    one that is in the PC, which can't train before it comes out."""
-    def __init__(self, name, n): self.name, self.n, self.due = name, n, None
+    one that is in the PC, which can't train before it comes out. `trade`: the (section, stop)
+    of the in-game trade the page had it caught for, and `as_`: the name that trade asks for,
+    which the page says to evolve it into."""
+    def __init__(self, name, n, trade=None, as_=None):
+        self.name, self.n, self.due, self.trade, self.as_ = name, n, None, trade, as_
 
 
 class Player:
@@ -71,6 +75,17 @@ class Player:
                     self.say("which", why, n, "told" if n in told else "not told")
                 self.box.remove(m); self.party.append(m)
                 m.name, m.due = m.due or m.name, None
+
+    def bring(self, lines, why):
+        """Take out of the PC what a line says to bring to an in-game trade: the one caught for
+        that trade, else the last caught of the name."""
+        for name, _, _, sec, stop in lines:
+            name = self.pool[name]
+            m = next((m for m in self.box if m.trade == (sec, stop)), None) or self.pick(self.box, name, extra=True)
+            if not m: self.say("taken", why, name, "for a trade"); continue
+            if len(self.party) >= SIX: self.say("seven", why, name, [x.name for x in self.party])
+            self.box.remove(m); self.party.append(m)
+            m.name, m.due = m.due or m.name, None
 
     def leads(self, a, b):
         """Is the Pokémon named `a` the one named `b`, or does it evolve into it? Any, for no `b`."""
@@ -145,11 +160,16 @@ class Player:
                 self.say("absent", 0, n(e[0]), who)
         if sw and sw[0]: outs += map(n, sw[3]); ins += named(sw[4])
         home = [b for b in bx if b[0] == at[0] and (not pcs[0] or pcs[0][0] != b[1])]
-        for b in home: outs += map(n, b[2]); ins += named(b[3])
+        for b in home: outs += map(n, b[2] + (b[6:] and b[6])); ins += named(b[3])
         self.visit(outs, ins, "as it starts", told)
+        for x in row.get("al", []):         # said to be along since it was handed over
+            if not self.along(self.line(n(x))): self.say("taken", "as it starts", n(x), "said to be in the party")
+        self.bring([t for b in home for t in b[5:] and b[5]], "as it starts")
 
+        seen = None
         for i, step in enumerate(steps):
             k, pc, needs = at[i], pcs[i], walk_needs[i]
+            if pc: seen = pc[0]             # the town of the last PC the walk passed
             turn = pc[1] if pc else END
             def present(lo, hi):
                 for c, root, move in needs:
@@ -171,15 +191,22 @@ class Player:
                 outs.append(n(e[1])); town.append(e[6][1])
                 if e[6][2] != -1: ins += named([e[6][2]])
                 elif e[9] and e[9][2] != -1: ins += named([[e[9][2]] * 2 + e[9][4:]])
-            for b in bx:
-                if b[0] == k and b not in home: outs += map(n, b[2]); ins += named(b[3]); town.append(b[1])
+            here = [b for b in bx if b[0] == k and b not in home]
+            for b in here: outs += map(n, b[2] + (b[6:] and b[6])); ins += named(b[3]); town.append(b[1])
             if any(not pc or t != pc[0] for t in town): self.say("no PC", k, town, pc)
             self.visit(outs, ins, k, told)
+            self.bring([t for b in here for t in b[5:] and b[5]], k)
             present(turn, END + 1)
             for root in sent.get(i, ()):
                 if m := self.along(root): m.name = fields.get(root, m.name)
                 else: self.say("absent", k, "fights", root, step["what"])
             self.receive(row, step, k, joins[i], starter)
+            # a walk back to the last PC after an in-game trade, for whoever made room for it
+            for _, where, left, came in [t for t in row.get("tb", []) if t[0] == k]:
+                told.clear()
+                back = named(came)
+                if where != seen: self.say("no PC", k, [where], seen)
+                self.visit([n(x) for x in left], back, k, told)
         # an evolution listed for a Pokémon this section hands over (the Celadon Eevee and its
         # stone) is done once it is in hand: a six seated its Vaporeon for six sections before
         # its first fight, and was told to box a "Vaporeon" this player still had as Eevee
@@ -190,7 +217,7 @@ class Player:
         rows that branch, the player does the one that leads to the form fielded next."""
         n, late = lambda x: self.pool[x], []
         for d in sorted(rows, key=lambda d: not self.leads(n(d[1]), self.next_form(self.line(n(d[1]))))):
-            m = min((m for m in self.party + self.box if (m.due or m.name) == n(d[0])), key=lambda m: m.n, default=None)
+            m = min((m for m in self.party + self.box if (m.due or m.name) == n(d[0]) and not m.trade), key=lambda m: m.n, default=None)
             if m in self.party: m.name = n(d[1])
             elif m: m.due = n(d[1])
             else: late.append(d)
@@ -226,15 +253,20 @@ class Player:
         first = [n(x) for f in row.get("fc", []) if f[0] == k for x in f[1]]
         rank = lambda x: 0 if x in first else 1 if x in boxed else 3 if x in seated else 2
         if give := re.search(r"\(give (.+?)\)", step["what"]):
-            # the one that comes back takes the place of the one handed over. Where that one has
-            # evolved or is gone, or the page still wants it, the player catches another to give
+            # the one that comes back takes the place of the one handed over: the one the page
+            # had caught for this trade, else the last caught of the name that it has no use for
             root = self.line(give[1])
             wanted = any(self.line(n(x)) == root for s in self.rows if int(s) >= self.s for x in
                          [p[0] for p in self.rows[s]["pp"]] + [e[1] for e in self.rows[s].get("em", []) + self.rows[s].get("ch", [])])
             own = min((m for m in self.party + self.box if self.line(m.name) == root), key=lambda m: m.n, default=None)
+            # the trade takes it from the party (EventScript_ChooseMonForInGameTrade,
+            # data/event_scripts.s): one left in the PC means walking back for it
             for where in (self.party, self.box):
-                m = self.pick(where, give[1], extra=True)
-                if m and not (wanted and m is own): where.remove(m); break
+                m = next((m for m in where if m.trade == (self.s, k) and give[1] in (m.name, m.as_)), None) \
+                    or max((m for m in where if m.name == give[1] and not m.trade and not (wanted and m is own)),
+                           key=lambda m: m.n, default=None)
+                if m: where.remove(m); break
+            if where is self.box: self.say("trade", k, give[1], "in the PC" if m else "not owned")
         for e in row.get("em", []):
             if e[9] and e[9][0] == k > 0 and e[9][2] != -1 and e[9][3]: self.visit([n(e[9][2])], [], k)
         for x in sorted(got, key=rank):
@@ -243,6 +275,12 @@ class Player:
             (self.party if room else self.box).append(Mon(x, self.met))
             if x in seated and not room: self.say("taken seat", k, x, [m.name for m in self.party])
             if x in boxed and room: self.say("room after all", k, x)
+        # one more of a name, where the page says to catch it for an in-game trade
+        for stop, name, give, _, sec, at in row.get("tc", []):
+            if stop != k: continue
+            if n(name) not in got: self.say("trade", k, n(name), "not caught here")
+            self.met += 1
+            (self.party if len(self.party) < SIX else self.box).append(Mon(n(name), self.met, (sec, at), n(give)))
 
     def detour(self, sw, pcs, sent, walk_needs, joins):
         """Is the trip back to a PC needed by a trainer fight, a field move, or a seat that has to

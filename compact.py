@@ -754,7 +754,13 @@ def main():
         # put in the PC, [name, the section's name for it(, 1 the PC holds another of that name and
         # this one has been fielded, so say which)] to take out]; bx = other PC visits,
         # [[stop, town, names to put in, [name, section's name] to take out, names the seats
-        # are for]]; fc = [[stop, names to catch first]]
+        # are for(, [[name as it is in the PC, name the trade asks for, name it gives, the
+        # trade's section, its stop] to take out for an in-game trade], names of the party
+        # to put in the PC for those)]]; fc = [[stop, names to catch first]]; tc = [[stop,
+        # name to catch one more of, name the trade asks for, name it gives, the trade's
+        # section, its stop]]; tb = [[trade stop, town, names to put in the PC, [name,
+        # section's name] to take out]], back at that PC after the trade; al = [names the
+        # section seats that came with the party open, so are along already]
         again = spares.Run({s: rows[str(s)] for s in order}, route_steps_by_stage,
                            {s: stop_places(rows[str(s)], s) for s in order},
                            {s: strip.uses(per_stage.get(s) or per_stage[str(s)], route_steps_by_stage[s],

@@ -8,6 +8,13 @@ where it matters: which spares to put away at the last PC before a seat is neede
 the spare is caught after that PC, when the planned Pokémon really joins. A spare the plan
 wants later is the same Pokémon; a second one of its line is not.
 
+An in-game trade takes a Pokémon out of the party (EventScript_ChooseMonForInGameTrade calls
+ChoosePartyMon, data/event_scripts.s), so the one it asks for has to be along, not in the PC.
+The walk hands over a spare of that name. Where there is none it has the player catch one
+more at the last stop that has it (`tc`); where it is in the PC it comes out at the last PC
+before the trade (the sixth field of a `bx` line), and with six along one of them waits in
+the PC until the next one after it.
+
 Like strip.py this only annotates a solved run: no level, party or battle changes.
 """
 import collections, re
@@ -18,11 +25,15 @@ import strip
 
 PARTY_SIZE = standin.PARTY_SIZE
 GIVE = re.compile(r"\(give (.+?)\)")
+TRADE = re.compile(r"Trade for (.+?) \(give (.+?)\)")
 
 
 class Spare:
-    """A catch no seat holds. `first`: it is the one of its line that a plan can seat later."""
-    def __init__(self, root, name, first): self.root, self.name, self.first = root, name, first
+    """A catch no seat holds. `first`: it is the one of its line that a plan can seat later.
+    `trade`: the (section, step) of the in-game trade it was caught to be handed over at.
+    `id` tells it from the others of its name, `since` counts the PC visits before it went in."""
+    def __init__(self, root, name, first, id=None, trade=None):
+        self.root, self.name, self.first, self.id, self.trade, self.since = root, name, first, id, trade, 0
 
 
 def receipts(step, names, picks):
@@ -47,6 +58,12 @@ class Run:
         self.pc_on_walk, self.order = pc_on_walk, sorted(rows)
         self.pcs = {s: [pc_on_walk(x) for x in steps[s]] for s in self.order}
         self.box, self.why, self.boxed, self.first, self._ahead = set(), {}, {}, {}, {}
+        # the in-game trades: extra = trade -> (section, step, name) of one more catch for it;
+        # bring = PC visit -> {trade: the spare to have along from there}; room = the catches
+        # that go to the party, there being no PC between them and their trade
+        # (tight: their trades); stuck = the trades whose Pokémon nobody can make room for
+        self.extra, self.bring, self.room, self.stuck, self.tight = {}, {}, set(), set(), {}
+        self.lend = {}      # PC visit -> how many more of the party to put in for those trades
 
     def line(self, i): return C.line_root(self.names[self.pool[i]])
 
@@ -108,13 +125,19 @@ class Run:
         party, spare, away, last, caught = set(), [], [], [], True
         # away: the spares in the PC; twins: the names of those of a line as its own one comes out
         self.boxed, self.first, self.missing, self.twins = {}, {}, [], {}
+        # stored: the PC's first ones of their lines that no section has seated yet
+        stored, self.visits, self.brought, self.along = [], [], {}, set()
+        # lent: line root -> name of each of the party put in the PC for a trade's Pokémon,
+        # until the trade `due` is made; holding: the PC visit that Pokémon came out at
+        # (`home`: the PC visit they come out again at, None for a walk back after the trade)
+        lent, due, home, holding, self.lends, self.back, self.owed = {}, None, None, None, {}, {}, None
         for s in self.order:
             row, at = self.rows[s], self.at[s]
             for frm, to, *_ in row["de"]:
                 # the plan's own Pokémon of the line makes this evolution, or else a spare does
                 frm, to = self.pool[frm], self.pool[to]
                 if self.now(C.line_root(self.names[to]), s, None) != to \
-                        and (x := next((x for x in away + spare if x.name == frm), None)): x.name = to
+                        and (x := next((x for x in away + spare if x.name == frm and not x.trade), None)): x.name = to
             how, stop, _, outs, ins = row.get("sw") or [0, 0, 0, [], []]
             outs, ins = {self.line(n) for n in outs}, {self.line(x[1]) for x in ins}
             rank = {self.line(p[0]): (p[1], p[3]) for p in row["pp"]}
@@ -125,12 +148,59 @@ class Run:
             def visit(i):
                 nonlocal last, caught
                 last, caught = ([] if caught else last) + [(s, i)], False
-                if (s, i) in self.box and spare:
-                    self.boxed[s, i] = [self.S(self.called(x, s)) for x in spare]
-                    away.extend(x for x in spare if not x.first)
-                    spare.clear()
+                self.visits.append((s, i))
+                if lent and not due and home == (s, i) and (bad := giveback(i, True)): return bad
+                bring = self.bring.get((s, i), {})
+                # one a trade needs before the next PC stays along
+                out = [x for x in spare if x.id not in bring.values()] if (s, i) in self.box else []
+                if out:
+                    self.boxed[s, i] = [self.S(self.called(x, s)) for x in out]
+                    for x in out:
+                        x.since = len(self.visits) - 1
+                        (stored if x.first else away).append(x); spare.remove(x)
+            def fetch(i):
+                """Take out what the trades before the next PC ask for. With six along one of
+                them goes in for each, until the last of those trades. -> what can't be done."""
+                nonlocal due, home, holding
+                bring = self.bring.get((s, i), {})
+                for trade, mine in bring.items():
+                    x = next((x for x in away + stored if x.id == mine), None)
+                    if not x: continue
+                    self.brought.setdefault((s, i), []).append(
+                        (trade, self.S(self.stored(x.root, s, x.name) if x.first else x.name)))
+                    (stored if x.first else away).remove(x); spare.append(x)
+                if bring: holding = s, i
+                short = len(party) + len(spare) - PARTY_SIZE + (self.lend.get((s, i), 0) if bring else 0)
+                if short <= 0: return
+                fail = s, i, None, [(s, i)], max(bring)
+                if (s, i) not in self.box and any(x.id not in bring.values() for x in spare): return fail
+                # a fill-in that would come out of the PC at this visit stays there instead
+                if fresh := [r for r in party - before if rank.get(r, (0, 0))[0] == 2]: return "idle", s, fresh[-1]
+                shown = {self.line(n): n for n in strip.seats(row, at[max(i, 0)], i < 0, True) if n is not None}
+                free = self.lendable(s, i, max(bring), [r for r in shown if r in party & before], rank, leads.values())[:short]
+                if len(free) < short: return fail
+                for r, _ in free: party.discard(r); lent[r] = shown[r]
+                due, self.lends[s, i] = max(bring), [shown[r] for r, _ in free]
+                self.owed = due
+                home = next((w for _, w in free if not w), free[0][1])
+            def giveback(i, at_pc):
+                """Those put in the PC for a trade come out again, and as many of the spares
+                go in: at a PC on the way, or on a walk back to the last one after the trade."""
+                nonlocal due
+                k, staying = at[max(i, 0)], self.bring.get((s, i), {}).values() if at_pc else ()
+                gone = [x for x in reversed(spare) if x.id not in staying][:len(party) + len(spare) + len(lent) - PARTY_SIZE]
+                if len(party) + len(spare) + len(lent) - len(gone) > PARTY_SIZE: return s, i, None, [], self.owed
+                for x in gone:
+                    x.since = len(self.visits) - 1
+                    (stored if x.first else away).append(x); spare.remove(x)
+                shown = {self.line(n): n for n in strip.seats(row, k, not at_pc, True) if n is not None}
+                for r in lent: self.twins[s, k, r] = {x.name for x in away if x.root == r}
+                self.back[s, i, at_pc] = (self.visits[-1], [self.S(self.called(x, s)) for x in gone],
+                                          [[n, shown.get(r, n)] for r, n in lent.items()])
+                party.update(lent); lent.clear(); due = None
             def seat(roots, i, got):
                 nonlocal party
+                roots = roots - set(lent)
                 party &= roots
                 new = sorted(roots - party, key=lambda r: rank.get(r, (3, 0)))
                 mine = {}
@@ -139,21 +209,24 @@ class Run:
                 for r in new:
                     if r not in mine and (x := next((x for x in spare if x.root == r and x.first), None)):
                         spare.remove(x)       # along already, so it needs no more room
+                        self.along.add((s, r))
                     elif r not in mine:
                         self.twins[s, at[max(i, 0)], r] = {x.name for x in away if x.root == r}
-                    if len(party) + len(spare) >= PARTY_SIZE: return s, i, r, last
+                        stored[:] = [x for x in stored if x.root != r]
+                    if len(party) + len(spare) >= PARTY_SIZE:
+                        return ("lend", holding) if holding else (s, i, r, last)
                     party.add(r)
                 if mine and got and len(party) + len(spare) + len(got) > PARTY_SIZE:
                     self.first[s, i] = [self.S(n) for n in mine.values()]
-            if how or any(e[9] and not e[9][0] and e[5] for e in row.get("em", [])): visit(-1)
-            if bad := seat(want(0, False, False), -1, {}): return bad
             leads = {w[0]: self.line(w[1]) for w in row["wp"]}
+            before = set(party)
+            started = how or any(e[9] and not e[9][0] and e[5] for e in row.get("em", []))
+            if bad := (started and visit(-1)) or seat(want(0, False, False), -1, {}) or (started and fetch(-1)): return bad
             for i, step in enumerate(self.steps[s]):
                 k, pc = at[i], self.pcs[s][i]
                 before = set(party)
                 if pc:
-                    visit(i)
-                    if bad := seat(want(k, False, True), i, {}): return bad
+                    if bad := visit(i) or seat(want(k, False, True), i, {}) or fetch(i): return bad
                 for c, p in enumerate(step["path"]):
                     lead = next((r for m, r in leads.items() if self.pool[m] == p[0]), None)
                     if lead and lead not in (party if not pc or c >= pc[1] else before):
@@ -165,21 +238,87 @@ class Run:
                 for n in receipts(step, self.names, self.picks):
                     r = C.line_root(self.names[n])
                     main = self.got.get(r) == (s, i) and r not in got and said.get(r, n) == n
-                    got[r if main else n] = Spare(r, n, main)
+                    got[r if main else n] = Spare(r, n, main, (s, i, n))
+                for trade, (cs, ci, n) in self.extra.items():
+                    if (cs, ci) == (s, i):
+                        got["trade", trade] = Spare(C.line_root(self.names[n]), n, False, (s, i, trade), trade)
                 if give := GIVE.search(step["what"]):
-                    # a spare the trade hands over leaves its slot to the one that comes back;
-                    # for one the plan still wants, the player catches another
-                    if mine := next((x for x in reversed(spare) if self.called(x, s) == give[1] and not (x.first and x.root in self.ahead(s))), None):
+                    # the one handed over leaves its slot to the one that comes back
+                    mine = self.giver((s, i), give[1], spare, away, stored)
+                    if not mine:
+                        if (s, i) not in self.extra and (src := self.source(s, i, give[1])):
+                            return "catch", (s, i), src
+                    elif mine in spare:
                         spare.remove(mine)
-                    elif mine := next((x for x in reversed(away) if x.name == give[1]), None):
-                        away.remove(mine)
+                        if holding and (s, i) >= max(self.bring.get(holding) or [(s, i)]): holding = None
+                    elif (s, i) in self.stuck: (stored if mine.first else away).remove(mine)
+                    else: return "bring", (s, i), mine
                 names = {r: x.name for r, x in got.items()}
                 if bad := seat(want(k, True, True), i, names): return bad
-                more = [got[r] for r in names][:max(0, PARTY_SIZE - len(party) - len(spare))]
+                # one whose trade comes before the next PC goes to the party ahead of the others
+                left = sorted((got[r] for r in names), key=lambda x: x.id not in self.room)
+                more = left[:max(0, PARTY_SIZE - len(party) - len(spare))]
+                if tight := next((x for x in left if x.id in self.room and x not in more), None):
+                    return s, i, None, last, tight.trade or next(t for t, x in self.tight.items() if x == tight.id)
                 spare += more
-                away += [x for x in got.values() if not x.first and x not in more]
+                for x in left:
+                    if x not in more: x.since = len(self.visits); (stored if x.first else away).append(x)
                 caught = caught or bool(more)
+                if due == (s, i):
+                    due = None
+                    if not home and (bad := giveback(i, False)): return bad
         return None
+
+    def giver(self, trade, name, spare, away, stored):
+        """The spare an in-game trade takes: the one caught for it, else another of that name
+        which is not the first of its line, else that first one where the page has no more
+        use for it. None: the player has none to give."""
+        s = trade[0]
+        if x := next((x for x in spare + away if x.trade == trade), None): return x
+        for where in (spare, away):
+            if x := next((x for x in reversed(where) if not x.first and not x.trade and x.name == name), None): return x
+        # the Pokédex may still want the first one's evolution (a `de` row of a later section)
+        grows = any(self.pool[d[0]] == name for t in self.order if t > s for d in self.rows[t]["de"])
+        return next((x for x in spare + stored if x.first and x.root not in self.ahead(s) and not grows
+                     and self.called(x, s) == name), None)
+
+    def lendable(self, s, i, trade, along, rank, leads):
+        """[(line root, PC visit)] for those of the party that can wait in the PC from the
+        visit at step `i` of section `s` until after the trade: no fight or field move of
+        theirs comes before the PC visit given, the next one on the way after the trade. A
+        visit of None is a walk back to the same PC right after the trade, which is only
+        said of a trade in that PC's town. Those first who need no walk back, then a
+        fill-in, then whoever leads no wild battles."""
+        ts, ti = trade
+        nxt = next(((t, j) for t in self.order if t >= ts for j, pc in enumerate(self.pcs[t]) if pc and (t, j) > trade), None)
+        near = ts == s and self.steps[ts][ti]["map"].startswith(self.town(s, i))
+        lo = (s, i, self.pcs[s][i][1]) if i >= 0 else (s, -1, 0)
+        def free(r, hi):
+            return not any(lo <= (t, *u) <= hi for t in self.order if s <= t <= hi[0] for u in self.needs[t].get(r, ()))
+        def stays(r, last):
+            """The same six from that PC on, so no party change words this one."""
+            span = [t for t in self.order if s <= t <= last]
+            return all(r in {self.line(p[0]) for p in self.rows[t]["pp"]} for t in span) \
+                and not any(r in {self.line(n) for n in sw[3]} | {self.line(x[1]) for x in sw[4]}
+                            for t in span[1:] for sw in [self.rows[t].get("sw")] if sw)
+        out = []
+        for r in along:
+            if nxt and stays(r, nxt[0]) and free(r, (*nxt, self.pcs[nxt[0]][nxt[1]][1])): out.append((r, nxt))
+            elif near and free(r, (ts, ti, standin.NEVER)): out.append((r, None))
+        return sorted(out, key=lambda x: (not x[1], rank.get(x[0], (0, 0))[0] != 2, x[0] in leads))
+
+    def source(self, s, i, name):
+        """(section, step, name) of the last catch before a trade stop that has the Pokémon it
+        asks for or, where no grass or water has it, the form of it nearest to that."""
+        forms = [self.names[name]]
+        while before := next((a for a, evs in E.EVOS.items() if any(ev["to"] == forms[-1] for ev in evs)), None):
+            forms.append(before)
+        stops = [(t, j, x) for t in self.order if t <= s for j, x in enumerate(self.steps[t])
+                 if (t, j) < (s, i) and x["kind"] == "catch"]
+        for form in forms:
+            n = E.SPECIES[form]["name"]
+            if at := next(((t, j, n) for t, j, x in reversed(stops) if n in [m for m, _ in standin.species_of(x)]), None):
+                return at
 
     def late(self, s, i, r):
         """Seat a Pokémon at the first PC after the stop that hands it over, because a spare has
@@ -214,7 +353,16 @@ class Run:
             self.swaps()
             bad = self.walk()
             if not bad: self.rename(); self.write(); return self.which()
-            s, i, r, visits = bad
+            if bad[0] == "catch": self.extra[bad[1]] = bad[2]; continue
+            if bad[0] == "bring":
+                _, trade, x = bad
+                # the last PC since it went in; with none, it has to find the party open
+                if len(self.visits) > x.since: self.bring.setdefault(self.visits[-1], {})[trade] = x.id
+                else: self.room.add(x.id); self.tight[trade] = x.id
+                continue
+            if bad[0] == "idle": return bad[1:]
+            if bad[0] == "lend": self.lend[bad[1]] = self.lend.get(bad[1], 0) + 1; continue
+            s, i, r, visits, *trade = bad
             if visits and not self.box & set(visits):
                 # the last of them, since a slot freed sooner takes another spare (three times as
                 # many lines), or a party change made earlier in the section in that same town
@@ -223,30 +371,72 @@ class Run:
                              and self.changes(*v)), visits[-1])
                 self.box.add(last)
                 self.why[last] = (s, i)
-            elif self.late(s, i, r):
+            elif r and self.late(s, i, r):
                 # nobody else may need the room that visit was to make
                 self.box -= {v for v in visits if self.why.get(v) == (s, i)}
             else:
-                idle = [p for p in self.rows[s]["pp"] if p[1] == 2 and self.line(p[0]) != r]
-                return s, self.line(idle[-1][0])
+                if not trade:
+                    idle = [p for p in self.rows[s]["pp"] if p[1] == 2 and self.line(p[0]) != r]
+                    return s, self.line(idle[-1][0])
+                # six who all fight or carry a field move before the next PC: the trade's
+                # Pokémon stays in the PC, and verify.py's played run says so
+                self.stuck.add(trade[0])
+                for v in [*self.bring]:
+                    self.bring[v].pop(trade[0], None)
+                    if not self.bring[v]: del self.bring[v]
+                self.room.discard(self.tight.pop(trade[0], None))
 
     def changes(self, s, i):
         """Is the party change into section `s` made at this visit?"""
         sw = self.rows[s].get("sw")
         return bool(sw) and (i < 0) == bool(sw[0]) and sw[1] == self.at[s][max(i, 0)]
 
+    def town(self, s, i):
+        """The town of a PC visit: one made as a section starts is its party change's or its
+        field-move helper's."""
+        if i >= 0: return self.pcs[s][i][0]
+        row, sw = self.rows[s], self.rows[s].get("sw")
+        return sw[2] if sw and sw[0] else next(e[5] for e in row["em"] if e[9] and not e[9][0] and e[5])
+
+    def line_at(self, s, i):
+        """The `bx` line of a PC visit, made if it has none."""
+        lines, stop, town = self.rows[s].setdefault("bx", []), self.at[s][max(i, 0)], self.town(s, i)
+        line = next((b for b in lines if b[:2] == [stop, town]), None)
+        if not line: line = [stop, town, [], [], []]; lines.append(line)
+        return line
+
     def write(self):
         """Put the lines on the rows: into the party change made at the same PC visit, or
         `bx` = [[stop, town, names to put in the PC, [name, section's name] to take out, names
-        the seats are for]]; and `fc` = [[stop, names to catch first]]."""
+        the seats are for(, [[name as it is in the PC, name the trade asks for, name it gives,
+        the trade's section, its stop] to take out for an in-game trade], names of the party
+        to put in the PC for those)]]; `fc` = [[stop, names to catch first]];
+        `tc` = [[stop, name to catch one more of, name the trade asks for, name it gives, the
+        trade's section, its stop]]; `tb` = [[trade stop, town, names to put in the PC, [name,
+        section's name] to take out]], a walk back to that town's PC after the trade; and
+        `al` = [names the section seats that are along already], taken off its party change."""
+        for s in self.order:
+            # one a trade handed over with the party open is along, not in the PC
+            if sw := self.rows[s].get("sw"):
+                here = [x[1] for x in sw[4] if (s, self.line(x[1])) in self.along]
+                if here: self.rows[s]["al"] = here
+                sw[4] = [x for x in sw[4] if x[1] not in here]
+                if not (sw[3] or sw[4]): del self.rows[s]["sw"]
         for (s, i), outs in self.boxed.items():
             row, (ws, wi) = self.rows[s], self.why[s, i]
             stop = self.at[s][max(i, 0)]
             sw = row.get("sw")
             if self.changes(s, i): sw[3] += outs; continue
-            town = (sw[2] if sw and sw[0] else next(e[5] for e in row["em"] if e[9] and not e[9][0] and e[5])) if i < 0 \
-                else self.pcs[s][i][0]
-            row.setdefault("bx", []).append([stop, town, outs, [], self.joiners(ws, wi)])
+            row.setdefault("bx", []).append([stop, self.town(s, i), outs, [], self.joiners(ws, wi)])
+        deal = lambda t: [self.S(x) for x in TRADE.match(self.steps[t[0]][t[1]]["what"]).group(2, 1)] + [t[0], self.at[t[0]][t[1]]]
+        for s, i in sorted({*self.brought, *self.lends}):
+            self.line_at(s, i)[5:] = [[[name, *deal(t)] for t, name in self.brought.get((s, i), [])],
+                                      self.lends.get((s, i), [])]
+        for t, (s, i, name) in self.extra.items():
+            self.rows[s].setdefault("tc", []).append([self.at[s][i], self.S(name), *deal(t)])
+        for (s, i, at_pc), (visit, outs, ins) in self.back.items():
+            if at_pc: line = self.line_at(s, i); line[2] += outs; line[3] += ins
+            else: self.rows[s].setdefault("tb", []).append([self.at[s][i], self.town(*visit), outs, ins])
         for s in self.order:
             row = self.rows[s]
             for p in row["pp"] if not (row.get("si") and row["si"][9]) else []:
@@ -275,6 +465,7 @@ class Run:
             twins = lambda stop, n: self.twins.get((s, stop, self.line(n)), ()) if self.line(n) in fielded else ()
             lines = [(x[1], x[4]) for x in [row.get("sw")] if x] + [(b[0], b[3]) for b in row.get("bx", [])] \
                 + [(e[0], e[3]) for e in (row.get("si") or [0] * 12)[11] or [] if e[1] == 0] \
+                + [(t[0], t[3]) for t in row.get("tb", [])] \
                 + [(e[6][0], [e[6][2]]) for k in ("em", "ch") for e in row.get(k, []) if e[6] and e[6][2] != -1]
             for stop, ins in lines:
                 for x in ins:

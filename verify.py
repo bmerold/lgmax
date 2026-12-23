@@ -2984,6 +2984,7 @@ for run, per_stage in secs.items():
                 if not (_k or _pc) and _was:        # the change from the section before
                     _sw = row.get("sw") or [0, 0, 0, [], []]
                     _said |= {_line_of(n) for n in _sw[3]} | {_line_of(x[0]) for x in _sw[4]}
+                    _said |= {_line_of(n) for n in row.get("al", [])}     # "is in your party already"
                 _a, _b = {_line_of(n) for n in _was if n is not None}, {_line_of(n) for n in _now if n is not None}
                 if (_a ^ _b) - _said and (_was or _k):
                     _strip_moves.append((run, stg, _k, sorted(x.removeprefix("SPECIES_") for x in (_a ^ _b) - _said)))
