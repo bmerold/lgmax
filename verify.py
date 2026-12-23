@@ -3243,6 +3243,32 @@ check("every party-change line has somebody to put in the PC or take out", not _
 check("no spare is boxed for a returning Pokémon the party already has room for",
       [_SP.surplus(*x) for x in ((5, 1, 1), (4, 3, 1), (2, 1, 1), (3, 0, 2))] == [1, 2, 0, 0])
 check("the played runs raise no other kind of fault", not set(_played) - set(_PT.CHECKS), str(sorted(_played)))
+# The one more a run catches for an in-game trade (`tc`, spares.py) is thrown at like any
+# other catch. balls.py plans one for every trade, since which trades need it is the
+# run's own: so each `tc` line has a catch of its own in the plan, with balls in the bag.
+_trade_balls = collections.Counter((c["stage"], c["step"], c["species"]) for c in _bp["catches"] if c.get("trade"))
+_short_at = {(c["stage"], c["step"], c["species"]) for c in _bp["short"]}
+_tc_seen, _tc_bad = 0, []
+for run, rows in _packed.items():
+    for stg, row in rows.items():
+        _mine = collections.Counter()
+        for _stop, _name, *_ in row.get("tc", []):
+            _i = _stops_of(int(stg), row).index(_stop)
+            _tc_seen += 1
+            if _steps_of[int(stg)][_i]["map"].startswith("SafariZone"): continue    # Safari Balls
+            _key = (int(stg), _i, _pool[_name])
+            _mine[_key] += 1
+            if _mine[_key] > _trade_balls[_key] or _key in _short_at: _tc_bad.append((run, *_key))
+check("every catch made for an in-game trade has its Poké Balls in the plan",
+      _tc_seen > 0 and not _tc_bad, f"{len(_tc_bad)}: {_tc_bad[:4]}")
+_gives = [(st, i, _SP.GIVE.search(x["what"])[1]) for st, xs in _steps_of.items() for i, x in enumerate(xs)
+          if _SP.GIVE.search(x["what"])]
+_srcs = collections.Counter(a for st, i, n in _gives if (a := _SP.trade_source(_steps_of, _names, st, i, n))
+                            and not _steps_of[a[0]][a[1]]["map"].startswith("SafariZone"))
+check("the ball plan throws once more for each in-game trade, at the last stop that has what it asks for",
+      _gives and _srcs == _trade_balls and all(a[:2] < (st, i) for st, i, n in _gives
+                                              if (a := _SP.trade_source(_steps_of, _names, st, i, n))),
+      f"{dict(_srcs)} != {dict(_trade_balls)}")
 # Nothing is bought to fill a slot: a section that teaches a shop TM throws the move. At
 # the League a backup that the real-roll replays throw counts, since they set its level.
 _idle_buys = []

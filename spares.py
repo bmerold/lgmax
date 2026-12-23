@@ -54,6 +54,21 @@ def receipts(step, names, picks):
     return [n for n in got if n == picks["dojo"]] if "pick one" in step["what"] else got
 
 
+def trade_source(steps, names, s, i, name):
+    """(section, step, name) of the last catch before a trade stop that has the Pokémon it
+    asks for or, where no grass or water has it, the form of it nearest to that. `steps`: the
+    route's steps by section. It is the route's alone, so balls.py plans its Poké Balls."""
+    forms = [names[name]]
+    while before := next((a for a, evs in E.EVOS.items() if any(ev["to"] == forms[-1] for ev in evs)), None):
+        forms.append(before)
+    stops = [(t, j, x) for t in sorted(steps) if t <= s for j, x in enumerate(steps[t])
+             if (t, j) < (s, i) and x["kind"] == "catch"]
+    for form in forms:
+        n = E.SPECIES[form]["name"]
+        if at := next(((t, j, n) for t, j, x in reversed(stops) if n in [m for m, _ in standin.species_of(x)]), None):
+            return at
+
+
 class Run:
     """One packed run and what is needed to walk it. `rows` are its packed sections by number,
     `at` the packed stop of each route step, `needs` strip.uses without the wild battles."""
@@ -318,17 +333,8 @@ class Run:
         return sorted(out, key=lambda x: (not x[1], rank.get(x[0], (0, 0))[0] != 2, x[0] in leads))
 
     def source(self, s, i, name):
-        """(section, step, name) of the last catch before a trade stop that has the Pokémon it
-        asks for or, where no grass or water has it, the form of it nearest to that."""
-        forms = [self.names[name]]
-        while before := next((a for a, evs in E.EVOS.items() if any(ev["to"] == forms[-1] for ev in evs)), None):
-            forms.append(before)
-        stops = [(t, j, x) for t in self.order if t <= s for j, x in enumerate(self.steps[t])
-                 if (t, j) < (s, i) and x["kind"] == "catch"]
-        for form in forms:
-            n = E.SPECIES[form]["name"]
-            if at := next(((t, j, n) for t, j, x in reversed(stops) if n in [m for m, _ in standin.species_of(x)]), None):
-                return at
+        """(section, step, name) of the one more catch a trade stop can ask for."""
+        return trade_source({t: self.steps[t] for t in self.order}, self.names, s, i, name)
 
     def late(self, s, i, r):
         """Seat a Pokémon at the first PC after the stop that hands it over, because a spare has
