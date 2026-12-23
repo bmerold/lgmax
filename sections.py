@@ -1413,7 +1413,9 @@ def dex_evolutions(avail):
             lv = param if isinstance(param, int) else None
             how = f"level it to {lv}" if lv else "level it up"
             if late:
-                how = f"level it up once (caught past L{lv}, it evolves on its next level)"
+                # the catch can be below the evolution level too (a wild range's bottom), so
+                # both cases are worded
+                how = f"level it to {lv} (caught at L{lv} or above, it evolves on its next level-up)"
             note = None
             if hold:
                 # the timing plan holds this one back for a move (evo_timing.py)
