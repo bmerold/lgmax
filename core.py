@@ -123,6 +123,11 @@ def core_form(target, stage, level, avail):
             grown = grown and C.allowed(sp)
         else:
             grown = False
+        # not before the one the run caught can have levelled into it: a Koffing that
+        # joins at 40 is a Koffing until 41, and a Krabby's Kingler is not the wild
+        # Kingler fished later (training_cost.first_level_as)
+        if not TC.evolved_by(sp, level, avail):
+            grown = own = False
         if (grown or own) and C.allowed(sp):
             held = sp
         elif held is not None:

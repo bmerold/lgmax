@@ -1156,9 +1156,10 @@ def assign_hms(team, stage, level, badges, avail, opponents, starter,
                     if sp not in chosen and C.allowed(sp)
                     and sp not in NO_TEAM_SPECIES
                     and C.starter_of(sp) in (None, starter)
-                    and not C.outgrown(sp, stage, avail)
+                    and TC.evolved_by(sp, level, avail)
+                    and not TC.outgrown(sp, stage, level, avail)
                     # a core section is at the core's own level (see solve_section)
-                    and not (protected and P.level_evolved(sp, level, avail))]
+                    and not (protected and TC.level_evolved(sp, level, avail))]
         best, bestkey = None, None
         roots = set(held_roots) | {C.line_root(m.species) for m in extra}
         groups = set(held_groups) | {g for g in
@@ -1231,7 +1232,8 @@ def assign_hms(team, stage, level, badges, avail, opponents, starter,
                 if sp in chosen or not C.allowed(sp): continue
                 if sp in NO_TEAM_SPECIES: continue
                 if C.starter_of(sp) not in (None, starter): continue
-                if C.outgrown(sp, stage, avail): continue
+                if not TC.evolved_by(sp, level, avail): continue
+                if TC.outgrown(sp, stage, level, avail): continue
                 if not HM.can_learn(sp, mv) or not fits(sp, mv): continue
                 # same stone budget as the carrier step: a swapped-in body that is
                 # a Moon-Stone evolution still needs a stone the run has by now.
@@ -1370,6 +1372,36 @@ def route_catch_stages():
     _ROUTE_CATCH = out
     return out
 
+def _late_evolution(tgt, avail):
+    """The level a late catch's level-up evolution into `tgt` happens at, a level past
+    its catch (training_cost.first_level_as), or 0 where the evolution level decides."""
+    rec = avail.get(tgt) or {}
+    frm, param = rec.get("from"), rec.get("evoParam")
+    if rec.get("evoMethod") != "LEVEL" or not isinstance(param, int): return 0
+    first = TC.first_level_as(tgt, avail)
+    return first if first > P.evolve_level(frm, tgt, param) else 0
+
+def seat_late_evos(result, avail):
+    """Move a late catch's Pokedex evolution up to the section of this run that first
+    fields the evolved form. dex_evolutions places the row by the shared curve, but a
+    core levels by its own experience and may show its Weezing sections before that:
+    the row is where the page tells the player the Koffing has become one."""
+    by_name = {v["name"]: k for k, v in E.SPECIES.items()}
+    first = {}                      # form -> the section that first fields it, or a later form
+    for st in sorted(result, key=int):
+        for t in (result[st] or {}).get("team", []):
+            sp = t["species"]
+            while sp:
+                first.setdefault(sp, st); sp = TC._pre_evo(sp)
+    for st in sorted(result, key=int):
+        for r in list((result[st] or {}).get("dexEvos", [])):
+            to = first.get(by_name.get(r["to"]))
+            if to is None or int(to) >= int(st) or not _late_evolution(by_name[r["to"]], avail):
+                continue
+            # new lists: the rows of dex_evolutions are shared by every run
+            result[st]["dexEvos"] = [x for x in result[st]["dexEvos"] if x is not r]
+            result[to]["dexEvos"] = sorted(result[to].get("dexEvos", []) + [r], key=lambda x: x["to"])
+
 _DEX_EVOS = None
 def dex_evolutions(avail):
     """stage -> [rows] of caught Pokémon that first fill a new Pokédex entry by
@@ -1389,9 +1421,16 @@ def dex_evolutions(avail):
         tname = E.SPECIES[tgt]["name"]
         hold = rec.get("holdTo")
         hold_mv = E.MOVES.get(rec.get("holdMove"), {}).get("name") if hold else None
+        # the level the run's own one can first be this form at, past the evolution
+        # level when it is caught at or above it (training_cost.first_level_as)
+        late = _late_evolution(tgt, avail)
         if meth and meth.startswith("LEVEL"):
             lv = param if isinstance(param, int) else None
             how = f"level it to {lv}" if lv else "level it up"
+            if late:
+                # the catch can be below the evolution level too (a wild range's bottom), so
+                # both cases are worded
+                how = f"level it to {lv} (caught at L{lv} or above, it evolves on its next level-up)"
             note = None
             if hold:
                 # the timing plan holds this one back for a move (evo_timing.py)
@@ -1459,6 +1498,11 @@ def dex_evolutions(avail):
             bs = rc if bs is None else max(bs, rc)
         if bs is not None and bs >= disp and bs + 1 <= _MAX_STAGE:
             disp = bs + 1
+        # a late catch is still its base while the sections are fought at or below its
+        # catch level, and the parties field it as that (solve_section's candidates):
+        # the row waits for the section whose level it evolves at
+        if late:
+            disp = max(disp, P._stage_reaching_level(None, late, disp) or disp)
         out[disp].append({"from": fname, "to": tname, "how": how, "note": note})
     for st in out: out[st].sort(key=lambda r: r["to"])
     _DEX_EVOS = dict(out)
@@ -1473,6 +1517,7 @@ def price_dex_evos(result, avail):
     Metapod -> Butterfree) is one mon raised up its chain, so each row pays only
     the levels past the previous one. Stones, trades and friendship cost no XP,
     unless the timing plan holds one until a move's level."""
+    seat_late_evos(result, avail)
     by_name = {v["name"]: k for k, v in E.SPECIES.items()}
     fielded = {t["species"] for sec in result.values() if sec for t in sec.get("team", [])}
     reached = set()
@@ -1494,6 +1539,8 @@ def price_dex_evos(result, avail):
                 lv = rec["holdTo"]
             elif str(rec.get("evoMethod", "")).startswith("LEVEL"):
                 lv = rec.get("evoParam")
+                if isinstance(lv, int):      # a late catch evolves a level past its catch
+                    lv = max(lv, TC.first_level_as(tgt, avail))
             else:
                 lv = None
             if tgt in reached or not frm or not isinstance(lv, int):
@@ -3104,7 +3151,10 @@ def solve_section(stage, encs, starter, avail, tm_value=None, carry=None, moon_u
     cands = [sp for sp in O.candidates(stage)
              if C.starter_of(sp) in (None, starter) and C.allowed(sp)
              and sp not in NO_TEAM_SPECIES
-             and not C.outgrown(sp, stage, avail)
+             # the form the run's own one is at this level: an evolved form its catch
+             # can't have levelled into yet gives way to the one before it
+             and TC.evolved_by(sp, level, avail)
+             and not TC.outgrown(sp, stage, level, avail)
              and moon_ok(sp, stage, moon_used)]
     core = list(core or [])
     protected = frozenset(core)
@@ -3114,7 +3164,7 @@ def solve_section(stage, encs, starter, avail, tm_value=None, carry=None, moon_u
         # specialist is held in the form THAT level gives: one that would have
         # levelled into its next form by now is not offered
         cands = ([sp for sp in cands if C.line_root(sp) not in core_roots
-                  and not P.level_evolved(sp, level, avail)]
+                  and not TC.level_evolved(sp, level, avail)]
                  if specialists else [])
     # everything this solve's result depends on beyond the code itself
     MEAS.note("section", (stage, level, sorted(cands), [b["id"] for b in battles],
@@ -3385,6 +3435,17 @@ def solve_section(stage, encs, starter, avail, tm_value=None, carry=None, moon_u
     }
 
 # ------------------------------------------------------------------ keep at level
+def held_form(root, stage, level, avail):
+    """constraints.form_at for a run at `level`: the most evolved form of the line the
+    run's own Pokemon can be by now (training_cost.first_level_as). A Koffing caught at
+    40 is kept in the PC as a Koffing, not as the Weezing the Mansion also has."""
+    have = [sp for sp in C.line_members(root)
+            if sp in avail and avail[sp]["stage"] <= stage and C.allowed(sp)
+            and TC.evolved_by(sp, level, avail) and not TC.outgrown(sp, stage, level, avail)]
+    return max(have, key=lambda sp: sum(E.SPECIES[sp][k] for k in (
+        "baseHP", "baseAttack", "baseDefense", "baseSpAttack", "baseSpDefense", "baseSpeed")),
+        default=None)
+
 def keep_lists(per_stage, avail):
     """For each section, the Pokemon a LATER section is going to want.
 
@@ -3430,11 +3491,13 @@ def keep_lists(per_stage, avail):
             # of the line that is reachable and allowed. Nothing to keep
             # levelled if the line is not obtainable yet at all.
             rw = avail.get(want_sp)
+            level = sec["level"]
             if (rw and rw["stage"] <= st and C.allowed(want_sp)
-                    and not C.outgrown(want_sp, st, avail)):
+                    and TC.evolved_by(want_sp, level, avail)
+                    and not TC.outgrown(want_sp, st, level, avail)):
                 now = want_sp
             else:
-                now = C.form_at(root, st, avail)
+                now = held_form(root, st, level, avail)
             if not now: continue
             keep.append({
                 "species": now, "name": E.SPECIES[now]["name"],

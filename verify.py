@@ -541,9 +541,11 @@ for starter, per_stage in raw["sections"].items():
             if starter in CORE_RUNS:
                 # a core levels by its own experience: it has outgrown a form
                 # only once its own level reaches the LEVEL evolution
-                grown = P.level_evolved(t["species"], t.get("level", sec["level"]), av)
+                grown = TC.level_evolved(t["species"], t.get("level", sec["level"]), av)
             else:
-                grown = C.outgrown(t["species"], int(st), av)
+                # ...and a party on the curve once the section's level is one its own
+                # Pokemon can have evolved at: a Koffing caught at 40 is one until 41
+                grown = TC.outgrown(t["species"], int(st), t.get("level", sec["level"]), av)
             if grown:
                 stale.append((starter, int(st), t["name"]))
 check("no section recommends a form it would have levelled out of",
@@ -692,8 +694,10 @@ _late = [_late_evolver("SPECIES_HORSEA", "SPECIES_SEADRA", 35, 37, "Agility", "S
 check("a Pokemon caught past its evolution level evolves at its next level-up",
       all(ok for ok, _ in _late), str([k for ok, k in _late if not ok]))
 
-# Koffing surfs in at 30-40 (Celadon), so a run may field Weezing at 40: it evolved by
-# then, and at 42 it lacks Koffing's Explosion (41) until Weezing's own (44).
+# Koffing surfs in at 30-40 (Celadon), so one caught below the top can be a Weezing at 40.
+# The solver no longer shows that (the guard on forms shown too early, below), but a form
+# recorded as fielded at 40 had evolved by then, and at 42 it lacks Koffing's Explosion (41)
+# until Weezing's own (44).
 _shown = {E.MOVES[mv]["name"] for mv in _O.levelup_known(
     "SPECIES_WEEZING", 42, av, {"SPECIES_WEEZING": 40})}
 check("a form already shown evolved learns nothing more as its base",
@@ -2121,6 +2125,38 @@ for run, per in secs.items():
                                               mv["src"], _evolved)]
 check("every move shown is one the Pokemon can have at its own level by then",
       not _cant_have, f"{len(_cant_have)}: {_cant_have[:4]}")
+
+# A level evolution is only tried on a level-up (GetEvolutionTargetSpecies, EVO_MODE_NORMAL,
+# src/pokemon.c), so nobody is shown as a form the Pokemon the route hands over can't have
+# levelled into yet: not below the evolution level, and not at or below its catch level (the
+# top of a wild range, as the guide bills it: training_cost.obtained_level).
+_too_early = [(run, st, t["name"], t["level"], _TC.first_level_as(t["species"], av))
+              for run, per in secs.items() for st in sorted(int(k) for k, sec in per.items() if sec)
+              for t in per[str(st)]["team"] if not _TC.evolved_by(t["species"], t["level"], av)]
+check("nobody is shown evolved before the one caught can have levelled into that form",
+      not _too_early, f"{len(_too_early)}: {_too_early[:6]}")
+# ...nor asked to keep one in the PC as such a form (sections.held_form, at the section's level)
+_kept_early = [(run, st, k["name"], per[str(st)]["level"])
+               for run, per in secs.items() for st in sorted(int(k) for k, sec in per.items() if sec)
+               for k in per[str(st)].get("keep", [])
+               if not _TC.evolved_by(k["species"], per[str(st)]["level"], av)]
+check("nobody is kept in the PC as a form the one caught can't be yet",
+      not _kept_early, f"{len(_kept_early)}: {_kept_early[:6]}")
+def _first_as(caught, *chain):
+    """first_level_as down `chain` (base first), its base caught at `caught`."""
+    recs = {chain[0]: {"stage": 1, "kind": "wild"}}
+    recs.update({to: {"stage": 1, "kind": "evolution", "from": frm} for frm, to in zip(chain, chain[1:])})
+    real, first = _TC.obtained_level, dict(_TC._FIRST)
+    _TC.obtained_level = lambda sp, _av, _seen=None: caught
+    _TC._FIRST.clear()
+    try: return [_TC.first_level_as(sp, recs) for sp in chain]
+    finally: _TC.obtained_level = real; _TC._FIRST.update(first)
+_firsts = [_first_as(40, "SPECIES_KOFFING", "SPECIES_WEEZING"),          # caught past its 35
+           _first_as(20, "SPECIES_KOFFING", "SPECIES_WEEZING"),
+           _first_as(55, "SPECIES_DRATINI", "SPECIES_DRAGONAIR", "SPECIES_DRAGONITE"),
+           _first_as(25, "SPECIES_EEVEE", "SPECIES_JOLTEON")]            # a stone: any level
+check("a late catch evolves a level at a time, from the level after it is caught",
+      _firsts == [[0, 41], [0, 35], [0, 56, 57], [0, 0]], str(_firsts))
 
 # By the League nobody is still waiting to evolve (evo_timing.HOLD_BY): a Rhyhorn held for
 # a move it learns at 52 would fight there in its weaker form.
