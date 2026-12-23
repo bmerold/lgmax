@@ -3857,6 +3857,31 @@ _shared = re.findall(r"""["'`]lgmax-(?:ui|done|play|dex|ts|sync-key)["'`]""", _t
 check("the app reads and writes per-playthrough fields only through runGet/runSet",
       not _shared, str(_shared))
 
+# The walk back to a PC (pc_walk.py) is priced by the grind simulator's own clock, and a
+# section's recorded walk is the route's: the last town before it, retraced. Victory Road
+# is the case the rule exists for -- Route 23 leads into it and no PC comes before the
+# Indigo Plateau (data/maps/VictoryRoad_*/map.json has no Pokemon Center warp).
+import pc_walk as _PW
+check("a step of the walk back to a PC is priced by the grind simulator's clock",
+      (_PW.SEC_PER_STEP, _PW.SEC_PER_TURN) == (_TR.SEC_PER_STEP, _TR.SEC_PER_TURN))
+_vr = next((st["stage"] for st in _SEC._route_stages()
+            if st["steps"] and st["steps"][0]["map"].startswith("VictoryRoad")), None)
+_vr_walk = _SEC.pc_detour(_vr) if _vr is not None else None
+check("a party change before Victory Road's fights costs the walk from Viridian City",
+      bool(_vr_walk) and _vr_walk.town == "ViridianCity" and _vr_walk.fights and _vr_walk.turns > 0,
+      str(_vr_walk))
+_bad_walk = []
+for run, per in secs.items():
+    for stg, sec in per.items():
+        w = (sec or {}).get("pcWalk")
+        if not w: continue
+        d = _SEC.pc_detour(int(stg))
+        if (run.startswith("core") or sec.get("objective") != "training" or not d
+                or (w["turns"], w["steps"], w["town"]) != (d.turns, d.steps, d.town)):
+            _bad_walk.append((run, stg, w))
+check("a section billed a walk back to a PC is billed the route's own walk, maximalist only",
+      not _bad_walk, str(_bad_walk[:5]))
+
 print()
 if fails:
     print(f"{len(fails)} check(s) FAILED")
