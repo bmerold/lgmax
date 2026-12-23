@@ -33,6 +33,7 @@ import measure as MEAS
 import tactics as TAC
 import route_order as R
 import training_cost as TC
+import pc_walk as PW
 
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
 _MAX_STAGE = max(s["id"] for s in P.STAGES)
@@ -462,6 +463,20 @@ def first_flights():
             at = next((i for i, s in enumerate(st["steps"]) if s.get("fly")), None)
             if at is not None: _FIRST_FLIGHTS[st["stage"]] = at
     return _FIRST_FLIGHTS
+
+_PC_DETOURS = {}
+def pc_detour(stage):
+    """pc_walk.Detour for a section: the walk back to the last town's PC that a party
+    owes when somebody new to it is needed before the section's first PC, or None.
+    Route facts only, the same for every starter."""
+    if stage not in _PC_DETOURS:
+        import field_moves as FM
+        steps = {st["stage"]: st["steps"] for st in _route_stages()}
+        before = [s for st in sorted(steps) if st < stage for s in steps[st]]
+        flown = any(st < stage for st in first_flights())
+        _PC_DETOURS[stage] = PW.detour(steps[stage], before, pc_on_walk, R.battle_key,
+                                       FM.used, flown) if stage in steps else None
+    return _PC_DETOURS[stage]
 
 def flies_in_hand(species, stage, avail):
     """Is this line in hand for the section's first flight? Section 26 of FireRed flies
@@ -2485,10 +2500,14 @@ class Objective:
     to bring in -- and cheapest at the earliest stage it starts serving, when its
     level (and so its grind) is lowest. `weight` 0 ranks exactly as the
     fewest-turns rule (the wipe fallback in _solve_run) while the bill is still
-    tracked and reported."""
+    tracked and reported.
+
+    `detour` (pc_walk.Detour, the maximalist solve only) adds the walk back to a PC
+    where the party can't be changed on the way: see `walk`."""
     def __init__(self, stage=None, level=None, avail=None, roster=None, plan=None,
-                 weight=1.0, levels=None):
+                 weight=1.0, levels=None, detour=None):
         self.active = roster is not None
+        self.detour = detour if self.active else None
         self.stage, self.level, self.avail = stage, level, avail
         self.levels = levels or {}     # species fielded at their own level
         self.roster, self.plan, self.weight = roster, plan or {}, weight
@@ -2505,11 +2524,30 @@ class Objective:
     def bill(self, team):
         return sum(self.member(m.species) for m in team)
 
-    def total(self, res, team):
-        return res["turns"] + self.bill(team)
+    def stored(self, team):
+        """The party's line roots that are in the PC as the section starts: handed over
+        in an earlier section (one caught on the way is simply in the party) and not
+        in the party the last section fielded (Roster.kept, as the training bill)."""
+        handed = handed_stops(self.avail)
+        return {r for r in (C.line_root(m.species) for m in team)
+                if r not in self.roster.kept and r in handed and handed[r][0] < self.stage}
 
-    def score(self, res, team):
-        return (res["failed"], res["faints"], round(self.total(res, team), 2))
+    def walk(self, res, team, hm_plan=None):
+        """Turns of walking back to a PC this party owes (pc_walk.owed): its fights
+        before the section's first PC are read from the simulated log, its field-move
+        carriers from `hm_plan` once assign_hms has placed them."""
+        if not self.detour: return 0.0
+        carriers = {p["move"]: C.line_root(p["species"]) for p in hm_plan or () if p.get("species")}
+        return PW.owed(self.detour, self.stored(team), res["log"], R.battle_key, C.line_root,
+                       carriers, seats=max(0, PARTY_SIZE - len(self.roster.kept)))
+
+    def total(self, res, team, hm_plan=None):
+        # the walk is this section's own cost, so no look-ahead spreads it; `weight` 0
+        # (the wipe fallback) drops it from the ranking with the bill, still reported
+        return res["turns"] + self.bill(team) + min(1.0, self.weight) * self.walk(res, team, hm_plan)
+
+    def score(self, res, team, hm_plan=None):
+        return (res["failed"], res["faints"], round(self.total(res, team, hm_plan), 2))
 
 TURNS_ONLY = Objective()
 
@@ -2604,6 +2642,12 @@ def training_bill(team, level, avail, roster, levels=None):
                         "sec": round(TC.grind_seconds(m.species, frm, to, avail))})
     return out
 
+def pc_walk_bill(obj, res, team, hm_plan):
+    """The chosen party's walk back to a PC, for the guide and the verify guard."""
+    if not obj.walk(res, team, hm_plan): return None
+    d = obj.detour
+    return {"turns": d.turns, "steps": d.steps, "town": d.town}
+
 def pick_key(res, sp, obj=TURNS_ONLY, team=()):
     """Ordering for 'which Pokemon should join the party next' (obj.score, then
     the HP and familiarity tie-breaks)."""
@@ -2611,8 +2655,8 @@ def pick_key(res, sp, obj=TURNS_ONLY, team=()):
             round(res.get("hpLost", 0.0), 3), -USAGE.get(sp, 0),
             E.SPECIES[sp]["name"])
 
-def score(res, obj=TURNS_ONLY, team=()):
-    return obj.score(res, team)
+def score(res, obj=TURNS_ONLY, team=(), hm_plan=None):
+    return obj.score(res, team, hm_plan)
 
 # ------------------------------------------------------------------ solve one section
 SCARCE = {}       # move const -> supply record; filled in from tms.py
@@ -3143,7 +3187,9 @@ def solve_section(stage, encs, starter, avail, tm_value=None, carry=None, moon_u
             mvs = league_moveset(pm, mvs, stage, opponents, badges)
         members[sp] = (pm, mvs, pool, obey_factor(sp, lv, badges, avail))
 
-    obj = Objective(stage, level, avail, train_roster, plan, bill_weight, own)
+    # the core approach keeps its six whatever the walk (out of scope for pc_walk)
+    obj = Objective(stage, level, avail, train_roster, plan, bill_weight, own,
+                    detour=None if core else pc_detour(stage))
 
     # ---- greedy team build (a core is seated first and never leaves)
     team = [Member(*members[sp]) for sp in core if sp in members]
@@ -3217,7 +3263,7 @@ def solve_section(stage, encs, starter, avail, tm_value=None, carry=None, moon_u
                                  helpers=hm_helpers)
         for m in extra:
             t.append(m); ch.append(m.species)
-        sc = score(run_section(t, battles, badges, heal_idx, carry=carry), obj, t)
+        sc = score(run_section(t, battles, badges, heal_idx, carry=carry), obj, t, plan)
         return t, ch, roots, groups, plan, sc, {k: set(v) for k, v in HM_HELD.items()}
 
     # The swap pass scores battles only, so it can trade away the one member that
@@ -3327,6 +3373,8 @@ def solve_section(stage, encs, starter, avail, tm_value=None, carry=None, moon_u
         "badges": badges["count"],
         "objective": "training" if train_roster is not None else "turns",
         "training": training_bill(final["team"], level, avail, train_roster, own),
+        # the walk back to a PC the chosen party was billed (pc_walk.py), or None
+        "pcWalk": pc_walk_bill(obj, final, team, hm_plan),
         "battles": len(trainer_battles),
         "noBattles": not trainer_battles,
         "wildBattles": len(wild_only),
@@ -3769,6 +3817,7 @@ def run_cost(result):
     return (sum(sec.get("unanswered", 0) for sec in secs),
             sum(sec.get("faints", 0) for sec in secs),
             round(sum(sec.get("turns", 0.0) + sum(b["turns"] for b in sec.get("training", []))
+                      + (sec.get("pcWalk") or {}).get("turns", 0.0)
                       for sec in secs), 1))
 
 def _solve_all_stages(starter, tm_value):
@@ -3810,6 +3859,7 @@ def reset_solve_caches():
     _profile_cache.clear()
     _threat_cache.clear()
     _STOCK.clear()
+    _PC_DETOURS.clear()
     LAST_SOLVE.clear()
     _THROWS.clear()
     REPLAY_RATES.clear()

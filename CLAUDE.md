@@ -97,6 +97,10 @@ JSON in `data/`. `tour.py` runs before `sections.py`, so `sections.py` may read 
   stay a veto (pricing them in turns caused wipes); a stage that wipes is re-solved ranking by
   battles alone (`_solve_run`'s fallback). Pass 1 always runs the fewest-turns rule, so the
   one-time choices (fossil, Eevee, TM owners) never drift with the party objective.
+  The maximalist solve also bills the walk back to a PC (`pc_walk.py`, `sections.pc_detour`,
+  section field `pcWalk`): once per section, when more newcomers are needed before the
+  section's first PC than the last party left seats free. It is `strip.swap_at`'s GO_BACK
+  rule read before the solve; flights and the core approach are not billed.
 - **Two approaches, one curve each.** The guide ships the maximalist solve (every section's
   best party, on the shared curve) and the **core approach** (`core.py`, sections.py pass 3,
   `sections.json["core"]["options"]`, payload `coreOptions`, the app's Approach picker + "Pick
