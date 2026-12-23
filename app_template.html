@@ -3585,6 +3585,7 @@ function stepRisk(st){
   if (st[2] === -1) return {tier: 3, kind: "fail", label: "nothing on your team can damage this"};
   if (st[16])       return {tier: 3, kind: "faint", label: "you lose this Pokémon here"};
   if (st[15])       return {tier: 2, kind: "ohko", label: `foe's best hit is ${st[14]}% of your HP — a crit or bad roll KOs you`};
+  if (!st[8] && !st[14]) return {tier: 0, kind: "", label: ""};   /* no HP logged for this step (a wild walk) */
   if (st[8] <= st[14]) return {tier: 1, kind: "thin", label: `planned on typical damage: you finish at ~${st[8]}% HP and the foe's best hit is ${st[14]}% — a critical hit or one missed turn faints you`};
   if (st[8] <= THIN_HP) return {tier: 1, kind: "thin", label: `planned on typical damage: you finish at ~${st[8]}% HP — almost nothing to spare`};
   if (st[8] < RISK_HP) return {tier: 1, kind: "close", label: `you finish at ~${st[8]}% HP`};

@@ -3285,6 +3285,7 @@ check("each leg's danger tier matches its OHKO / faint / thin-margin / close cou
 # the numbers that trip the warning; this recounts them from sections.json itself.
 def _thin_logged(x):
     return (x.get("by") is not None and not x.get("faint") and not x.get("ohkoRisk")
+            and (x.get("hpLeft", 0) > 0 or x.get("worstTaken", 0) > 0)
             and (x.get("hpLeft", 0) <= _CP.THIN_HP_PCT
                  or x.get("hpLeft", 0) <= x.get("worstTaken", 0)))
 _tm_bad, _tm_n = [], 0

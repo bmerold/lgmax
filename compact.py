@@ -32,7 +32,9 @@ def thin_margin(step):
     """Whether a packed step (step_row) leaves its Pokemon standing on a thin margin.
     An OHKO risk (ohkoRisk=15) is the stronger warning and is counted on its own."""
     by, hp_left, worst, ohko, faint = step[2], step[8], step[14], step[15], step[16]
-    return (by != -1 and not faint and not ohko
+    # a step the solve logged no HP for (a merged wild walk: no hpLeft, no worstTaken)
+    # packs as 0 and 0; that is "not measured", not "left on nothing"
+    return (by != -1 and not faint and not ohko and (hp_left > 0 or worst > 0)
             and (hp_left <= THIN_HP_PCT or hp_left <= worst))
 PARTY_SIZE = 6      # include/constants/global.h
 
