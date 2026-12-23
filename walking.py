@@ -14,7 +14,8 @@ Nothing here is guessed at where the ROM can answer it:
   pity buff worth `buff * 16 / 200`. Two brakes come first: a cooldown after
   every map change and battle (`HandleWildEncounterCooldown`), and a 60% gate
   on stepping onto a different kind of tile (`DoGlobalWildEncounterDiceRoll`).
-  All of it is modelled exactly below.
+  On the Bicycle the rate itself is cut to 80/100. All of it is modelled
+  exactly below.
 * **Which tiles can trigger** comes from the real map: each map's `map.bin`
   gives a metatile id per tile, and the tileset's `metatile_attributes.bin`
   gives that metatile's `METATILE_ATTRIBUTE_ENCOUNTER_TYPE` (bits 24-26).
@@ -166,7 +167,14 @@ COOLDOWN_PASS = 0.05
 # StandardWildEncounter: a step onto encounter ground whose behaviour differs from
 # the last tile's goes on only if `Random() % 100 < 60` (DoGlobalWildEncounterDiceRoll).
 TILE_CHANGE_PASS = 0.60
-BUFF_CAP = 400          # failed rolls tracked; past it the roll is already near certain
+# Dry rolls tracked. The game's buff has no cap of its own (a u16 the roll clamps at
+# MAX_ENCOUNTER_RATE), and at a low rate the roll is still far from certain here; this
+# only truncates the state space, and the walks that get this far dry are a negligible tail.
+BUFF_CAP = 400
+# DoWildEncounterRateTest (src/wild_encounter.c lines 312-313): on the Bicycle (either
+# bike flag; FRLG's one bike sets PLAYER_AVATAR_FLAG_MACH_BIKE) the rate, already
+# times 16, is cut to 80/100 before the buff is added -- the buff itself is not cut.
+BIKE_RATE_NUM, BIKE_RATE_DEN = 80, 100
 
 def cooldown_steps(rate):
     """GetMapBaseEncounterCooldown for land/water: encounter steps after a reset
@@ -175,14 +183,19 @@ def cooldown_steps(rate):
     if rate < 10: return 8
     return 8 - rate // 10
 
-def _roll(rate, fails):
+def _roll(rate, fails, riding=False):
     """DoWildEncounterRateTest's chance after `fails` dry rolls: the buff grows by
-    `rate` per dry roll (AddToWildEncounterRateBuff) and adds buff*16/200."""
-    return min(MAX_ENCOUNTER_RATE, rate * 16 + (fails * rate) * 16 // 200) / MAX_ENCOUNTER_RATE
+    `rate` per dry roll (AddToWildEncounterRateBuff) and adds buff*16/200. `riding`
+    is the Bicycle's cut to the base rate."""
+    base = rate * 16
+    if riding: base = base * BIKE_RATE_NUM // BIKE_RATE_DEN
+    return min(MAX_ENCOUNTER_RATE, base + (fails * rate) * 16 // 200) / MAX_ENCOUNTER_RATE
 
-def _encounter_step(dist, rate, changed):
+def _encounter_step(dist, rate, changed, riding=False):
     """One step onto encounter ground. `dist` maps (cooldown run, dry rolls) to its
-    probability; returns the next distribution and the chance a battle starts."""
+    probability; returns the next distribution and the chance a battle starts.
+    The cooldown and the tile-change gate are the same on the Bicycle; only the
+    rate roll is cut."""
     mins, out, hit = cooldown_steps(rate), {}, 0.0
     def add(k, p):
         if p: out[k] = out.get(k, 0.0) + p
@@ -193,7 +206,7 @@ def _encounter_step(dist, rate, changed):
         q = p * go
         if changed:
             add((run2, fails), q * (1 - TILE_CHANGE_PASS)); q *= TILE_CHANGE_PASS
-        r = _roll(rate, fails)
+        r = _roll(rate, fails, riding)
         hit += q * r
         add((0, 0), q * r)                          # a battle restarts both
         add((run2, min(fails + 1, BUFF_CAP)), q * (1 - r))
@@ -201,15 +214,16 @@ def _encounter_step(dist, rate, changed):
 
 FRESH = {(0, 0): 1.0}
 
-def walk_encounters(tiles, rate, dist=None, prev=None):
+def walk_encounters(tiles, rate, dist=None, prev=None, riding=False):
     """Expected wild battles over a walk on one map, from `dist` (FRESH after a map
     load or battle). `tiles` is [(behaviour, can_encounter)] in the order entered;
-    `prev` is the behaviour stood on before the first. Returns (battles, dist, prev)
-    so a walk that goes on afterwards on the same map keeps its state."""
+    `prev` is the behaviour stood on before the first; `riding` is a walk made on
+    the Bicycle. Returns (battles, dist, prev) so a walk that goes on afterwards on
+    the same map keeps its state."""
     dist, battles = dict(dist or FRESH), 0.0
     for beh, enc in tiles:
         if enc:
-            dist, hit = _encounter_step(dist, rate, beh != prev)
+            dist, hit = _encounter_step(dist, rate, beh != prev, riding)
             battles += hit
         prev = beh
     return battles, dist, prev
@@ -227,6 +241,51 @@ def steps_per_encounter(rate):
         total += k * hit; alive -= hit
         if alive < 1e-9: break
     return total if total > 0 else None
+
+# ------------------------------------------------------------------ the route's stops
+@functools.lru_cache(maxsize=None)
+def _map_json(map_name):
+    mp = f"{REPO}/data/maps/{map_name}/map.json"
+    return json.load(open(mp)) if os.path.exists(mp) else {}
+
+@functools.lru_cache(maxsize=None)
+def _map_scripts(map_name):
+    sp = f"{REPO}/data/maps/{map_name}/scripts.inc"
+    return open(sp).read() if os.path.exists(sp) else ""
+
+@functools.lru_cache(maxsize=None)
+def allows_cycling(map_name):
+    """Overworld_IsBikingAllowed (src/overworld.c) is the map header's bikingAllowed,
+    map.json's `allow_cycling`: the routes and most caves, not Pokemon Tower, the
+    Mansion or the Power Plant. Tall grass never stops the Bicycle in FireRed
+    (MetatileBehavior_IsLongGrass returns FALSE, src/metatile_behavior.c)."""
+    return bool(_map_json(map_name).get("allow_cycling"))
+
+@functools.lru_cache(maxsize=None)
+def hands_over_bicycle(map_name):
+    """Does a script on this map put the Bicycle in the Bag (`additem ITEM_BICYCLE`,
+    the Bike Shop clerk's voucher exchange)?"""
+    return bool(re.search(r"\badditem\s+ITEM_BICYCLE\b", _map_scripts(map_name)))
+
+# setwildbattle + dowildbattle (Snorlax, the birds, Lostelle's Hypno) or a battle
+# special (StartMarowakBattle, StartLegendaryBattle): data/maps/*/scripts.inc.
+_BATTLE_CMD = re.compile(r"^\s*(?:dowildbattle\b|special\s+Start\w*Battle\b)", re.M)
+
+@functools.lru_cache(maxsize=None)
+def script_battle_at(map_name, x, y):
+    """Does the object or step-on trigger on this tile start a battle when its script
+    runs? Every battle restarts the encounter cooldown and buff, whatever started
+    it: they all begin through Task_BattleStart (src/battle_setup.c), which calls
+    RestartWildEncounterImmunitySteps."""
+    mj, txt = _map_json(map_name), _map_scripts(map_name)
+    for kind in ("object_events", "coord_events"):
+        for o in mj.get(kind, []):
+            label = o.get("script") or ""
+            if (o.get("x"), o.get("y")) != (x, y) or f"\n{label}::" not in txt: continue
+            if _BATTLE_CMD.search(txt.split(f"\n{label}::", 1)[1].split("\n\n", 1)[0]):
+                return True
+    return False
+
 # ------------------------------------------------------------------ per map
 def estimate_map(map_name, land_rate):
     """Expected wild battles from clearing this map once."""
