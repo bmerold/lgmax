@@ -28,6 +28,12 @@ GIVE = re.compile(r"\(give (.+?)\)")
 TRADE = re.compile(r"Trade for (.+?) \(give (.+?)\)")
 
 
+def surplus(party, spare, lent):
+    """How many spares go in the PC for those coming back out of it to fit. None, where the
+    party has shrunk since: a negative count would slice all but the last few off the list."""
+    return max(0, party + spare + lent - PARTY_SIZE)
+
+
 class Spare:
     """A catch no seat holds. `first`: it is the one of its line that a plan can seat later.
     `trade`: the (section, step) of the in-game trade it was caught to be handed over at.
@@ -188,8 +194,8 @@ class Run:
                 go in: at a PC on the way, or on a walk back to the last one after the trade."""
                 nonlocal due
                 k, staying = at[max(i, 0)], self.bring.get((s, i), {}).values() if at_pc else ()
-                gone = [x for x in reversed(spare) if x.id not in staying][:len(party) + len(spare) + len(lent) - PARTY_SIZE]
-                if len(party) + len(spare) + len(lent) - len(gone) > PARTY_SIZE: return s, i, None, [], self.owed
+                gone = [x for x in reversed(spare) if x.id not in staying][:surplus(len(party), len(spare), len(lent))]
+                if len(gone) < surplus(len(party), len(spare), len(lent)): return s, i, None, [], self.owed
                 for x in gone:
                     x.since = len(self.visits) - 1
                     (stored if x.first else away).append(x); spare.remove(x)
@@ -415,13 +421,6 @@ class Run:
         trade's section, its stop]]; `tb` = [[trade stop, town, names to put in the PC, [name,
         section's name] to take out]], a walk back to that town's PC after the trade; and
         `al` = [names the section seats that are along already], taken off its party change."""
-        for s in self.order:
-            # one a trade handed over with the party open is along, not in the PC
-            if sw := self.rows[s].get("sw"):
-                here = [x[1] for x in sw[4] if (s, self.line(x[1])) in self.along]
-                if here: self.rows[s]["al"] = here
-                sw[4] = [x for x in sw[4] if x[1] not in here]
-                if not (sw[3] or sw[4]): del self.rows[s]["sw"]
         for (s, i), outs in self.boxed.items():
             row, (ws, wi) = self.rows[s], self.why[s, i]
             stop = self.at[s][max(i, 0)]
@@ -437,6 +436,15 @@ class Run:
         for (s, i, at_pc), (visit, outs, ins) in self.back.items():
             if at_pc: line = self.line_at(s, i); line[2] += outs; line[3] += ins
             else: self.rows[s].setdefault("tb", []).append([self.at[s][i], self.town(*visit), outs, ins])
+        # last, since a visit made as the section starts takes its town from `sw`, and the
+        # spares put away at that visit join it
+        for s in self.order:
+            # one a trade handed over with the party open is along, not in the PC
+            if sw := self.rows[s].get("sw"):
+                here = [x[1] for x in sw[4] if (s, self.line(x[1])) in self.along]
+                if here: self.rows[s]["al"] = here
+                sw[4] = [x for x in sw[4] if x[1] not in here]
+                if not (sw[3] or sw[4]): del self.rows[s]["sw"]
         for s in self.order:
             row = self.rows[s]
             for p in row["pp"] if not (row.get("si") and row["si"][9]) else []:

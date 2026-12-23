@@ -3029,6 +3029,18 @@ for run, per_stage in secs.items():
 for _kind, _name in _PT.CHECKS.items():
     _what = list(dict.fromkeys(map(str, _played[_kind])))
     check(f"played by the page alone, {_name}", not _what, f"{len(_what)}: {'; '.join(_what[:4])}")
+# What the lines above rest on. A party change with nobody in it reads "go back to the
+# Pokémon Center and ."; and a party that has shrunk before a Pokémon put away for a trade
+# comes back needs no spare boxed (a negative count once sliced most of them off).
+import spares as _SP
+_empty = [(run, s, k) for run, rows in _packed.items() for s, row in rows.items()
+          for k, lines in (("sw", [row["sw"][3:5]] if row.get("sw") else []),
+                           ("bx", [b[2:4] + b[5:] for b in row.get("bx", [])]),
+                           ("tb", [t[2:4] for t in row.get("tb", [])]))
+          if any(not any(x) for x in lines)]
+check("every party-change line has somebody to put in the PC or take out", not _empty, f"{len(_empty)}: {_empty[:4]}")
+check("no spare is boxed for a returning Pokémon the party already has room for",
+      [_SP.surplus(*x) for x in ((5, 1, 1), (4, 3, 1), (2, 1, 1), (3, 0, 2))] == [1, 2, 0, 0])
 check("the played runs raise no other kind of fault", not set(_played) - set(_PT.CHECKS), str(sorted(_played)))
 # Nothing is bought to fill a slot: a section that teaches a shop TM throws the move. At
 # the League a backup that the real-roll replays throw counts, since they set its level.
