@@ -3135,6 +3135,21 @@ check("the budget rescue wins back a fight by paying for its copy first",
       " 1 rescue(s), 0 section(s) lost to money" in _said and not _won[16]["unanswered"]
       and [m["moves"][0]["name"] for st in _two for m in _won[st]["team"]] == ["Ice Beam", "Tackle", "Thunderbolt"],
       _said.strip())
+# A stone comes before the rescue's copy too. Jolteon's Thunderstone (¥2,100) leaves section
+# 16 short of either ¥80,000 TM, so paying for Ice Beam first can't win the fight back: the
+# try is dropped with the stone bought, where it once took the stone's money and stopped the build.
+_JOLT = "SPECIES_JOLTEON"
+_stone = {16: [(_LAX, "MOVE_ICE_BEAM", 1), (_JOLT, "MOVE_THUNDERBOLT", 9)], 26: [(_JOLT, "MOVE_THUNDERBOLT", 9)]}
+try:
+    _won, _said = _settled(_stone, (16, _LAX))
+except SystemExit as _e:
+    _won, _said = None, str(_e)
+_stone_rows = EC.bills(graph, _routej, _eco_sup, "Squirtle", _keyed(_won))[0] if _won else []
+check("a budget rescue never takes the money of an evolution stone",
+      " rescue(s), 1 section(s) lost to money" in _said and _won[16]["unanswered"] == 1
+      and [(r["what"], [a[-1] for a in r["at"]]) for r in _stone_rows] == [("Thunderstone", [EC.BUY])]
+      and not _bought_back(_keyed(_won), "Squirtle"),
+      f"{_said.strip()} {[(r['what'], r['at']) for r in _stone_rows]}")
 # Shadow Ball costs ¥90,000 and section 15 comes before that is earned: no rescue can help
 _won, _said = _settled({15: [(_LAX, "MOVE_SHADOW_BALL", 1)]}, (15, _LAX))
 check("a fight no money could win back stays marked, and passes the money-cost guard",
