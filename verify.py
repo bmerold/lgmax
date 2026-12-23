@@ -997,6 +997,71 @@ _core_weak = [(k, (CORE_RUNS[k].get(str(_K.TAC.LEAGUE_STAGE)) or {}).get("clearR
               < _K.LEAGUE_RATE]
 check("every offered core wins at least 90% of its League replays at the guide's level",
       not _core_weak, str(_core_weak[:4]))
+# The six gain their levels fight by fight on the route (core.FightLevels), and each
+# fight's log row says what level they go in at. Replayed here from the published run
+# alone: start from the experience the section says it began with (never less than the
+# last one left), add each grind at the fight it is billed before, and credit each
+# trainer's XP as its fight ends to the lines in the party for it. Nobody may be shown
+# going into a fight above the level that gives -- the fight was simulated at the level
+# shown -- and nobody throws a level-up move in a fight it enters below that move's level.
+_lv_low, _lv_gap, _lv_bill, _lv_move, _lv_none = [], [], [], [], []
+for _sk, _team in CORE_TEAMS.items():
+    _line = {C.line_root(t): t for t in _team}
+    _end, _pool = {}, 0.0
+    for _st in sorted(CORE_RUNS[_sk], key=int):
+        _sec = CORE_RUNS[_sk][_st]
+        if not _sec or not _sec.get("team"): continue
+        ap = _sec.get("approach") or {}
+        led = _K.CoreLedger(_team)
+        led.exp = {_line[r]: x for r, x in (ap.get("exp") or {}).items()}
+        led.pool = ap.get("pool", 0.0)
+        _lv_gap += [(_sk, int(_st), E.SPECIES[t]["name"]) for t, x in _end.items()
+                    if led.exp.get(t, 0) < x - 1e-6]
+        if abs(led.pool - _pool) > 1e-6: _lv_gap.append((_sk, int(_st), "pool"))
+        here = {t["name"]: t for t in _sec["team"] if C.line_root(t["species"]) in _line}
+        tgt = {n: _line[C.line_root(t["species"])] for n, t in here.items()}
+        _lv_low += [(_sk, int(_st), "start", n, led.level(tgt[n]), t["level"])
+                    for n, t in here.items() if led.level(tgt[n]) != t["level"]]
+        src = {n: {mv["name"]: mv["src"] for mv in t["moves"]} for n, t in here.items()}
+        on_way = [b for b in _sec.get("training", []) if b.get("before")]
+        placed = 0
+        for l in _sec["log"]:
+            if "levels" not in l:
+                if (l["kind"] != "wild" and l["steps"]
+                        and int(_st) != _K.TAC.LEAGUE_STAGE):
+                    _lv_none.append((_sk, int(_st), l["enc"]))
+                continue
+            for b in on_way:
+                if b["before"] != l["id"]: continue
+                placed += 1
+                if (b["name"] not in tgt or led.level(tgt[b["name"]]) != b["from"]
+                        or b["to"] <= b["from"] or not ap.get("coreAlone")
+                        or b["turns"] != round(TC.join_cost(b["species"], b["to"], b["from"], av), 1)):
+                    _lv_bill.append((_sk, int(_st), l["enc"], b["name"], b["from"], b["to"]))
+                else:
+                    led.raise_to(tgt[b["name"]], b["to"])
+            _lv_low += [(_sk, int(_st), l["enc"], n, led.level(tgt[n]), x)
+                        for n, x in l["levels"].items() if n not in tgt or led.level(tgt[n]) < x]
+            for x in l["steps"]:
+                how = src.get(x.get("by"), {}).get(x.get("move"), "").split()
+                if how[:1] == ["Lv"] and int(how[1]) > max(l["levels"].get(x["by"], 0),
+                                                           here[x["by"]]["level"]):
+                    _lv_move.append((_sk, int(_st), l["enc"], x["by"], x["move"]))
+            led.credit(_K.battle_xp(l["steps"], l["kind"], {t["species"] for t in here.values()}, av),
+                       {tgt[n] for n in l["levels"]})
+        if placed != len(on_way):
+            _lv_bill.append((_sk, int(_st), "a grind on the way names no fight of the section"))
+        _end, _pool = dict(led.exp), led.pool
+check("no core fight is entered below the level its simulated result assumed",
+      not _lv_low, f"{len(_lv_low)}: {_lv_low[:4]}")
+check("a core section starts with the experience the last one left",
+      not _lv_gap, f"{len(_lv_gap)}: {_lv_gap[:4]}")
+check("a grind on the way is billed from the level reached at its fight, only where the six couldn't clear",
+      not _lv_bill, f"{len(_lv_bill)}: {_lv_bill[:4]}")
+check("no core member throws a level-up move in a fight it enters below that move's level",
+      not _lv_move, f"{len(_lv_move)}: {_lv_move[:4]}")
+check("every route fight of a core run says what level the six go in at",
+      not _lv_none, f"{len(_lv_none)}: {_lv_none[:4]}")
 _want_picked = {(m, s): _K.picked_sixes(s, m == "yes") for m, by in _core_raw.items() for s in by}
 _lost_picked = [(m, s, t) for (m, s), ts in _want_picked.items() for t in ts
                 if t not in [o["team"] for o in _core_raw[m][s]]]
@@ -2147,6 +2212,12 @@ def _could_have(sp, level, stage, mv, src, evolved):
     return (mv in E.default_moveset(caught, got)
             or any(got < lv <= min([level] + [at for e, at in evolved.items() if C.evolves_into(f, e)])
                    and m == mv for f in forms for lv, m in E.LEVELUP.get(f, [])))
+# A core member's own level is the highest it goes into a fight of the section at: it
+# levels fight by fight (the guard above holds those levels to the XP really earned), and
+# a move learnt on the way is shown with the party.
+def _reached(sec, t):
+    return max([t["level"]] + [l["levels"][t["name"]] for l in sec["log"]
+                               if t["name"] in (l.get("levels") or {})])
 _cant_have = []
 for run, per in secs.items():
     _evolved = {}       # form -> level first shown at: its earlier forms learn nothing after that
@@ -2154,8 +2225,8 @@ for run, per in secs.items():
         for t in per[str(st)]["team"]:
             _evolved.setdefault(t["species"], t["level"])
             _cant_have += [(run, st, t["name"], t["level"], mv["name"], mv["src"]) for mv in t["moves"]
-                           if not _could_have(t["species"], t["level"], st, MOVE_BY_NAME[mv["name"]],
-                                              mv["src"], _evolved)]
+                           if not _could_have(t["species"], _reached(per[str(st)], t), st,
+                                              MOVE_BY_NAME[mv["name"]], mv["src"], _evolved)]
 check("every move shown is one the Pokemon can have at its own level by then",
       not _cant_have, f"{len(_cant_have)}: {_cant_have[:4]}")
 
@@ -3368,6 +3439,8 @@ for _wt_run, _wt_per in secs.items():
             for _wt_x in _wt_f["steps"]:
                 _wt_sp, _wt_pl = _wt_x.get("bySpecies"), _wt_lvs.get(_wt_x.get("bySpecies"))
                 if _wt_pl is None or "worstTaken" not in _wt_x: continue
+                # a core member is fielded at the level it goes into THIS fight at
+                _wt_pl = (_wt_f.get("levels") or {}).get(_wt_x["by"], _wt_pl)
                 _wt_k = (_wt_tc, _wt_x["opp"], _wt_x["lvl"], _wt_sp, _wt_pl, int(_wt_st))
                 if _wt_k not in _wt_memo:
                     _wt_pm, _wt_b, _wt_got = E.make_mon(_wt_sp, _wt_pl), _O.badges_for(int(_wt_st)), set()
@@ -3615,7 +3688,12 @@ for sk, per_stage in secs.items():
         if not sec or not sec.get("team"): continue
         if sec.get("objective") != "training":
             _tr_objective.append((sk, st, sec.get("objective")))
-        billed = {b["name"]: b for b in sec.get("training", [])}
+        # a core grind made on the way, at the fight that needs it, is held to the
+        # level reached there by the fight-level guard ("a grind on the way ...")
+        up_front = [b for b in sec.get("training", []) if not b.get("before")]
+        billed = {b["name"]: b for b in up_front}
+        if len(up_front) != len(sec.get("training", [])) and sk not in CORE_TEAMS:
+            _tr_wrong.append((sk, st, "a grind on the way outside a core run"))
         want = {}
         ledger = (sec.get("approach") or {}).get("ledger", {})
         for t in sec["team"]:
@@ -3638,7 +3716,7 @@ for sk, per_stage in secs.items():
                 want[t["name"]] = (frm, sec["level"], round(cost, 1), back)
         got = {n: (b["from"], b["to"], b["turns"], b["returning"]) for n, b in billed.items()
                if C.line_root(NAME_TO_SPECIES.get(n, n)) not in prev_party - croots}
-        if got != want or len(billed) != len(sec.get("training", [])):
+        if got != want or len(billed) != len(up_front):
             _tr_wrong.append((sk, st, sorted(set(got.items()) ^ set(want.items()))[:3]))
         prev_party = {C.line_root(t["species"]) for t in sec["team"]} - croots
         for r in prev_party:
