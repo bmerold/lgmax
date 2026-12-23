@@ -3262,17 +3262,66 @@ check("every fight step carries a consistent danger reading",
           for w, o, f in _steps),
       f"{sum(1 for w, o, f in _steps if o and w < 100)} OHKO flags under 100% of HP")
 
-def _danger_tier(u, f, ok, cf):
-    return 3 if (u or f) else 2 if ok else 1 if cf else 0
+import compact as _CP      # the thin-margin rule the packer counts with
+def _danger_tier(u, f, ok, cf, tm):
+    return 3 if (u or f) else 2 if ok else 1 if (cf or tm) else 0
 _bad_legs = []
 for leg in _all_legs(_pl):
     ohko = sum(1 for lg in leg.get("log", []) for s in lg[4] if s[15])
+    thin = sum(1 for lg in leg.get("log", []) for s in lg[4] if _CP.thin_margin(s))
     if (leg.get("dg", 0) != _danger_tier(leg.get("u", 0), leg.get("f", 0),
-                                         leg.get("ok", 0), leg.get("cf", 0))
-            or ohko != leg.get("ok", 0)):
+                                         leg.get("ok", 0), leg.get("cf", 0),
+                                         leg.get("tm", 0))
+            or ohko != leg.get("ok", 0) or thin != leg.get("tm", 0)):
         _bad_legs.append(leg.get("ti"))
-check("each leg's danger tier matches its OHKO / faint / close counts",
+check("each leg's danger tier matches its OHKO / faint / thin-margin / close counts",
       not _bad_legs, f"{len(_bad_legs)} legs mismatch")
+
+# A plan is drawn on typical damage rolls (sections.run_section), so a member that a
+# fight leaves standing with no more HP than the foe's top roll -- or under
+# compact.THIN_HP_PCT -- is one critical hit or one missed turn from fainting. The
+# page warns on exactly those steps (its stepRisk reads the packed hpLeft/worstTaken),
+# so every such step the solve logged against a trainer has to reach the payload with
+# the numbers that trip the warning; this recounts them from sections.json itself.
+def _thin_logged(x):
+    return (x.get("by") is not None and not x.get("faint") and not x.get("ohkoRisk")
+            and (x.get("hpLeft", 0) <= _CP.THIN_HP_PCT
+                 or x.get("hpLeft", 0) <= x.get("worstTaken", 0)))
+_tm_bad, _tm_n = [], 0
+for _tm_mode, _tm_by in _pl.get("sections", {}).items():
+    for _tm_starter, _tm_per in _tm_by.items():
+        for _tm_st, _tm_sec in _tm_per.items():
+            _tm_raw = (_raw_secs.get(_tm_mode, {}).get(_tm_starter, {}) or {}).get(_tm_st)
+            if not _tm_sec or not _tm_raw: continue
+            _tm_want = sum(1 for l in _tm_raw["log"] if l["kind"] != "wild"
+                           for x in l["steps"] if _thin_logged(x))
+            _tm_got = sum(1 for leg in _tm_sec.get("legs", []) for lg in leg.get("log", [])
+                          if _pool[lg[2]] != "wild" for s in lg[4] if _CP.thin_margin(s))
+            _tm_n += _tm_want
+            if _tm_want != _tm_got:
+                _tm_bad.append((_tm_mode, _tm_starter, _tm_st, _tm_want, _tm_got))
+check("every thin-margin step the solve logged is flagged in the payload",
+      _tm_n > 0 and not _tm_bad, f"{len(_tm_bad)} sections differ: {_tm_bad[:3]}")
+
+# The fight card words a mid-fight handover from the packed steps (who starts, the
+# HP the foe is left on, who finishes, and the free hit a switch gives the foe). That
+# wording holds only if a handover step (handover=13) follows a step against the same
+# foe by a different Pokemon that left it standing (foeHpLeft=18 > 0), and comes in
+# either on a switch turn (switched=7) or for a member that fainted (faint=16).
+_ho_bad, _ho_n = [], 0
+for leg in _all_legs(_pl):
+    for lg in leg.get("log", []):
+        if _pool[lg[2]] == "wild": continue
+        for _ho_i, s in enumerate(lg[4]):
+            if not s[13] or s[2] == -1: continue
+            _ho_n += 1
+            _ho_p = lg[4][_ho_i - 1] if _ho_i else None
+            if (_ho_p is None or _ho_p[0] != s[0] or _ho_p[1] != s[1] or _ho_p[18] <= 0
+                    or not (s[7] or _ho_p[16])
+                    or (_ho_p[2] == s[2] and not _ho_p[16])):
+                _ho_bad.append((_pool[lg[0]], _pool[s[0]], _pool[s[2]]))
+check("every mid-fight handover follows a lead that left the foe standing",
+      _ho_n > 0 and not _ho_bad, f"{len(_ho_bad)} of {_ho_n}: {_ho_bad[:3]}")
 
 # ------------------------------------------------------------------ level targets
 # The app frames each gym (and the League) as a no-grind level target; because
