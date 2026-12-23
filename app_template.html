@@ -641,6 +641,9 @@ tr.loses{opacity:.62}
   font-family:inherit;border-radius:0;display:flex;align-items:center;gap:2px;flex-shrink:0;
   min-height:86px;width:258px}
 .pt-mon:hover{background:var(--surface-2)}
+/* the approach the party is drawn for, read bottom to top so it costs the row one line's width */
+.pt-ap{flex-shrink:0;align-self:center;writing-mode:vertical-rl;transform:rotate(180deg);
+  font-size:9.5px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--ink-2)}
 .pt-mon img{width:48px;height:48px;image-rendering:pixelated;display:block;margin:0 auto}
 .pt-mon .pt-left{display:flex;flex-direction:column;align-items:center;flex-shrink:0}
 .pt-mon .pt-l{font-size:10px;color:var(--ink-2);font-weight:600;display:block;margin-top:-4px}
@@ -4402,7 +4405,12 @@ function renderPlayTeam(ctx){
     return `<span class="pt-m">${esc(str(m[0]))}${
       src ? `<span class="msrc" title="${esc(moveSrcTitle(src))}">${esc(src)}</span>` : ""}</span>`;
   }).join("");
-  el.innerHTML = pp.map(p => {
+  /* A playthrough's approach is its own pick, so name the one these parties come from: a
+     run on the wrong one otherwise shows only as a fight plan that looks off. */
+  const apLbl = coreOn()
+    ? `<span class="pt-ap" title="Core six: ${esc(CORE_TEAM().join(", "))}. Change it at the top of any other tab.">Core six</span>`
+    : `<span class="pt-ap" title="Maximalist: the best party for every section. Change it at the top of any other tab.">Maximalist</span>`;
+  el.innerHTML = apLbl + (pp.map(p => {
     const nm = str(p[0]), role = p[1], hms = (p[2] || []).map(x => str(x)),
           nextSt = p[3], lvl = p[4], becomes = str(p[5] || "");
     if (role === FREE_SEAT)
@@ -4461,7 +4469,7 @@ function renderPlayTeam(ctx){
         <span class="pt-l">${esc(nm)}${role >= 2 || !lvl || as !== nm ? "" : " · L" + lvl}</span>${tag}
       </span>
       ${body}</span>`;
-  }).join("") || `<span class="note" style="padding:6px">no party needed on this stretch</span>`;
+  }).join("") || `<span class="note" style="padding:6px">no party needed on this stretch</span>`);
 }
 
 function moveSrcTitle(src){
@@ -5308,7 +5316,11 @@ function renderRuns(){
         <select class="sync-in" id="runVer" aria-label="Version">${opts(VERSIONS.map(v => [v, VER_NAME[v]]), VER)}</select>
         <select class="sync-in" id="runStarter" aria-label="Starter">${opts(STARTERS.map(x => [x, x]), starter)}</select>
         <select class="sync-in" id="runTrade" aria-label="Trading">${opts([["no", "Solo"], ["yes", "Trades OK"]], tradeKey())}</select>
+        <select class="sync-in" id="runApproach" aria-label="Approach">${opts([["max", "Maximalist"], ["core", "Core six"]],
+          approach === "max" && !coreWanted ? "max" : "core")}</select>
       </div>
+      <div class="sync-p">It starts on this playthrough's picks. A core run keeps this six where the
+        new run offers it, and otherwise starts on its best one.</div>
       <div class="sync-row"><button class="sync-btn pri" data-ract="create">Start it</button></div>
     </div>
     <div class="sync-sec sync-adv">
@@ -5323,6 +5335,24 @@ function renderRuns(){
     <div class="sync-p">Playthroughs are saved in this browser. Deleting one leaves its last synced
       copy on the server, so its sync key can open it again.</div>`;
   renderRunList();
+}
+/* The approach a new playthrough is saved with, or null when it can't be on the core
+   approach. The sixes are fetched before the pick is saved, as everywhere else, so the
+   new run never opens on the Maximalist parties over a file that won't load. A six is
+   named by its members, so this run's carries over; with another starter it can't be the
+   same six, and "core:0" is the best one offered, which nameCore() names once it opens. */
+async function newRunApproach(kind, ver, startr, mode){
+  if (kind !== "core") return "max";
+  const part = corePart(mode, ver);
+  if (!part){ runMsg("This guide has no core sixes for that run."); return null; }
+  if (ver !== VER || !CORE_OPTS[mode]){
+    runMsg("Loading the core sixes…");
+    try { await loadPart(part); }
+    /* a 404 is a page two builds old: retrying can't help, a reload does */
+    catch (e){ runMsg(isStale(e) ? loadErrorText(e) : "Couldn't load the core sixes, so it wasn't started. Check your connection and try again."); return null; }
+    runMsg("");
+  }
+  return startr === starter && /^core:.+$/.test(approach) && !/^core:\d+$/.test(approach) ? approach : "core:0";
 }
 const runMsg = t => { const el = document.getElementById("runMsg"); if (el) el.textContent = t; };
 
@@ -5420,9 +5450,12 @@ async function runAction(b){
     dropRunFields(id);
     if (id === RUN) await openRun(next); else renderRunList();
   } else if (act === "create"){
-    const nid = addRun(runClean(val("runNew"), nextRunName()), {
-      ui: JSON.stringify({view: "play", version: val("runVer"), starter: val("runStarter"),
-                          trading: val("runTrade") === "yes", approach: "max"}),
+    const name = runClean(val("runNew"), nextRunName()), ui = {view: "play", version: val("runVer"),
+      starter: val("runStarter"), trading: val("runTrade") === "yes"};
+    ui.approach = await newRunApproach(val("runApproach"), ui.version, ui.starter, val("runTrade"));
+    if (!ui.approach) return;
+    const nid = addRun(name, {
+      ui: JSON.stringify(ui),
       ts: String(Date.now())});
     if (nid) await openRun(nid); else runMsg("This browser couldn't save a new playthrough.");
   } else if (act === "openkey"){
