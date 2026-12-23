@@ -1568,7 +1568,7 @@ DEX.forEach(d => { CR_BY_NAME[S[d[1]]] = d[8] || 0; });
 function catchInfo(name){
   const cr = CR_BY_NAME[name]; if (cr == null) return null;
   const t = CATCH_BY_RATE[String(cr)];
-  return {cr, full: t ? t.full : null, opt: t ? t.opt : null};
+  return {cr, full: t ? t.full : null, opt: t ? t.opt : null, low: t ? t.low : null};
 }
 const oddsPct = p => p >= 1 ? "guaranteed"
   : (p * 100 < 1 ? (p * 100).toFixed(1) : Math.round(p * 100)) + "%";
@@ -1576,9 +1576,18 @@ const oddsBalls = p => p <= 0 ? "∞" : p >= 1 ? "1" : "~" + Math.max(1, Math.ro
 const bestBall = sc => !sc ? null
   : ["Ultra", "Great", "Poke"].reduce((a, b) => sc[b] > (sc[a] || 0) ? b : a, "Poke");
 /* a compact inline catch line for a species, used on catch/legendary stops */
+/* the ball balls.py plans for a species the route catches: ECON.ballFor, by name */
+const BALL_KEY = {"Poké Ball": "Poke", "Great Ball": "Great", "Ultra Ball": "Ultra"};
 function catchLine(name){
   const ci = catchInfo(name); if (!ci || !ci.opt) return "";
-  if (ci.cr >= 150) return `catch ~${oddsPct(ci.full.Great)}/throw with Great Balls at full HP`;
+  const plan = (ECON.ballFor || {})[name];
+  if (plan === "Master Ball") return "catch it with the Master Ball";
+  if (BALL_KEY[plan]){
+    /* every catch is weakened first (balls.py): into the red is enough for the easy ones */
+    const easy = ci.cr >= 150, p = (easy ? ci.low || ci.full : ci.opt)[BALL_KEY[plan]];
+    return `catch ~${oddsPct(p)}/throw (${oddsBalls(p)} balls) using ${plan}s ${easy ? "at red HP" : "at 1 HP + asleep"}`;
+  }
+  if (ci.cr >= 150) return `catch ~${oddsPct((ci.low || ci.full).Great)}/throw with Great Balls at red HP`;
   const b = bestBall(ci.opt), p = ci.opt[b];
   return `catch ~${oddsPct(p)}/throw (${oddsBalls(p)} balls) using ${b} Balls at 1 HP + asleep`;
 }
@@ -5614,7 +5623,7 @@ function renderCatch(){
       return `<td><b>${oddsPct(p)}</b>${p > 0 && p < 1 ? `<span class="pb-balls">${oddsBalls(p)} balls</span>` : ""}</td>`;
     }).join("") + `</tr>`;
     return `<table class="pb-odds"><thead><tr><th></th><th>Poké</th><th>Great</th><th>Ultra</th></tr></thead>
-      <tbody>${row("Full HP", t.full)}${row("1 HP + asleep", t.opt)}</tbody></table>`;
+      <tbody>${row("Full HP", t.full)}${t.low ? row("Red HP", t.low) : ""}${row("1 HP + asleep", t.opt)}</tbody></table>`;
   };
   const cards = PLAYBOOKS.map(p => {
     const spr = SPRITES[p.name];
@@ -5751,6 +5760,24 @@ function buyText(d, st, sid, trip){
     n ? `${later ? `Save ${paid.length ? "the rest" : "it"} for later and skip` : "Skip"} ${n}${
       paid.length ? " more" : ""} planned purchase${n > 1 ? "s" : ""} (see the Money tab).` : ""].filter(Boolean).join(" ");
 }
+/* The route's Poké Balls (balls.py, the same for every run): bought at the marts on the
+   way, before anything in Celadon, so the money above is what is left after them. */
+const ballBuys = () => ECON.ballBuys || [];
+function ballsNote(){
+  const b = ballBuys(); if (!b.length) return "";
+  const n = b.reduce((a, x) => a + x.count, 0), cost = b.reduce((a, x) => a + x.yen, 0);
+  return `<div class="money-note"><b>Poké Balls come first.</b> The guide buys ${n} balls for ${yen(cost)} at the
+    marts on the way, enough for each catch's expected throws, and says where at each stop. The money
+    for TMs and stones is what's left after them.</div>`;
+}
+function ballsTable(){
+  const b = ballBuys(); if (!b.length) return "";
+  const rows = b.map(x => `<tr><td><b>${esc(x.what)}</b> <span class="num">×${x.count}</span>
+      <span class="coins">${esc(x.where)} · section ${x.stage}. ${esc(stageName(x.stage))}</span></td>
+    <td class="r">${yen(x.yen)}</td></tr>`).join("");
+  return `<div class="ctab-wrap"><table class="ctab money-tab">
+    <thead><tr><th>Poké Balls</th><th class="r">Cost</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+}
 function renderMoney(){
   const el = document.getElementById("moneyPanel");
   // this run's: each starter meets its own rival, and each plan its own coin holders
@@ -5760,7 +5787,9 @@ function renderMoney(){
   const earnedBefore = st => cum[routed.filter(x => x < st).pop()] ?? inc.start;
   const purchases = runPurchases(), wanted = purchases.filter(p => !p.optional);
   const planned = wanted.reduce((a, p) => a + p.yen, 0);
-  const gcOpen = earnedBefore(ECON.gcStage), lastStage = routed[routed.length - 1];
+  // the income curve leaves the ball buys out (economy.income), so take off the ones made by then
+  const ballsBefore = st => ballBuys().reduce((a, b) => a + (b.stage < st ? b.yen : 0), 0);
+  const gcOpen = earnedBefore(ECON.gcStage) - ballsBefore(ECON.gcStage), lastStage = routed[routed.length - 1];
   const bought = purchases.filter(p => p.can), copies = ps => ps.reduce((a, p) => a + p.count, 0);
   const spent = bought.reduce((a, p) => a + p.yen, 0), skips = copies(wanted) - copies(bought);
   const extra = copies(purchases) - copies(wanted);
@@ -5800,6 +5829,7 @@ function renderMoney(){
       </div>
     </div>
     <div class="money-note">${verdict}</div>
+    ${ballsNote()}
     <div class="money-note"><b>Both shops are in Celadon</b>: the Game Corner and the Dept. Store. The route is there in
       sections ${listOf(ECON.visits)}, so each purchase is listed at the last of those before you need it, and the
       guide says at which stop. If the money comes in later, it is under an extra trip: on a flight you make anyway,
@@ -5813,8 +5843,9 @@ function renderMoney(){
     <div class="ctab-wrap"><table class="ctab money-tab">
       <thead><tr><th>Buy</th><th class="r">Cost</th><th class="r">Money left</th></tr></thead>
       ${rows}</table></div>
-    <p class="foot">The money left is what you have earned by the time you are in Celadon, less what you bought.
-      Poké Balls, medicine and small fees aren't counted. A stone is billed only if a party needs it before
+    ${ballsTable()}
+    <p class="foot">The money left is what you have earned by the time you are in Celadon, less what you bought,
+      Poké Balls included. Medicine and small fees aren't counted. A stone is billed only if a party needs it before
       the route finds one. Evolutions only for the Pokédex use the stones you find, unless the guide
       says to buy one.</p>
     <p class="foot">Income is the ${yen(inc.start)} you start with, ${yen(inc.prize)} in normal prizes,

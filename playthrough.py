@@ -128,11 +128,7 @@ class Player:
         if sw and sw[0]: self.detour(sw, pcs, sent, walk_needs, joins)
 
         for m in self.box: m.name, m.due = m.due or m.name, None
-        # of rows that branch, the player does the one that leads to the form fielded next
-        for frm, to, *_ in sorted(row["de"], key=lambda d: not self.leads(n(d[1]), self.next_form(self.line(n(d[1]))))):
-            m = min((m for m in self.party + self.box if (m.due or m.name) == n(frm)), key=lambda m: m.n, default=None)
-            if m in self.party: m.name = n(to)
-            elif m: m.due = n(to)
+        late = self.evolve(row["de"])
         outs, ins, first, told = [], [], [], set()
         def named(xs):
             told.update(n(x[0]) for x in xs if len(x) > 2)
@@ -184,6 +180,21 @@ class Player:
                 if m := self.along(root): m.name = fields.get(root, m.name)
                 else: self.say("absent", k, "fights", root, step["what"])
             self.receive(row, step, k, joins[i], starter)
+        # an evolution listed for a Pokémon this section hands over (the Celadon Eevee and its
+        # stone) is done once it is in hand: a six seated its Vaporeon for six sections before
+        # its first fight, and was told to box a "Vaporeon" this player still had as Eevee
+        self.evolve(late)
+
+    def evolve(self, rows):
+        """Do a section's Pokédex evolutions; -> the rows whose Pokémon isn't owned yet. Of
+        rows that branch, the player does the one that leads to the form fielded next."""
+        n, late = lambda x: self.pool[x], []
+        for d in sorted(rows, key=lambda d: not self.leads(n(d[1]), self.next_form(self.line(n(d[1]))))):
+            m = min((m for m in self.party + self.box if (m.due or m.name) == n(d[0])), key=lambda m: m.n, default=None)
+            if m in self.party: m.name = n(d[1])
+            elif m: m.due = n(d[1])
+            else: late.append(d)
+        return late
 
     def joiners(self, row, k):
         """(names that take a seat at a stop, names that go to the PC there), by the page."""
