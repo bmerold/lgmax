@@ -1141,9 +1141,10 @@ def assign_hms(team, stage, level, badges, avail, opponents, starter,
                     if sp not in chosen and C.allowed(sp)
                     and sp not in NO_TEAM_SPECIES
                     and C.starter_of(sp) in (None, starter)
-                    and not C.outgrown(sp, stage, avail)
+                    and TC.evolved_by(sp, level, avail)
+                    and not TC.outgrown(sp, stage, level, avail)
                     # a core section is at the core's own level (see solve_section)
-                    and not (protected and P.level_evolved(sp, level, avail))]
+                    and not (protected and TC.level_evolved(sp, level, avail))]
         best, bestkey = None, None
         roots = set(held_roots) | {C.line_root(m.species) for m in extra}
         groups = set(held_groups) | {g for g in
@@ -1216,7 +1217,8 @@ def assign_hms(team, stage, level, badges, avail, opponents, starter,
                 if sp in chosen or not C.allowed(sp): continue
                 if sp in NO_TEAM_SPECIES: continue
                 if C.starter_of(sp) not in (None, starter): continue
-                if C.outgrown(sp, stage, avail): continue
+                if not TC.evolved_by(sp, level, avail): continue
+                if TC.outgrown(sp, stage, level, avail): continue
                 if not HM.can_learn(sp, mv) or not fits(sp, mv): continue
                 # same stone budget as the carrier step: a swapped-in body that is
                 # a Moon-Stone evolution still needs a stone the run has by now.
@@ -3089,7 +3091,10 @@ def solve_section(stage, encs, starter, avail, tm_value=None, carry=None, moon_u
     cands = [sp for sp in O.candidates(stage)
              if C.starter_of(sp) in (None, starter) and C.allowed(sp)
              and sp not in NO_TEAM_SPECIES
-             and not C.outgrown(sp, stage, avail)
+             # the form the run's own one is at this level: an evolved form its catch
+             # can't have levelled into yet gives way to the one before it
+             and TC.evolved_by(sp, level, avail)
+             and not TC.outgrown(sp, stage, level, avail)
              and moon_ok(sp, stage, moon_used)]
     core = list(core or [])
     protected = frozenset(core)
@@ -3099,7 +3104,7 @@ def solve_section(stage, encs, starter, avail, tm_value=None, carry=None, moon_u
         # specialist is held in the form THAT level gives: one that would have
         # levelled into its next form by now is not offered
         cands = ([sp for sp in cands if C.line_root(sp) not in core_roots
-                  and not P.level_evolved(sp, level, avail)]
+                  and not TC.level_evolved(sp, level, avail)]
                  if specialists else [])
     # everything this solve's result depends on beyond the code itself
     MEAS.note("section", (stage, level, sorted(cands), [b["id"] for b in battles],
