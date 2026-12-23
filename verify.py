@@ -453,6 +453,67 @@ check("wild encounters follow the game's cooldown and tile-change gate",
 _r1 = sum(m["battles"] for m in _SEC.route_wild_load().get(1, []) if m["map"] == "Route1")
 check("section 1's Route 1 walks cost a few wild battles, not ten", 2 < _r1 < 5, str(_r1))
 
+# On the Bicycle DoWildEncounterRateTest cuts the rate (x16) to 80/100 before the buff
+# is added (src/wild_encounter.c lines 312-313): rate 21 rolls 268/1600, not 336, and
+# twenty steps of one grass ride at 1.409 battles against 1.594 on foot. The route
+# rides from the Bike Shop on, wherever the map header allows cycling.
+_grass = [(0, False)] + [(1, True)] * 20
+_foot, _ride = (_WK.walk_encounters(_grass, 21, riding=r)[0] for r in (False, True))
+_leg = lambda m, y, x0, x1, **kw: dict({"kind": "item", "map": m, "at": [x1, y],
+                                        "path": [[m, x0, y], [m, x1, y]]}, **kw)
+_info = {m: {"rate": 21} for m in ("Route1", "PowerPlant")}
+_r1row = max({y for _, y in _WK.encounter_tiles("Route1")},
+             key=lambda y: sum(1 for _, yy in _WK.encounter_tiles("Route1") if yy == y))
+def _synthetic(steps, has_bike=False):
+    _, _, w, bike = _SEC._stage_walk_encounters(steps, _info, has_bike)
+    return dict(w), bike
+_shop = {"kind": "event", "map": "CeruleanCity_BikeShop", "at": [4, 9], "path": []}
+_r1leg = _leg("Route1", _r1row, 0, 23)
+_r1tiles = [(_WK.tile_behaviours("Route1").get((x, _r1row)), (x, _r1row) in _WK.encounter_tiles("Route1"))
+            for x in range(1, 24)]
+_walked, _ridden = (_WK.walk_encounters(_r1tiles, 21, riding=r)[0] for r in (False, True))
+_bike_stops = [st["stage"] for st in json.load(open(f"{OUT}/route.json"))["stages"]
+               for s in st["steps"] if s["kind"] == "event" and _WK.hands_over_bicycle(s["map"])]
+check("a ridden walk rolls wild battles at the Bicycle's 80% rate, from the Bike Shop on",
+      _WK._roll(21, 0, True) * _WK.MAX_ENCOUNTER_RATE == 268
+      and abs(_foot - 1.5935) < 1e-3 and abs(_ride - 1.4093) < 1e-3
+      and 0 < _ridden < _walked
+      and _synthetic([_r1leg]) == ({"Route1": _walked}, False)
+      and _synthetic([_shop, _r1leg]) == ({"Route1": _ridden}, True)
+      and _synthetic([_r1leg], True) == ({"Route1": _ridden}, True)
+      and _WK.allows_cycling("Route1") and not _WK.allows_cycling("PowerPlant")
+      and _synthetic([_leg("PowerPlant", 5, 1, 9)], True) == _synthetic([_leg("PowerPlant", 5, 1, 9)], False)[:1] + (True,)
+      and len(_bike_stops) == 1,
+      f"{_foot} {_ride} {_walked} {_ridden} {_bike_stops}")
+
+# Every battle restarts the cooldown and the buff, not just a trainer's or a catch's:
+# all of them start through Task_BattleStart (src/battle_setup.c), which calls
+# RestartWildEncounterImmunitySteps. Zapdos stands at (5,11) in the Power Plant
+# (PowerPlant_EventScript_Zapdos runs dowildbattle): the walk on from him starts cold,
+# 0.42 battles over eight steps where a walk that had not fought would meet 0.77.
+_pp = lambda x0, x1: [(_WK.tile_behaviours("PowerPlant").get((x, 5)), (x, 5) in _WK.encounter_tiles("PowerPlant"))
+                      for x in range(x0 + 1, x1 + 1)]
+_n1, _d1, _p1 = _WK.walk_encounters(_pp(1, 9), 21)
+_cold = _n1 + _WK.walk_encounters(_pp(9, 17), 21, None, _p1)[0]
+_warm = _n1 + _WK.walk_encounters(_pp(9, 17), 21, _d1, _p1)[0]
+_zap = lambda kind, at: _synthetic([_leg("PowerPlant", 5, 1, 9, kind=kind, at=at),
+                                    _leg("PowerPlant", 5, 9, 17)])[0]["PowerPlant"]
+_fights = sorted({s["what"] for st in json.load(open(f"{OUT}/route.json"))["stages"]
+                  for s in st["steps"] if s["kind"] not in ("trainer", "catch")
+                  and _SEC._stop_starts_battle(s)})
+check("the encounter cooldown restarts after every stop that starts a battle",
+      abs(_cold - _n1 - 0.4220) < 1e-3 and abs(_warm - _n1 - 0.7706) < 1e-3
+      and _zap("event", [5, 11]) == _cold and _zap("event", [5, 12]) == _warm
+      and _zap("hidden", [5, 11]) == _warm
+      and _zap("trainer", [9, 5]) == _cold and _zap("catch", [9, 5]) == _cold
+      and _WK.script_battle_at("PokemonTower_6F", 11, 15)
+      and _WK.script_battle_at("ThreeIsland_BerryForest", 4, 8)
+      and not _WK.script_battle_at("VermilionCity_PokemonFanClub", 5, 4)
+      and {"Catch Articuno", "Catch Zapdos", "Catch Moltres", "Wake & catch Snorlax (Poké Flute)",
+           "Rescue Lostelle in the Berry Forest"} <= set(_fights)
+      and any(f.startswith("Ghost Marowak") for f in _fights) and len(_fights) == 6,
+      f"{_cold - _n1} {_warm - _n1} {_fights}")
+
 # The Safari Zone is catch-only: you throw Safari Balls and never battle, so its
 # encounters must cost nothing in the section sim -- they keep the section non-empty
 # (so it still fields HM carriers for the walk) but are never fought. Any battle
@@ -480,9 +541,11 @@ for starter, per_stage in raw["sections"].items():
             if starter in CORE_RUNS:
                 # a core levels by its own experience: it has outgrown a form
                 # only once its own level reaches the LEVEL evolution
-                grown = P.level_evolved(t["species"], t.get("level", sec["level"]), av)
+                grown = TC.level_evolved(t["species"], t.get("level", sec["level"]), av)
             else:
-                grown = C.outgrown(t["species"], int(st), av)
+                # ...and a party on the curve once the section's level is one its own
+                # Pokemon can have evolved at: a Koffing caught at 40 is one until 41
+                grown = TC.outgrown(t["species"], int(st), t.get("level", sec["level"]), av)
             if grown:
                 stale.append((starter, int(st), t["name"]))
 check("no section recommends a form it would have levelled out of",
@@ -631,8 +694,10 @@ _late = [_late_evolver("SPECIES_HORSEA", "SPECIES_SEADRA", 35, 37, "Agility", "S
 check("a Pokemon caught past its evolution level evolves at its next level-up",
       all(ok for ok, _ in _late), str([k for ok, k in _late if not ok]))
 
-# Koffing surfs in at 30-40 (Celadon), so a run may field Weezing at 40: it evolved by
-# then, and at 42 it lacks Koffing's Explosion (41) until Weezing's own (44).
+# Koffing surfs in at 30-40 (Celadon), so one caught below the top can be a Weezing at 40.
+# The solver no longer shows that (the guard on forms shown too early, below), but a form
+# recorded as fielded at 40 had evolved by then, and at 42 it lacks Koffing's Explosion (41)
+# until Weezing's own (44).
 _shown = {E.MOVES[mv]["name"] for mv in _O.levelup_known(
     "SPECIES_WEEZING", 42, av, {"SPECIES_WEEZING": 40})}
 check("a form already shown evolved learns nothing more as its base",
@@ -1979,23 +2044,56 @@ check("no fight is answered by a Pokémon not yet caught at that point",
 # Nor one the game sent to the PC: a catch made with six along is stored
 # (GiveMonToPlayer -> SendMonToPC, src/pokemon.c) until the walk next passes a PC.
 # LeafGreen's Route 12 Venonat once fought straight after its catch in a party of
-# five that had woken and kept Snorlax seven stops earlier (sections.crowds).
+# five that had woken and kept Snorlax seven stops earlier (sections.crowds). The count
+# is the solver's own (sections.finds_full): the members in hand by that stop, and
+# before the stage's first PC the party the section before ended with.
 _no_room = []
 for run, per_stage in raw["sections"].items():
-    for stg, sec in per_stage.items():
-        _crowd = _SEC.crowds(av).get(int(stg)) if sec else None
-        if not _crowd: continue
+    _carried = set()
+    for stg in sorted(per_stage, key=int):
+        sec = per_stage[stg]
+        if not sec or not sec["team"]: continue
+        _crowd = _SEC.crowds(av).get(int(stg)) or {}
         _mine = {C.line_root(m["species"]) for m in sec["team"]}
         t = 0
-        for row in sec["log"]:
+        for row in sec["log"] if _crowd else []:
             if row["kind"] == "wild": continue
             for x in row["steps"]:
-                _c = _crowd.get(C.line_root(x["bySpecies"])) if x.get("bySpecies") else None
-                if _c and t < _c[1] and len(_mine) - 1 + sum(r not in _mine for r in _c[0]) >= _SEC.PARTY_SIZE:
+                _r = C.line_root(x["bySpecies"]) if x.get("bySpecies") else None
+                _c = _crowd.get(_r)
+                if _c and t < _c[1] and _SEC.finds_full(_c, _r, _mine, _carried):
                     _no_room.append((run, int(stg), x["by"], row.get("enc")))
             t += row["kind"] != "scripted"
+        _carried = _SEC.party_out(int(stg), _mine, _carried, av)
 check("no fight is answered by a catch the full party sent to the PC",
       not _no_room, str(_no_room[:4]))
+
+# A stop may list two forms of a line: Diglett's Cave gives Diglett and Dugtrio. Which of
+# them the party's is goes by one rule (standin.caught_as) for the bill and for the page's
+# party lines: the most evolved that no in-game trade asks for. Each once took the first
+# by spelling on its own, so a fielded Dugtrio was billed a Diglett's grind while the
+# field-move notes had it caught as Dugtrio.
+import field_moves as _FM, standin as _SI
+_sp_of = {v["name"]: k for k, v in E.SPECIES.items()}
+_walks = {st["stage"]: st["steps"] for st in json.load(open(f"{OUT}/route.json"))["stages"]}
+_owed = {_want for _sp, _want, *_ in P.INGAME_TRADES}
+_two_forms, _split = 0, []
+for _root, (_stg, _i) in _SEC.handed_stops(av).items():
+    _listed = {_sp_of[n] for n in _SI.received(_walks[_stg][_i], _sp_of) if C.line_root(_sp_of[n]) == _root}
+    if len(_listed) < 2: continue
+    _two_forms += 1
+    _page = _sp_of[_FM.handed_as(_walks[_stg][_i], _root, _sp_of)]
+    _kept = _listed - _owed or _listed
+    if (_sp_of[_SI.caught_as(_walks[_stg][_i], _root, _sp_of)] != _page or _page not in _kept
+            or any(C.evolves_into(_page, o) for o in _kept)):
+        _split.append((_stg, _i, "page", _page))
+    for sp in C.line_members(_root):
+        # a form the stop gives is its own catch; a later one grew from the page's
+        _from = sp if sp in _kept else _page if C.evolves_into(_page, sp) else None
+        if _from and TC.first_form(sp) != _from:
+            _split.append((_stg, _i, sp, "bill", TC.first_form(sp), "page", _from))
+check("the bill and the page start a line from the same form at every stop that lists two of it",
+      _two_forms and not _split, f"{_two_forms} stops  {_split[:4]}")
 
 # The same in route order, for every way a line is handed over (catch, gift, trade,
 # fossil lab) and across sections: Jynx was planned from 14, five sections before
@@ -2131,6 +2229,38 @@ for run, per in secs.items():
                                               MOVE_BY_NAME[mv["name"]], mv["src"], _evolved)]
 check("every move shown is one the Pokemon can have at its own level by then",
       not _cant_have, f"{len(_cant_have)}: {_cant_have[:4]}")
+
+# A level evolution is only tried on a level-up (GetEvolutionTargetSpecies, EVO_MODE_NORMAL,
+# src/pokemon.c), so nobody is shown as a form the Pokemon the route hands over can't have
+# levelled into yet: not below the evolution level, and not at or below its catch level (the
+# top of a wild range, as the guide bills it: training_cost.obtained_level).
+_too_early = [(run, st, t["name"], t["level"], _TC.first_level_as(t["species"], av))
+              for run, per in secs.items() for st in sorted(int(k) for k, sec in per.items() if sec)
+              for t in per[str(st)]["team"] if not _TC.evolved_by(t["species"], t["level"], av)]
+check("nobody is shown evolved before the one caught can have levelled into that form",
+      not _too_early, f"{len(_too_early)}: {_too_early[:6]}")
+# ...nor asked to keep one in the PC as such a form (sections.held_form, at the section's level)
+_kept_early = [(run, st, k["name"], per[str(st)]["level"])
+               for run, per in secs.items() for st in sorted(int(k) for k, sec in per.items() if sec)
+               for k in per[str(st)].get("keep", [])
+               if not _TC.evolved_by(k["species"], per[str(st)]["level"], av)]
+check("nobody is kept in the PC as a form the one caught can't be yet",
+      not _kept_early, f"{len(_kept_early)}: {_kept_early[:6]}")
+def _first_as(caught, *chain):
+    """first_level_as down `chain` (base first), its base caught at `caught`."""
+    recs = {chain[0]: {"stage": 1, "kind": "wild"}}
+    recs.update({to: {"stage": 1, "kind": "evolution", "from": frm} for frm, to in zip(chain, chain[1:])})
+    real, first = _TC.obtained_level, dict(_TC._FIRST)
+    _TC.obtained_level = lambda sp, _av, _seen=None: caught
+    _TC._FIRST.clear()
+    try: return [_TC.first_level_as(sp, recs) for sp in chain]
+    finally: _TC.obtained_level = real; _TC._FIRST.update(first)
+_firsts = [_first_as(40, "SPECIES_KOFFING", "SPECIES_WEEZING"),          # caught past its 35
+           _first_as(20, "SPECIES_KOFFING", "SPECIES_WEEZING"),
+           _first_as(55, "SPECIES_DRATINI", "SPECIES_DRAGONAIR", "SPECIES_DRAGONITE"),
+           _first_as(25, "SPECIES_EEVEE", "SPECIES_JOLTEON")]            # a stone: any level
+check("a late catch evolves a level at a time, from the level after it is caught",
+      _firsts == [[0, 41], [0, 35], [0, 56, 57], [0, 0]], str(_firsts))
 
 # By the League nobody is still waiting to evolve (evo_timing.HOLD_BY): a Rhyhorn held for
 # a move it learns at 52 would fight there in its weaker form.
@@ -3206,6 +3336,21 @@ check("the budget rescue wins back a fight by paying for its copy first",
       " 1 rescue(s), 0 section(s) lost to money" in _said and not _won[16]["unanswered"]
       and [m["moves"][0]["name"] for st in _two for m in _won[st]["team"]] == ["Ice Beam", "Tackle", "Thunderbolt"],
       _said.strip())
+# A stone comes before the rescue's copy too. Jolteon's Thunderstone (¥2,100) leaves section
+# 16 short of either ¥80,000 TM, so paying for Ice Beam first can't win the fight back: the
+# try is dropped with the stone bought, where it once took the stone's money and stopped the build.
+_JOLT = "SPECIES_JOLTEON"
+_stone = {16: [(_LAX, "MOVE_ICE_BEAM", 1), (_JOLT, "MOVE_THUNDERBOLT", 9)], 26: [(_JOLT, "MOVE_THUNDERBOLT", 9)]}
+try:
+    _won, _said = _settled(_stone, (16, _LAX))
+except SystemExit as _e:
+    _won, _said = None, str(_e)
+_stone_rows = EC.bills(graph, _routej, _eco_sup, "Squirtle", _keyed(_won))[0] if _won else []
+check("a budget rescue never takes the money of an evolution stone",
+      " rescue(s), 1 section(s) lost to money" in _said and _won[16]["unanswered"] == 1
+      and [(r["what"], [a[-1] for a in r["at"]]) for r in _stone_rows] == [("Thunderstone", [EC.BUY])]
+      and not _bought_back(_keyed(_won), "Squirtle"),
+      f"{_said.strip()} {[(r['what'], r['at']) for r in _stone_rows]}")
 # Shadow Ball costs ¥90,000 and section 15 comes before that is earned: no rescue can help
 _won, _said = _settled({15: [(_LAX, "MOVE_SHADOW_BALL", 1)]}, (15, _LAX))
 check("a fight no money could win back stays marked, and passes the money-cost guard",
@@ -3335,17 +3480,67 @@ check("every fight step carries a consistent danger reading",
           for w, o, f in _steps),
       f"{sum(1 for w, o, f in _steps if o and w < 100)} OHKO flags under 100% of HP")
 
-def _danger_tier(u, f, ok, cf):
-    return 3 if (u or f) else 2 if ok else 1 if cf else 0
+import compact as _CP      # the thin-margin rule the packer counts with
+def _danger_tier(u, f, ok, cf, tm):
+    return 3 if (u or f) else 2 if ok else 1 if (cf or tm) else 0
 _bad_legs = []
 for leg in _all_legs(_pl):
     ohko = sum(1 for lg in leg.get("log", []) for s in lg[4] if s[15])
+    thin = sum(1 for lg in leg.get("log", []) for s in lg[4] if _CP.thin_margin(s))
     if (leg.get("dg", 0) != _danger_tier(leg.get("u", 0), leg.get("f", 0),
-                                         leg.get("ok", 0), leg.get("cf", 0))
-            or ohko != leg.get("ok", 0)):
+                                         leg.get("ok", 0), leg.get("cf", 0),
+                                         leg.get("tm", 0))
+            or ohko != leg.get("ok", 0) or thin != leg.get("tm", 0)):
         _bad_legs.append(leg.get("ti"))
-check("each leg's danger tier matches its OHKO / faint / close counts",
+check("each leg's danger tier matches its OHKO / faint / thin-margin / close counts",
       not _bad_legs, f"{len(_bad_legs)} legs mismatch")
+
+# A plan is drawn on typical damage rolls (sections.run_section), so a member that a
+# fight leaves standing with no more HP than the foe's top roll -- or under
+# compact.THIN_HP_PCT -- is one critical hit or one missed turn from fainting. The
+# page warns on exactly those steps (its stepRisk reads the packed hpLeft/worstTaken),
+# so every such step the solve logged against a trainer has to reach the payload with
+# the numbers that trip the warning; this recounts them from sections.json itself.
+def _thin_logged(x):
+    return (x.get("by") is not None and not x.get("faint") and not x.get("ohkoRisk")
+            and (x.get("hpLeft", 0) > 0 or x.get("worstTaken", 0) > 0)
+            and (x.get("hpLeft", 0) <= _CP.THIN_HP_PCT
+                 or x.get("hpLeft", 0) <= x.get("worstTaken", 0)))
+_tm_bad, _tm_n = [], 0
+for _tm_mode, _tm_by in _pl.get("sections", {}).items():
+    for _tm_starter, _tm_per in _tm_by.items():
+        for _tm_st, _tm_sec in _tm_per.items():
+            _tm_raw = (_raw_secs.get(_tm_mode, {}).get(_tm_starter, {}) or {}).get(_tm_st)
+            if not _tm_sec or not _tm_raw: continue
+            _tm_want = sum(1 for l in _tm_raw["log"] if l["kind"] != "wild"
+                           for x in l["steps"] if _thin_logged(x))
+            _tm_got = sum(1 for leg in _tm_sec.get("legs", []) for lg in leg.get("log", [])
+                          if _pool[lg[2]] != "wild" for s in lg[4] if _CP.thin_margin(s))
+            _tm_n += _tm_want
+            if _tm_want != _tm_got:
+                _tm_bad.append((_tm_mode, _tm_starter, _tm_st, _tm_want, _tm_got))
+check("every thin-margin step the solve logged is flagged in the payload",
+      _tm_n > 0 and not _tm_bad, f"{len(_tm_bad)} sections differ: {_tm_bad[:3]}")
+
+# The fight card words a mid-fight handover from the packed steps (who starts, the
+# HP the foe is left on, who finishes, and the free hit a switch gives the foe). That
+# wording holds only if a handover step (handover=13) follows a step against the same
+# foe by a different Pokemon that left it standing (foeHpLeft=18 > 0), and comes in
+# either on a switch turn (switched=7) or for a member that fainted (faint=16).
+_ho_bad, _ho_n = [], 0
+for leg in _all_legs(_pl):
+    for lg in leg.get("log", []):
+        if _pool[lg[2]] == "wild": continue
+        for _ho_i, s in enumerate(lg[4]):
+            if not s[13] or s[2] == -1: continue
+            _ho_n += 1
+            _ho_p = lg[4][_ho_i - 1] if _ho_i else None
+            if (_ho_p is None or _ho_p[0] != s[0] or _ho_p[1] != s[1] or _ho_p[18] <= 0
+                    or not (s[7] or _ho_p[16])
+                    or (_ho_p[2] == s[2] and not _ho_p[16])):
+                _ho_bad.append((_pool[lg[0]], _pool[s[0]], _pool[s[2]]))
+check("every mid-fight handover follows a lead that left the foe standing",
+      _ho_n > 0 and not _ho_bad, f"{len(_ho_bad)} of {_ho_n}: {_ho_bad[:3]}")
 
 # ------------------------------------------------------------------ level targets
 # The app frames each gym (and the League) as a no-grind level target; because
@@ -3772,6 +3967,31 @@ _tpl = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "app_templa
 _shared = re.findall(r"""["'`]lgmax-(?:ui|done|play|dex|ts|sync-key)["'`]""", _tpl)
 check("the app reads and writes per-playthrough fields only through runGet/runSet",
       not _shared, str(_shared))
+
+# The walk back to a PC (pc_walk.py) is priced by the grind simulator's own clock, and a
+# section's recorded walk is the route's: the last town before it, retraced. Victory Road
+# is the case the rule exists for -- Route 23 leads into it and no PC comes before the
+# Indigo Plateau (data/maps/VictoryRoad_*/map.json has no Pokemon Center warp).
+import pc_walk as _PW
+check("a step of the walk back to a PC is priced by the grind simulator's clock",
+      (_PW.SEC_PER_STEP, _PW.SEC_PER_TURN) == (_TR.SEC_PER_STEP, _TR.SEC_PER_TURN))
+_vr = next((st["stage"] for st in _SEC._route_stages()
+            if st["steps"] and st["steps"][0]["map"].startswith("VictoryRoad")), None)
+_vr_walk = _SEC.pc_detour(_vr) if _vr is not None else None
+check("a party change before Victory Road's fights costs the walk from Viridian City",
+      bool(_vr_walk) and _vr_walk.town == "ViridianCity" and _vr_walk.fights and _vr_walk.turns > 0,
+      str(_vr_walk))
+_bad_walk = []
+for run, per in secs.items():
+    for stg, sec in per.items():
+        w = (sec or {}).get("pcWalk")
+        if not w: continue
+        d = _SEC.pc_detour(int(stg))
+        if (run.startswith("core") or sec.get("objective") != "training" or not d
+                or (w["turns"], w["steps"], w["town"]) != (d.turns, d.steps, d.town)):
+            _bad_walk.append((run, stg, w))
+check("a section billed a walk back to a PC is billed the route's own walk, maximalist only",
+      not _bad_walk, str(_bad_walk[:5]))
 
 print()
 if fails:

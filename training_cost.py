@@ -105,7 +105,10 @@ def use_route_handover(route, avail):
     route may also catch a later form for the Pokedex -- LeafGreen's section 19 fishes a
     4% Kingler a few stops after its Krabby -- but the party member is the first one,
     trained up and evolved (the guide's party lines follow that one: strip.held), so a
-    fielded Kingler owes the Krabby's grind, not a wild Kingler's. Opt-in like
+    fielded Kingler owes the Krabby's grind, not a wild Kingler's. Where that one stop
+    lists two forms, standin.caught_as says which the later ones grew from (the rule the
+    page's party lines go by too), and each form the stop gives is its own catch:
+    Diglett's Cave gives a Dugtrio beside the Diglett. Opt-in like
     progression.use_evo_timing: the grind simulator runs before the route exists."""
     import standin, field_moves as FM
     names = {v["name"]: k for k, v in E.SPECIES.items()}
@@ -116,6 +119,11 @@ def use_route_handover(route, avail):
         first = names[n] if n else root
         _FIRST.update({sp: first for sp in C.line_members(root) if C.evolves_into(first, sp)})
     return dict(_FIRST)
+
+def first_form(species):
+    """The form this species' bill starts from (use_route_handover): itself, where the
+    route hands over no earlier one first."""
+    return _FIRST.get(species, species)
 
 def obtained_level(species, avail, _seen=None):
     """The level the run first holds this species at (see the module doc)."""
@@ -140,6 +148,62 @@ def obtained_level(species, avail, _seen=None):
     if species in _LEVELS:
         return _LEVELS[species]
     return 5
+
+def _caught_form(species, avail):
+    """The form of `species`'s line the run catches or is given: the one the route hands
+    over first (use_route_handover), else the base its evolution record leads back to."""
+    if species in _FIRST: return _FIRST[species]
+    seen = {species}
+    while (avail.get(species) or {}).get("kind") == "evolution":
+        species = avail[species].get("from")
+        if species is None or species in seen: break
+        seen.add(species)
+    return species
+
+def first_level_as(species, avail):
+    """The lowest level the run's own Pokemon can be `species` at, or 0 where no level-up
+    evolution lies between the form it is caught in and this one.
+
+    A LEVEL evolution is only tried on gaining a level (GetEvolutionTargetSpecies,
+    EVO_MODE_NORMAL, src/pokemon.c, called from the level-up paths alone), one form at a
+    time. So a Koffing caught at 40, past its 35, is a Koffing until 41, and a Dratini
+    caught at 55 is a Dragonair at 56 and a Dragonite at 57. The catch level is
+    obtained_level's, the top of a wild range: the guide names no level to catch at, so a
+    form it shows has to be one the highest catch can have become."""
+    base = _caught_form(species, avail)
+    if not base or base == species or base not in E.SPECIES: return 0
+    forms = [species]
+    while forms[0] != base:
+        pre = _pre_evo(forms[0])
+        if pre is None: return 0          # not below it in the line: caught as it is
+        forms.insert(0, pre)
+    reached, levelled = obtained_level(base, avail), False
+    for frm, to in zip(forms, forms[1:]):
+        ev = next(e for e in E.EVOS[frm] if e["to"] == to)
+        if ev.get("method") == "LEVEL" and isinstance(ev.get("param"), int):
+            reached = max(P.evolve_level(frm, to, ev["param"]), reached + 1)
+            levelled = True
+    return reached if levelled else 0
+
+def evolved_by(species, level, avail):
+    """Whether the run's own Pokemon can be `species` at `level` (see first_level_as)."""
+    return level >= first_level_as(species, avail)
+
+def _levels_into_held(species, level, avail):
+    """Whether a LEVEL evolution of `species` is a form the run's own one can be at `level`."""
+    return any(e.get("method") == "LEVEL" and evolved_by(e["to"], level, avail)
+               for e in E.EVOS.get(species, []))
+
+def outgrown(species, stage, level, avail):
+    """constraints.outgrown for a party at `level`: the evolved form being reachable by
+    this section doesn't make the run's own one it. A Koffing caught at 40 is still the
+    form held in a section fought at 40."""
+    return C.outgrown(species, stage, avail) and _levels_into_held(species, level, avail)
+
+def level_evolved(species, level, avail):
+    """progression.level_evolved for the run's own Pokemon: past the evolution level,
+    and a level above its catch."""
+    return P.level_evolved(species, level, avail) and _levels_into_held(species, level, avail)
 
 def exp_factor(species, avail):
     return TRADED_EXP if (avail.get(species) or {}).get("kind") == "ingame_trade" else 1.0

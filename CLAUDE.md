@@ -97,6 +97,10 @@ JSON in `data/`. `tour.py` runs before `sections.py`, so `sections.py` may read 
   stay a veto (pricing them in turns caused wipes); a stage that wipes is re-solved ranking by
   battles alone (`_solve_run`'s fallback). Pass 1 always runs the fewest-turns rule, so the
   one-time choices (fossil, Eevee, TM owners) never drift with the party objective.
+  The maximalist solve also bills the walk back to a PC (`pc_walk.py`, `sections.pc_detour`,
+  section field `pcWalk`): once per section, when more newcomers are needed before the
+  section's first PC than the last party left seats free. It is `strip.swap_at`'s GO_BACK
+  rule read before the solve; flights and the core approach are not billed.
 - **Two approaches, one curve each.** The guide ships the maximalist solve (every section's
   best party, on the shared curve) and the **core approach** (`core.py`, sections.py pass 3,
   `sections.json["core"]["options"]`, payload `coreOptions`, the app's Approach picker + "Pick
@@ -179,6 +183,12 @@ JSON in `data/`. `tour.py` runs before `sections.py`, so `sections.py` may read 
 - **Nothing fights before the route hands it over.** An in-game trade waits for the Pokémon it asks
   for (`progression.trade_availability`), and `sections.line_joins` gives the trainer ordinal of the
   first stop (catch, gift, trade, fossil lab) that hands a line over, read from `data/route.json`.
+  A catch that finds six along goes to the PC until the walk's next one (`sections.crowds`,
+  `finds_full`; `verify.py` uses the same function): along are the members in hand at that stop,
+  whatever else was handed over since the last PC and, before the stage's first PC, the party the
+  last section ended with (`optimize.PARTY`, per-run state that travels with `O.memory()`). A stop
+  that lists two forms of a line hands over the one `standin.caught_as` says, for the bill and the
+  page alike.
 - **Game Corner TMs are a store** (`tms.GAME_CORNER_STORE`): the prize room sets no flag, so
   Thunderbolt, Ice Beam, Flamethrower, Shadow Ball and Iron Tail are unlimited from Celadon;
   `economy.py` prices each copy. A section buys one only if it uses it (`drop_idle_buys`): the freed

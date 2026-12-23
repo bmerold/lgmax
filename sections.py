@@ -33,6 +33,7 @@ import measure as MEAS
 import tactics as TAC
 import route_order as R
 import training_cost as TC
+import pc_walk as PW
 
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
 _MAX_STAGE = max(s["id"] for s in P.STAGES)
@@ -182,12 +183,25 @@ def _segment_tiles(a, b):
     elif (x0, y0) != (x1, y1):     # diagonal corner artifact: just the endpoint
         yield (x1, y1)
 
-def _stage_walk_encounters(route_steps, info):
+def _stop_starts_battle(stop):
+    """Does this route stop end in a battle? Trainers and catches do by kind; an
+    event or scripted stop does when the script on its tile starts one (Snorlax, the
+    birds, the Ghost Marowak, Lostelle's Hypno)."""
+    if stop.get("kind") in ("trainer", "catch"): return True
+    # an item can share the tile (the Leftovers under Route 12's Snorlax): only the
+    # stop that runs the script counts
+    at = stop.get("at") if stop.get("kind") in ("event", "scripted") else None
+    return bool(at) and W.script_battle_at(stop.get("map"), at[0], at[1])
+
+def _stage_walk_encounters(route_steps, info, has_bike=False):
     """(tiles entered, encounter tiles entered, expected wild battles) per map over
-    a section's walk, in order. The game restarts its encounter cooldown on every map
-    load and battle (RestartWildEncounterImmunitySteps), so the state starts fresh
-    on each map change and after each trainer or catch stop; the tile underfoot
-    carries over."""
+    a section's walk, in order, and whether the Bicycle is in the Bag at its end.
+    The game restarts its encounter cooldown on every map load and battle
+    (RestartWildEncounterImmunitySteps), so the state starts fresh on each map
+    change and after each stop that starts a battle; the tile underfoot carries
+    over. Once the route has the Bicycle (`has_bike`, or the Bike Shop stop on the
+    way) every walk on a map that allows cycling is taken as ridden -- it is the
+    faster way to cover the ground -- and rolls at the Bicycle's lower rate."""
     import collections as _c
     steps, enc, wild = _c.defaultdict(int), _c.defaultdict(int), _c.defaultdict(float)
     dist, prev, here = None, None, None
@@ -202,11 +216,13 @@ def _stage_walk_encounters(route_steps, info):
             steps[mp] += len(tiles); enc[mp] += sum(e for _, e in tiles)
             rate = (info.get(mp) or {}).get("rate")
             if rate:
-                n, dist, _ = W.walk_encounters(tiles, rate, dist, prev)
+                n, dist, _ = W.walk_encounters(tiles, rate, dist, prev,
+                                               riding=has_bike and W.allows_cycling(mp))
                 wild[mp] += n
             if tiles: prev = tiles[-1][0]
-        if s2.get("kind") in ("trainer", "catch"): dist = W.FRESH   # it ended in a battle
-    return steps, enc, wild
+        if _stop_starts_battle(s2): dist = W.FRESH
+        if s2.get("kind") == "event" and W.hands_over_bicycle(s2.get("map")): has_bike = True
+    return steps, enc, wild, has_bike
 
 def route_wild_load():
     """Wild battles per section, counted from the ACTUAL route walk rather
@@ -220,14 +236,14 @@ def route_wild_load():
     for maps in W.section_wild_load().values():
         for m in maps: info[m["map"]] = m
     rt = json.load(open(rp))
-    out = {}
+    out, has_bike = {}, False       # the Bicycle stays in the Bag from stage to stage
     for st in rt["stages"]:
         stage = st["stage"]
         # Count the tiles the path actually ENTERS that are encounter ground
         # (grass/cave), not the whole map's grass share applied to every step --
         # otherwise a route that skirts the grass (Cycling Road, a road across
         # Route 13) is charged wild battles it never fights.
-        steps, enc, wild = _stage_walk_encounters(st["steps"], info)
+        steps, enc, wild, has_bike = _stage_walk_encounters(st["steps"], info, has_bike)
         entries = []
         for mp, battles in wild.items():
             m = info.get(mp)
@@ -463,6 +479,20 @@ def first_flights():
             if at is not None: _FIRST_FLIGHTS[st["stage"]] = at
     return _FIRST_FLIGHTS
 
+_PC_DETOURS = {}
+def pc_detour(stage):
+    """pc_walk.Detour for a section: the walk back to the last town's PC that a party
+    owes when somebody new to it is needed before the section's first PC, or None.
+    Route facts only, the same for every starter."""
+    if stage not in _PC_DETOURS:
+        import field_moves as FM
+        steps = {st["stage"]: st["steps"] for st in _route_stages()}
+        before = [s for st in sorted(steps) if st < stage for s in steps[st]]
+        flown = any(st < stage for st in first_flights())
+        _PC_DETOURS[stage] = PW.detour(steps[stage], before, pc_on_walk, R.battle_key,
+                                       FM.used, flown) if stage in steps else None
+    return _PC_DETOURS[stage]
+
 def flies_in_hand(species, stage, avail):
     """Is this line in hand for the section's first flight? Section 26 of FireRed flies
     to Cinnabar first, and the Aerodactyl revived there can't be the one that flew."""
@@ -525,48 +555,87 @@ def teleport_stages():
 _CROWDS = None
 def crowds(avail):
     """stage -> {line root: (the other lines handed over since the walk's last PC before
-    this line's own stop, the trainer ordinal of the walk's next PC or NO_PC)}.
+    this line's own stop, the trainer ordinal of the walk's next PC or NO_PC, the lines
+    this stage hands over at that stop or later, whether the stage has passed no PC yet)}.
     A catch made with six along goes to the PC (GiveMonToPlayer falls through to
     SendMonToPC once the party is full, src/pokemon.c), and only a PC brings it out:
     LeafGreen's Route 12 wakes Snorlax seven stops before its Venonat, with no Center
-    between, so a party of five that keeps the Snorlax has no room for the Venonat."""
+    between, so a party of five that keeps the Snorlax has no room for the Venonat.
+    Before a stage's first PC the party is still the one the last section ended with
+    (finds_full's `carried`), and the lines listed go back to the last PC of the stages
+    before."""
     global _CROWDS
     if _CROWDS is not None: return _CROWDS
     _CROWDS = defaultdict(dict)
     steps = {st["stage"]: st["steps"] for st in _route_stages()}
     got = handed_stops(avail)
+    pcs = {stage: [i for i, x in enumerate(walk) if pc_on_walk(x)] for stage, walk in steps.items()}
+    def tail(stage):
+        """The lines handed over after the last PC of the stages before this one."""
+        out = []
+        for s in sorted((s for s in steps if s < stage), reverse=True):
+            last = pcs[s][-1] if pcs[s] else 0
+            out += [r for r, where in got.items() if where[0] == s and where[1] >= last]
+            if pcs[s]: break
+        return out
     for root, (stage, at) in got.items():
         walk = steps[stage]
         if pc_on_walk(walk[at]): continue            # the PC is passed on the way to it
-        since = max((i for i in range(at) if pc_on_walk(walk[i])), default=0)
+        before = [i for i in pcs[stage] if i < at]
+        since = before[-1] if before else 0
         # a line counts where the walk first hands it over: a later stop that lists it
         # again is a catch already made
-        others = tuple(sorted(r for r, where in got.items()
-                              if r != root and where[0] == stage and since <= where[1] < at))
-        nxt = next((i for i in range(at + 1, len(walk)) if pc_on_walk(walk[i])), None)
-        if others:
-            _CROWDS[stage][root] = (others, NO_PC if nxt is None
-                                    else sum(x["kind"] == "trainer" for x in walk[:nxt]))
+        here = {r: where[1] for r, where in got.items() if r != root and where[0] == stage}
+        others = [r for r, i in here.items() if since <= i < at] + ([] if before else tail(stage))
+        nxt = next((i for i in pcs[stage] if i > at), None)
+        if others or not before:
+            _CROWDS[stage][root] = (
+                tuple(sorted(others)),
+                NO_PC if nxt is None else sum(x["kind"] == "trainer" for x in walk[:nxt]),
+                tuple(sorted(r for r, i in here.items() if i >= at)), not before)
     return _CROWDS
+
+def finds_full(crowd, root, team, carried):
+    """Does the stop that hands this line over find six along, so that the catch goes to
+    the PC? `crowd` is its crowds() record, `team` the line roots of the section's party
+    and `carried` those of the party the last section ended with. Along are the members
+    in hand by that stop (not the ones the walk hands over later), whatever else the walk
+    handed over since its last PC, and, before the stage's first PC, the party carried in:
+    nothing has been put away since."""
+    others, _until, later, no_pc = crowd
+    along = {r for r in team if r != root and r not in later} | set(others)
+    return len(along | set(carried) if no_pc else along) >= PARTY_SIZE
+
+def party_out(stage, team, carried, avail):
+    """The line roots along as a section ends, for the next one's `carried`: its party,
+    less a catch still in the PC because the walk passed none after the stop that found
+    six along. A stage that passes no PC at all has put nobody away either."""
+    crowd = crowds(avail).get(stage) or {}
+    out = {r for r in team
+           if not ((c := crowd.get(r)) and c[1] == NO_PC and finds_full(c, r, team, carried))}
+    if not any(pc_on_walk(x) for st in _route_stages() if st["stage"] == stage for x in st["steps"]):
+        out |= set(carried)
+    return out
 
 PARTY_SIZE = 6       # include/constants/global.h (standin.PARTY_SIZE)
 NO_PC = 10 ** 6      # a trainer ordinal no section reaches: no PC left on this stage's walk
 CROWD = {}       # line root -> crowds()' record for this section
+CARRIED = set()  # line roots of the party the section starts with (optimize.PARTY)
 def has_room(m, team, trainers_seen):
-    """Is this member along for the fight, not sent to the PC by a full party? The party
-    it joins is the rest of `team` plus whatever else the walk handed over since its last
-    PC; past the walk's next PC the player has made the room."""
-    crowd = CROWD.get(C.line_root(m.species))
+    """Is this member along for the fight, not sent to the PC by a full party? Past the
+    walk's next PC the player has made the room."""
+    root = C.line_root(m.species)
+    crowd = CROWD.get(root)
     if not crowd or trainers_seen >= crowd[1]: return True
-    mine = {C.line_root(x.species) for x in team}
-    return len(team) - 1 + sum(r not in mine for r in crowd[0]) < PARTY_SIZE
+    return not finds_full(crowd, root, {C.line_root(x.species) for x in team}, CARRIED)
 
 JOIN_AT = {}     # species const -> trainer ordinal it becomes usable at, this section
 MOVE_JOIN = {}   # move const -> trainer ordinal its TM is picked up at, this section
 MOVE_LOCKED = set()   # of MOVE_JOIN, the moves not yet held at the current battle
 def set_join_at(stage, avail):
-    JOIN_AT.clear(); CROWD.clear()
+    JOIN_AT.clear(); CROWD.clear(); CARRIED.clear()
     CROWD.update(crowds(avail).get(stage) or {})
+    CARRIED.update(O.PARTY)
     MOVE_JOIN.clear(); MOVE_LOCKED.clear()
     MOVE_JOIN.update(tm_joins().get(stage) or {})
     for root, j in line_joins(avail).get(stage, {}).items():
@@ -978,9 +1047,13 @@ def reset_hm_held():
 
 _MOVE_CONST = {m["name"]: k for k, m in E.MOVES.items()}
 def remember_party(res):
-    """Carry a section's final party forward (optimize.remember_team)."""
+    """Carry a section's final party forward (optimize.remember_team), and who of it is
+    along as the next one starts. A section with no party changes nobody."""
     O.remember_team([(t["species"], t["level"], [_MOVE_CONST[m["name"]] for m in t["moves"]])
                      for t in res["team"]], res["stage"])
+    if res["team"]:
+        O.set_party(party_out(res["stage"], {C.line_root(t["species"]) for t in res["team"]},
+                              O.PARTY, _AVAIL_TABLE))
 
 REPEATABLE_TM = {}          # move const -> (item, stage the shop opens)
 def set_repeatable(supply):
@@ -1173,9 +1246,10 @@ def assign_hms(team, stage, level, badges, avail, opponents, starter,
                     if sp not in chosen and C.allowed(sp)
                     and sp not in NO_TEAM_SPECIES
                     and C.starter_of(sp) in (None, starter)
-                    and not C.outgrown(sp, stage, avail)
+                    and TC.evolved_by(sp, level, avail)
+                    and not TC.outgrown(sp, stage, level, avail)
                     # a core section is at the core's own level (see solve_section)
-                    and not (protected and P.level_evolved(sp, level, avail))]
+                    and not (protected and TC.level_evolved(sp, level, avail))]
         best, bestkey = None, None
         roots = set(held_roots) | {C.line_root(m.species) for m in extra}
         groups = set(held_groups) | {g for g in
@@ -1248,7 +1322,8 @@ def assign_hms(team, stage, level, badges, avail, opponents, starter,
                 if sp in chosen or not C.allowed(sp): continue
                 if sp in NO_TEAM_SPECIES: continue
                 if C.starter_of(sp) not in (None, starter): continue
-                if C.outgrown(sp, stage, avail): continue
+                if not TC.evolved_by(sp, level, avail): continue
+                if TC.outgrown(sp, stage, level, avail): continue
                 if not HM.can_learn(sp, mv) or not fits(sp, mv): continue
                 # same stone budget as the carrier step: a swapped-in body that is
                 # a Moon-Stone evolution still needs a stone the run has by now.
@@ -1387,6 +1462,36 @@ def route_catch_stages():
     _ROUTE_CATCH = out
     return out
 
+def _late_evolution(tgt, avail):
+    """The level a late catch's level-up evolution into `tgt` happens at, a level past
+    its catch (training_cost.first_level_as), or 0 where the evolution level decides."""
+    rec = avail.get(tgt) or {}
+    frm, param = rec.get("from"), rec.get("evoParam")
+    if rec.get("evoMethod") != "LEVEL" or not isinstance(param, int): return 0
+    first = TC.first_level_as(tgt, avail)
+    return first if first > P.evolve_level(frm, tgt, param) else 0
+
+def seat_late_evos(result, avail):
+    """Move a late catch's Pokedex evolution up to the section of this run that first
+    fields the evolved form. dex_evolutions places the row by the shared curve, but a
+    core levels by its own experience and may show its Weezing sections before that:
+    the row is where the page tells the player the Koffing has become one."""
+    by_name = {v["name"]: k for k, v in E.SPECIES.items()}
+    first = {}                      # form -> the section that first fields it, or a later form
+    for st in sorted(result, key=int):
+        for t in (result[st] or {}).get("team", []):
+            sp = t["species"]
+            while sp:
+                first.setdefault(sp, st); sp = TC._pre_evo(sp)
+    for st in sorted(result, key=int):
+        for r in list((result[st] or {}).get("dexEvos", [])):
+            to = first.get(by_name.get(r["to"]))
+            if to is None or int(to) >= int(st) or not _late_evolution(by_name[r["to"]], avail):
+                continue
+            # new lists: the rows of dex_evolutions are shared by every run
+            result[st]["dexEvos"] = [x for x in result[st]["dexEvos"] if x is not r]
+            result[to]["dexEvos"] = sorted(result[to].get("dexEvos", []) + [r], key=lambda x: x["to"])
+
 _DEX_EVOS = None
 def dex_evolutions(avail):
     """stage -> [rows] of caught Pokémon that first fill a new Pokédex entry by
@@ -1406,9 +1511,16 @@ def dex_evolutions(avail):
         tname = E.SPECIES[tgt]["name"]
         hold = rec.get("holdTo")
         hold_mv = E.MOVES.get(rec.get("holdMove"), {}).get("name") if hold else None
+        # the level the run's own one can first be this form at, past the evolution
+        # level when it is caught at or above it (training_cost.first_level_as)
+        late = _late_evolution(tgt, avail)
         if meth and meth.startswith("LEVEL"):
             lv = param if isinstance(param, int) else None
             how = f"level it to {lv}" if lv else "level it up"
+            if late:
+                # the catch can be below the evolution level too (a wild range's bottom), so
+                # both cases are worded
+                how = f"level it to {lv} (caught at L{lv} or above, it evolves on its next level-up)"
             note = None
             if hold:
                 # the timing plan holds this one back for a move (evo_timing.py)
@@ -1476,6 +1588,11 @@ def dex_evolutions(avail):
             bs = rc if bs is None else max(bs, rc)
         if bs is not None and bs >= disp and bs + 1 <= _MAX_STAGE:
             disp = bs + 1
+        # a late catch is still its base while the sections are fought at or below its
+        # catch level, and the parties field it as that (solve_section's candidates):
+        # the row waits for the section whose level it evolves at
+        if late:
+            disp = max(disp, P._stage_reaching_level(None, late, disp) or disp)
         out[disp].append({"from": fname, "to": tname, "how": how, "note": note})
     for st in out: out[st].sort(key=lambda r: r["to"])
     _DEX_EVOS = dict(out)
@@ -1490,6 +1607,7 @@ def price_dex_evos(result, avail):
     Metapod -> Butterfree) is one mon raised up its chain, so each row pays only
     the levels past the previous one. Stones, trades and friendship cost no XP,
     unless the timing plan holds one until a move's level."""
+    seat_late_evos(result, avail)
     by_name = {v["name"]: k for k, v in E.SPECIES.items()}
     fielded = {t["species"] for sec in result.values() if sec for t in sec.get("team", [])}
     reached = set()
@@ -1511,6 +1629,8 @@ def price_dex_evos(result, avail):
                 lv = rec["holdTo"]
             elif str(rec.get("evoMethod", "")).startswith("LEVEL"):
                 lv = rec.get("evoParam")
+                if isinstance(lv, int):      # a late catch evolves a level past its catch
+                    lv = max(lv, TC.first_level_as(tgt, avail))
             else:
                 lv = None
             if tgt in reached or not frm or not isinstance(lv, int):
@@ -2530,10 +2650,14 @@ class Objective:
     to bring in -- and cheapest at the earliest stage it starts serving, when its
     level (and so its grind) is lowest. `weight` 0 ranks exactly as the
     fewest-turns rule (the wipe fallback in _solve_run) while the bill is still
-    tracked and reported."""
+    tracked and reported.
+
+    `detour` (pc_walk.Detour, the maximalist solve only) adds the walk back to a PC
+    where the party can't be changed on the way: see `walk`."""
     def __init__(self, stage=None, level=None, avail=None, roster=None, plan=None,
-                 weight=1.0, levels=None):
+                 weight=1.0, levels=None, detour=None):
         self.active = roster is not None
+        self.detour = detour if self.active else None
         self.stage, self.level, self.avail = stage, level, avail
         self.levels = levels or {}     # species fielded at their own level
         self.roster, self.plan, self.weight = roster, plan or {}, weight
@@ -2550,11 +2674,30 @@ class Objective:
     def bill(self, team):
         return sum(self.member(m.species) for m in team)
 
-    def total(self, res, team):
-        return res["turns"] + self.bill(team)
+    def stored(self, team):
+        """The party's line roots that are in the PC as the section starts: handed over
+        in an earlier section (one caught on the way is simply in the party) and not
+        in the party the last section fielded (Roster.kept, as the training bill)."""
+        handed = handed_stops(self.avail)
+        return {r for r in (C.line_root(m.species) for m in team)
+                if r not in self.roster.kept and r in handed and handed[r][0] < self.stage}
 
-    def score(self, res, team):
-        return (res["failed"], res["faints"], round(self.total(res, team), 2))
+    def walk(self, res, team, hm_plan=None):
+        """Turns of walking back to a PC this party owes (pc_walk.owed): its fights
+        before the section's first PC are read from the simulated log, its field-move
+        carriers from `hm_plan` once assign_hms has placed them."""
+        if not self.detour: return 0.0
+        carriers = {p["move"]: C.line_root(p["species"]) for p in hm_plan or () if p.get("species")}
+        return PW.owed(self.detour, self.stored(team), res["log"], R.battle_key, C.line_root,
+                       carriers, seats=max(0, PARTY_SIZE - len(self.roster.kept)))
+
+    def total(self, res, team, hm_plan=None):
+        # the walk is this section's own cost, so no look-ahead spreads it; `weight` 0
+        # (the wipe fallback) drops it from the ranking with the bill, still reported
+        return res["turns"] + self.bill(team) + min(1.0, self.weight) * self.walk(res, team, hm_plan)
+
+    def score(self, res, team, hm_plan=None):
+        return (res["failed"], res["faints"], round(self.total(res, team, hm_plan), 2))
 
 TURNS_ONLY = Objective()
 
@@ -2653,6 +2796,12 @@ def training_bill(team, level, avail, roster, levels=None):
             out.append(training_row(m.species, m.name, frm, to, t, back, avail))
     return out
 
+def pc_walk_bill(obj, res, team, hm_plan):
+    """The chosen party's walk back to a PC, for the guide and the verify guard."""
+    if not obj.walk(res, team, hm_plan): return None
+    d = obj.detour
+    return {"turns": d.turns, "steps": d.steps, "town": d.town}
+
 def pick_key(res, sp, obj=TURNS_ONLY, team=()):
     """Ordering for 'which Pokemon should join the party next' (obj.score, then
     the HP and familiarity tie-breaks)."""
@@ -2660,8 +2809,8 @@ def pick_key(res, sp, obj=TURNS_ONLY, team=()):
             round(res.get("hpLost", 0.0), 3), -USAGE.get(sp, 0),
             E.SPECIES[sp]["name"])
 
-def score(res, obj=TURNS_ONLY, team=()):
-    return obj.score(res, team)
+def score(res, obj=TURNS_ONLY, team=(), hm_plan=None):
+    return obj.score(res, team, hm_plan)
 
 # ------------------------------------------------------------------ solve one section
 SCARCE = {}       # move const -> supply record; filled in from tms.py
@@ -3018,7 +3167,8 @@ def replay_key(z):
     """Everything a seeded replay of the solve in `z` (LAST_SOLVE) reads: each member's
     Pokemon, moves, pool and obedience, the battles and the foes in them, badges, heals,
     the HP/PP carried in, and the section's join state (who and which TM moves arrive
-    partway, set_join_at). Two solves with the same key replay identically."""
+    partway, set_join_at; the party carried in where a catch can find it full). Two
+    solves with the same key replay identically."""
     def canon(x):
         if isinstance(x, dict): return tuple(sorted((str(k), canon(v)) for k, v in x.items()))
         if isinstance(x, (list, tuple, set, frozenset)):
@@ -3031,7 +3181,8 @@ def replay_key(z):
                        o.get("ability"), o.get("item")) for o in e.get("_mons", [])])
                     for e in z["battles"]],
         "badges": z["badges"], "heal": z["heal_idx"], "carry": z["carry"],
-        "stage": z["stage"], "join": JOIN_AT, "crowd": CROWD, "moveJoin": MOVE_JOIN})
+        "stage": z["stage"], "join": JOIN_AT, "crowd": CROWD, "moveJoin": MOVE_JOIN,
+        "carried": CARRIED if any(c[3] for c in CROWD.values()) else None})
 
 def solve_section(*args, levelling=None, **kw):
     """One section's party (_solve_section). `levelling` (core.FightLevels) has the
@@ -3150,7 +3301,10 @@ def _solve_section(stage, encs, starter, avail, tm_value=None, carry=None, moon_
     cands = [sp for sp in O.candidates(stage)
              if C.starter_of(sp) in (None, starter) and C.allowed(sp)
              and sp not in NO_TEAM_SPECIES
-             and not C.outgrown(sp, stage, avail)
+             # the form the run's own one is at this level: an evolved form its catch
+             # can't have levelled into yet gives way to the one before it
+             and TC.evolved_by(sp, level, avail)
+             and not TC.outgrown(sp, stage, level, avail)
              and moon_ok(sp, stage, moon_used)]
     core = list(core or [])
     protected = frozenset(core)
@@ -3160,7 +3314,7 @@ def _solve_section(stage, encs, starter, avail, tm_value=None, carry=None, moon_
         # specialist is held in the form THAT level gives: one that would have
         # levelled into its next form by now is not offered
         cands = ([sp for sp in cands if C.line_root(sp) not in core_roots
-                  and not P.level_evolved(sp, level, avail)]
+                  and not TC.level_evolved(sp, level, avail)]
                  if specialists else [])
     # everything this solve's result depends on beyond the code itself
     MEAS.note("section", (stage, level, sorted(cands), [b["id"] for b in battles],
@@ -3204,7 +3358,9 @@ def _solve_section(stage, encs, starter, avail, tm_value=None, carry=None, moon_
             mvs = league_moveset(pm, mvs, stage, opponents, badges)
         members[sp] = (pm, mvs, pool, obey_factor(sp, lv, badges, avail))
 
-    obj = Objective(stage, level, avail, train_roster, plan, bill_weight, own)
+    # the core approach keeps its six whatever the walk (out of scope for pc_walk)
+    obj = Objective(stage, level, avail, train_roster, plan, bill_weight, own,
+                    detour=None if core else pc_detour(stage))
 
     # ---- greedy team build (a core is seated first and never leaves)
     team = [Member(*members[sp]) for sp in core if sp in members]
@@ -3278,7 +3434,7 @@ def _solve_section(stage, encs, starter, avail, tm_value=None, carry=None, moon_
                                  helpers=hm_helpers)
         for m in extra:
             t.append(m); ch.append(m.species)
-        sc = score(run_section(t, battles, badges, heal_idx, carry=carry), obj, t)
+        sc = score(run_section(t, battles, badges, heal_idx, carry=carry), obj, t, plan)
         return t, ch, roots, groups, plan, sc, {k: set(v) for k, v in HM_HELD.items()}
 
     # The swap pass scores battles only, so it can trade away the one member that
@@ -3393,6 +3549,8 @@ def _solve_section(stage, encs, starter, avail, tm_value=None, carry=None, moon_
         "training": (training_bill(final["team"], level, avail, train_roster, own)
                      + (final["walk"].bills if final["walk"] else [])),
         **({"_walk": final["walk"]} if final["walk"] else {}),
+        # the walk back to a PC the chosen party was billed (pc_walk.py), or None
+        "pcWalk": pc_walk_bill(obj, final, team, hm_plan),
         "battles": len(trainer_battles),
         "noBattles": not trainer_battles,
         "wildBattles": len(wild_only),
@@ -3436,6 +3594,17 @@ def _solve_section(stage, encs, starter, avail, tm_value=None, carry=None, moon_
     }
 
 # ------------------------------------------------------------------ keep at level
+def held_form(root, stage, level, avail):
+    """constraints.form_at for a run at `level`: the most evolved form of the line the
+    run's own Pokemon can be by now (training_cost.first_level_as). A Koffing caught at
+    40 is kept in the PC as a Koffing, not as the Weezing the Mansion also has."""
+    have = [sp for sp in C.line_members(root)
+            if sp in avail and avail[sp]["stage"] <= stage and C.allowed(sp)
+            and TC.evolved_by(sp, level, avail) and not TC.outgrown(sp, stage, level, avail)]
+    return max(have, key=lambda sp: sum(E.SPECIES[sp][k] for k in (
+        "baseHP", "baseAttack", "baseDefense", "baseSpAttack", "baseSpDefense", "baseSpeed")),
+        default=None)
+
 def keep_lists(per_stage, avail):
     """For each section, the Pokemon a LATER section is going to want.
 
@@ -3481,11 +3650,13 @@ def keep_lists(per_stage, avail):
             # of the line that is reachable and allowed. Nothing to keep
             # levelled if the line is not obtainable yet at all.
             rw = avail.get(want_sp)
+            level = sec["level"]
             if (rw and rw["stage"] <= st and C.allowed(want_sp)
-                    and not C.outgrown(want_sp, st, avail)):
+                    and TC.evolved_by(want_sp, level, avail)
+                    and not TC.outgrown(want_sp, st, level, avail)):
                 now = want_sp
             else:
-                now = C.form_at(root, st, avail)
+                now = held_form(root, st, level, avail)
             if not now: continue
             keep.append({
                 "species": now, "name": E.SPECIES[now]["name"],
@@ -3835,6 +4006,7 @@ def run_cost(result):
     return (sum(sec.get("unanswered", 0) for sec in secs),
             sum(sec.get("faints", 0) for sec in secs),
             round(sum(sec.get("turns", 0.0) + sum(b["turns"] for b in sec.get("training", []))
+                      + (sec.get("pcWalk") or {}).get("turns", 0.0)
                       for sec in secs), 1))
 
 def _solve_all_stages(starter, tm_value):
@@ -3876,6 +4048,7 @@ def reset_solve_caches():
     _profile_cache.clear()
     _threat_cache.clear()
     _STOCK.clear()
+    _PC_DETOURS.clear()
     LAST_SOLVE.clear()
     _THROWS.clear()
     REPLAY_RATES.clear()
