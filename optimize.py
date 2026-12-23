@@ -51,6 +51,14 @@ FIELDED = {}
 BOUGHT = collections.Counter()
 # line root -> the level-up moves it has passed up: learnt by then, but not in the moveset
 FORGOT = {}
+# the line roots in the party as the last solved section ended: the next one starts with
+# them along until its walk passes a PC (sections.finds_full)
+PARTY = set()
+
+def set_party(roots):
+    """Record who is along as a section ends. Every pass does, the measuring ones too:
+    it is where the player stands, not a choice of the plan."""
+    PARTY.clear(); PARTY.update(roots)
 
 def remember_team(team, stage):
     """Record a solved section's party, [(species, level, moves)], for the sections
@@ -79,9 +87,10 @@ def remember_team(team, stage):
 def memory():
     """The record so far, to hand back to set_memory."""
     return (dict(TAUGHT), dict(FORM), dict(FORGOT), dict(KNOWN), dict(EVOLVED), dict(BOUGHT),
-            dict(FIELDED))
+            dict(FIELDED), frozenset(PARTY))
 
-def set_memory(taught=(), form=(), forgot=(), known=(), evolved=(), bought=(), fielded=()):
+def set_memory(taught=(), form=(), forgot=(), known=(), evolved=(), bought=(), fielded=(),
+               party=()):
     """Put the record back to an earlier point of the run (none starts a new one)."""
     TAUGHT.clear(); TAUGHT.update(taught)
     FORM.clear(); FORM.update(form)
@@ -90,6 +99,7 @@ def set_memory(taught=(), form=(), forgot=(), known=(), evolved=(), bought=(), f
     EVOLVED.clear(); EVOLVED.update(evolved)
     BOUGHT.clear(); BOUGHT.update(bought)
     FIELDED.clear(); FIELDED.update(fielded)
+    set_party(party)
     _pool_cache.clear()
 
 SHOP_TM = {}       # move -> the section a shop first sells its TM in

@@ -13,6 +13,7 @@ Like strip.py this only annotates a solved run: no level, party or battle change
 import collections, re
 import constraints as C
 import engine as E
+import field_moves as FM
 import standin
 import strip
 
@@ -162,9 +163,12 @@ class Run:
                 # a stop may list two forms of a line: the plan's is the one a stand-in's line names
                 said = {self.line(x[1]): self.pool[x[0]] for e in (row.get("si") or [0] * 12)[11] or []
                         if e[0] == k and e[1] for x in e[3]}
+                # else the one its seat names, or the one standin.caught_as says is raised
+                named = {self.line(p[0]): self.pool[p[6][1] if p[6] and p[6][1] != -1 else p[0]] for p in row["pp"]}
                 for n in receipts(step, self.names, self.picks):
                     r = C.line_root(self.names[n])
-                    main = self.got.get(r) == (s, i) and r not in got and said.get(r, n) == n
+                    mine = said.get(r) or FM.handed_as(step, r, self.names, self.picks, named.get(r)) or n
+                    main = self.got.get(r) == (s, i) and r not in got and mine == n
                     got[r if main else n] = Spare(r, n, main)
                 if give := GIVE.search(step["what"]):
                     # a spare the trade hands over leaves its slot to the one that comes back;

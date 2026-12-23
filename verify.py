@@ -1914,23 +1914,56 @@ check("no fight is answered by a Pokémon not yet caught at that point",
 # Nor one the game sent to the PC: a catch made with six along is stored
 # (GiveMonToPlayer -> SendMonToPC, src/pokemon.c) until the walk next passes a PC.
 # LeafGreen's Route 12 Venonat once fought straight after its catch in a party of
-# five that had woken and kept Snorlax seven stops earlier (sections.crowds).
+# five that had woken and kept Snorlax seven stops earlier (sections.crowds). The count
+# is the solver's own (sections.finds_full): the members in hand by that stop, and
+# before the stage's first PC the party the section before ended with.
 _no_room = []
 for run, per_stage in raw["sections"].items():
-    for stg, sec in per_stage.items():
-        _crowd = _SEC.crowds(av).get(int(stg)) if sec else None
-        if not _crowd: continue
+    _carried = set()
+    for stg in sorted(per_stage, key=int):
+        sec = per_stage[stg]
+        if not sec or not sec["team"]: continue
+        _crowd = _SEC.crowds(av).get(int(stg)) or {}
         _mine = {C.line_root(m["species"]) for m in sec["team"]}
         t = 0
-        for row in sec["log"]:
+        for row in sec["log"] if _crowd else []:
             if row["kind"] == "wild": continue
             for x in row["steps"]:
-                _c = _crowd.get(C.line_root(x["bySpecies"])) if x.get("bySpecies") else None
-                if _c and t < _c[1] and len(_mine) - 1 + sum(r not in _mine for r in _c[0]) >= _SEC.PARTY_SIZE:
+                _r = C.line_root(x["bySpecies"]) if x.get("bySpecies") else None
+                _c = _crowd.get(_r)
+                if _c and t < _c[1] and _SEC.finds_full(_c, _r, _mine, _carried):
                     _no_room.append((run, int(stg), x["by"], row.get("enc")))
             t += row["kind"] != "scripted"
+        _carried = _SEC.party_out(int(stg), _mine, _carried, av)
 check("no fight is answered by a catch the full party sent to the PC",
       not _no_room, str(_no_room[:4]))
+
+# A stop may list two forms of a line: Diglett's Cave gives Diglett and Dugtrio. Which of
+# them the party's is goes by one rule (standin.caught_as) for the bill and for the page's
+# party lines: the most evolved that no in-game trade asks for. Each once took the first
+# by spelling on its own, so a fielded Dugtrio was billed a Diglett's grind while the
+# field-move notes had it caught as Dugtrio.
+import field_moves as _FM, standin as _SI
+_sp_of = {v["name"]: k for k, v in E.SPECIES.items()}
+_walks = {st["stage"]: st["steps"] for st in json.load(open(f"{OUT}/route.json"))["stages"]}
+_owed = {_want for _sp, _want, *_ in P.INGAME_TRADES}
+_two_forms, _split = 0, []
+for _root, (_stg, _i) in _SEC.handed_stops(av).items():
+    _listed = {_sp_of[n] for n in _SI.received(_walks[_stg][_i], _sp_of) if C.line_root(_sp_of[n]) == _root}
+    if len(_listed) < 2: continue
+    _two_forms += 1
+    _page = _sp_of[_FM.handed_as(_walks[_stg][_i], _root, _sp_of)]
+    _kept = _listed - _owed or _listed
+    if (_sp_of[_SI.caught_as(_walks[_stg][_i], _root, _sp_of)] != _page or _page not in _kept
+            or any(C.evolves_into(_page, o) for o in _kept)):
+        _split.append((_stg, _i, "page", _page))
+    for sp in C.line_members(_root):
+        # a form the stop gives is its own catch; a later one grew from the page's
+        _from = sp if sp in _kept else _page if C.evolves_into(_page, sp) else None
+        if _from and TC.first_form(sp) != _from:
+            _split.append((_stg, _i, sp, "bill", TC.first_form(sp), "page", _from))
+check("the bill and the page start a line from the same form at every stop that lists two of it",
+      _two_forms and not _split, f"{_two_forms} stops  {_split[:4]}")
 
 # The same in route order, for every way a line is handed over (catch, gift, trade,
 # fossil lab) and across sections: Jynx was planned from 14, five sections before

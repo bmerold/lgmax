@@ -16,6 +16,7 @@ import re
 import build_graph as G
 import constraints as C
 import hms as HM
+import progression as P
 
 FLY = "MOVE_FLY"
 PARTY_SIZE = 6      # include/constants/global.h
@@ -52,13 +53,21 @@ def gives(step, root, names, avail):
     fossil = (avail.get(root) or {}).get("kind") == "fossil"
     return root in _given(step, names) or (fossil and step["map"] == FOSSIL_LAB)
 
-def caught_as(step, root, names, name):
-    """The name a stop hands a line over under, where the section calls it `name`. The Safari
-    Zone's Super Rod stop lists Dratini and Dragonair: a section that fields Dragonair at the
-    level the water gives it means that catch, and the Dratini is the Pokédex's. Else the
-    first the stop lists, like field_moves.handed_as."""
-    got = [n for n in sorted(received(step, names)) if C.line_root(names[n]) == root]
-    return name if name in got else got[0] if got else None
+def caught_as(step, root, names, name=None):
+    """The name a stop hands a line over under, where the section calls it `name`: the one
+    rule for a stop that lists two forms of a line, which the bill (training_cost.
+    use_route_handover) and the page (field_moves.handed_as, spares.py) all follow. The
+    Safari Zone's Super Rod stop lists Dratini and Dragonair: a section that fields
+    Dragonair at the level the water gives it means that catch, and the Dratini is the
+    Pokédex's. A section that names neither is raising the most evolved one the stop gives,
+    the nearest to what it fields, unless an in-game trade asks for that form: the Poliwhirl
+    caught beside Poliwag goes to Cerulean's Jynx (src/data/ingame_trades.h). Forms that
+    are alternatives (the Dojo's two) go by spelling."""
+    got = sorted(n for n in received(step, names) if C.line_root(names[n]) == root)
+    if name in got or not got: return name if got else None
+    owed = {want for _sp, want, *_ in P.INGAME_TRADES}
+    kept = [n for n in got if names[n] not in owed] or got
+    return max(kept, key=lambda n: sum(C.evolves_into(names[o], names[n]) for o in kept))
 
 def handed_over(route, avail, names):
     """line root -> (stage, step index) of the first route stop that hands it over. A

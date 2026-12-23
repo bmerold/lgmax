@@ -525,48 +525,87 @@ def teleport_stages():
 _CROWDS = None
 def crowds(avail):
     """stage -> {line root: (the other lines handed over since the walk's last PC before
-    this line's own stop, the trainer ordinal of the walk's next PC or NO_PC)}.
+    this line's own stop, the trainer ordinal of the walk's next PC or NO_PC, the lines
+    this stage hands over at that stop or later, whether the stage has passed no PC yet)}.
     A catch made with six along goes to the PC (GiveMonToPlayer falls through to
     SendMonToPC once the party is full, src/pokemon.c), and only a PC brings it out:
     LeafGreen's Route 12 wakes Snorlax seven stops before its Venonat, with no Center
-    between, so a party of five that keeps the Snorlax has no room for the Venonat."""
+    between, so a party of five that keeps the Snorlax has no room for the Venonat.
+    Before a stage's first PC the party is still the one the last section ended with
+    (finds_full's `carried`), and the lines listed go back to the last PC of the stages
+    before."""
     global _CROWDS
     if _CROWDS is not None: return _CROWDS
     _CROWDS = defaultdict(dict)
     steps = {st["stage"]: st["steps"] for st in _route_stages()}
     got = handed_stops(avail)
+    pcs = {stage: [i for i, x in enumerate(walk) if pc_on_walk(x)] for stage, walk in steps.items()}
+    def tail(stage):
+        """The lines handed over after the last PC of the stages before this one."""
+        out = []
+        for s in sorted((s for s in steps if s < stage), reverse=True):
+            last = pcs[s][-1] if pcs[s] else 0
+            out += [r for r, where in got.items() if where[0] == s and where[1] >= last]
+            if pcs[s]: break
+        return out
     for root, (stage, at) in got.items():
         walk = steps[stage]
         if pc_on_walk(walk[at]): continue            # the PC is passed on the way to it
-        since = max((i for i in range(at) if pc_on_walk(walk[i])), default=0)
+        before = [i for i in pcs[stage] if i < at]
+        since = before[-1] if before else 0
         # a line counts where the walk first hands it over: a later stop that lists it
         # again is a catch already made
-        others = tuple(sorted(r for r, where in got.items()
-                              if r != root and where[0] == stage and since <= where[1] < at))
-        nxt = next((i for i in range(at + 1, len(walk)) if pc_on_walk(walk[i])), None)
-        if others:
-            _CROWDS[stage][root] = (others, NO_PC if nxt is None
-                                    else sum(x["kind"] == "trainer" for x in walk[:nxt]))
+        here = {r: where[1] for r, where in got.items() if r != root and where[0] == stage}
+        others = [r for r, i in here.items() if since <= i < at] + ([] if before else tail(stage))
+        nxt = next((i for i in pcs[stage] if i > at), None)
+        if others or not before:
+            _CROWDS[stage][root] = (
+                tuple(sorted(others)),
+                NO_PC if nxt is None else sum(x["kind"] == "trainer" for x in walk[:nxt]),
+                tuple(sorted(r for r, i in here.items() if i >= at)), not before)
     return _CROWDS
+
+def finds_full(crowd, root, team, carried):
+    """Does the stop that hands this line over find six along, so that the catch goes to
+    the PC? `crowd` is its crowds() record, `team` the line roots of the section's party
+    and `carried` those of the party the last section ended with. Along are the members
+    in hand by that stop (not the ones the walk hands over later), whatever else the walk
+    handed over since its last PC, and, before the stage's first PC, the party carried in:
+    nothing has been put away since."""
+    others, _until, later, no_pc = crowd
+    along = {r for r in team if r != root and r not in later} | set(others)
+    return len(along | set(carried) if no_pc else along) >= PARTY_SIZE
+
+def party_out(stage, team, carried, avail):
+    """The line roots along as a section ends, for the next one's `carried`: its party,
+    less a catch still in the PC because the walk passed none after the stop that found
+    six along. A stage that passes no PC at all has put nobody away either."""
+    crowd = crowds(avail).get(stage) or {}
+    out = {r for r in team
+           if not ((c := crowd.get(r)) and c[1] == NO_PC and finds_full(c, r, team, carried))}
+    if not any(pc_on_walk(x) for st in _route_stages() if st["stage"] == stage for x in st["steps"]):
+        out |= set(carried)
+    return out
 
 PARTY_SIZE = 6       # include/constants/global.h (standin.PARTY_SIZE)
 NO_PC = 10 ** 6      # a trainer ordinal no section reaches: no PC left on this stage's walk
 CROWD = {}       # line root -> crowds()' record for this section
+CARRIED = set()  # line roots of the party the section starts with (optimize.PARTY)
 def has_room(m, team, trainers_seen):
-    """Is this member along for the fight, not sent to the PC by a full party? The party
-    it joins is the rest of `team` plus whatever else the walk handed over since its last
-    PC; past the walk's next PC the player has made the room."""
-    crowd = CROWD.get(C.line_root(m.species))
+    """Is this member along for the fight, not sent to the PC by a full party? Past the
+    walk's next PC the player has made the room."""
+    root = C.line_root(m.species)
+    crowd = CROWD.get(root)
     if not crowd or trainers_seen >= crowd[1]: return True
-    mine = {C.line_root(x.species) for x in team}
-    return len(team) - 1 + sum(r not in mine for r in crowd[0]) < PARTY_SIZE
+    return not finds_full(crowd, root, {C.line_root(x.species) for x in team}, CARRIED)
 
 JOIN_AT = {}     # species const -> trainer ordinal it becomes usable at, this section
 MOVE_JOIN = {}   # move const -> trainer ordinal its TM is picked up at, this section
 MOVE_LOCKED = set()   # of MOVE_JOIN, the moves not yet held at the current battle
 def set_join_at(stage, avail):
-    JOIN_AT.clear(); CROWD.clear()
+    JOIN_AT.clear(); CROWD.clear(); CARRIED.clear()
     CROWD.update(crowds(avail).get(stage) or {})
+    CARRIED.update(O.PARTY)
     MOVE_JOIN.clear(); MOVE_LOCKED.clear()
     MOVE_JOIN.update(tm_joins().get(stage) or {})
     for root, j in line_joins(avail).get(stage, {}).items():
@@ -946,9 +985,13 @@ def reset_hm_held():
 
 _MOVE_CONST = {m["name"]: k for k, m in E.MOVES.items()}
 def remember_party(res):
-    """Carry a section's final party forward (optimize.remember_team)."""
+    """Carry a section's final party forward (optimize.remember_team), and who of it is
+    along as the next one starts. A section with no party changes nobody."""
     O.remember_team([(t["species"], t["level"], [_MOVE_CONST[m["name"]] for m in t["moves"]])
                      for t in res["team"]], res["stage"])
+    if res["team"]:
+        O.set_party(party_out(res["stage"], {C.line_root(t["species"]) for t in res["team"]},
+                              O.PARTY, _AVAIL_TABLE))
 
 REPEATABLE_TM = {}          # move const -> (item, stage the shop opens)
 def set_repeatable(supply):
@@ -2968,7 +3011,8 @@ def replay_key(z):
     """Everything a seeded replay of the solve in `z` (LAST_SOLVE) reads: each member's
     Pokemon, moves, pool and obedience, the battles and the foes in them, badges, heals,
     the HP/PP carried in, and the section's join state (who and which TM moves arrive
-    partway, set_join_at). Two solves with the same key replay identically."""
+    partway, set_join_at; the party carried in where a catch can find it full). Two
+    solves with the same key replay identically."""
     def canon(x):
         if isinstance(x, dict): return tuple(sorted((str(k), canon(v)) for k, v in x.items()))
         if isinstance(x, (list, tuple, set, frozenset)):
@@ -2981,7 +3025,8 @@ def replay_key(z):
                        o.get("ability"), o.get("item")) for o in e.get("_mons", [])])
                     for e in z["battles"]],
         "badges": z["badges"], "heal": z["heal_idx"], "carry": z["carry"],
-        "stage": z["stage"], "join": JOIN_AT, "crowd": CROWD, "moveJoin": MOVE_JOIN})
+        "stage": z["stage"], "join": JOIN_AT, "crowd": CROWD, "moveJoin": MOVE_JOIN,
+        "carried": CARRIED if any(c[3] for c in CROWD.values()) else None})
 
 def solve_section(stage, encs, starter, avail, tm_value=None, carry=None, moon_used=None,
                   level_override=None, heal_override=None, train_roster=None, plan=None,
