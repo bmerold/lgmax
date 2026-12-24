@@ -2949,7 +2949,7 @@ function renderSecPanel(id, leg){
       <span class="note">${size < 6
         ? size + " is enough to clear this section; more bodies don't make it faster"
         : "all six earn their slot here"}</span></div>
-    <div class="party">${L.team.map(partyCard).join("")}</div>
+    <div class="party">${L.team.map(t => partyCard(t, levelsAlong(d, L, stops, nextIdx))).join("")}</div>
     ${seatPlan(d, stops[0], "before").length ? `<div class="pp-row"><span class="note">${d.si && d.si[9] || (d.pp || []).some(p => p[6])
         ? "Your party when this part starts:" : "Full six-slot party for this stretch:"}</span>
       ${seatPlan(d, stops[0], "before").map(p => {
@@ -3248,12 +3248,42 @@ document.getElementById("stickyJump").addEventListener("click", () => {
   if (row){ row.scrollIntoView({block: "center"}); flashEl(row); }
 });
 
-function partyCard(t){
-  const name = t[0], types = t[1], level = t[2], hp = t[3], hpLeft = t[4],
+/* The level each party member has where the player stands, and by the section's last
+   fight. The tiles carry the level the section is entered at (team slot 2), but a core
+   run levels fight by fight (log row slot 8, the levels going into that fight) and a
+   Train stop raises one member (tr row), so a tile left at the entry level disagrees
+   with the stops under it. Walks the stops in order, pairing trainer stops with the
+   log's fights the way the checklist does; `upTo` is the next undone stop (-1: all done). */
+function levelsAlong(d, L, stops, upTo){
+  const fights = (L.log || []).filter(l => !["scripted", "wild"].includes(str(l[2])));
+  const now = {}, end = {}, base = {};
+  const raise = (to, name, lv) => { if (lv > (to[name] || 0)) to[name] = lv; };
+  let fi = 0;
+  stops.forEach((s, i) => {
+    const reached = upTo === -1 || i <= upTo;
+    const gains = str(s[0]) === "trainer" ? ((fights[fi++] || [])[8] || []).map(([n, lv]) => [str(n), lv])
+      : trainRow(d, s) ? [[str(trainRow(d, s)[0]), trainRow(d, s)[2]]] : [];
+    // a Train stop is only behind the player once ticked; a fight's levels are going in
+    const have = reached && (str(s[0]) === "trainer" || i !== upTo);
+    // a section that opens on a grind is entered below its own level: the row's `from`
+    if (trainRow(d, s) && !(gains[0][0] in end)) base[gains[0][0]] = trainRow(d, s)[1];
+    // standing at a Train stop, the member is at the level that stop starts from
+    if (trainRow(d, s) && i === upTo) raise(now, gains[0][0], trainRow(d, s)[1]);
+    gains.forEach(([n, lv]) => { raise(end, n, lv); if (have) raise(now, n, lv); });
+  });
+  return {now, end, base};
+}
+function partyCard(t, along){
+  const name = t[0], types = t[1], entry = t[2], hp = t[3], hpLeft = t[4],
         fainted = t[5], via = t[7], newHere = t[8], moves = t[9];
+  const A = along || {now: {}, end: {}, base: {}};
+  const nm = str(name), level = A.now[nm] || Math.min(entry, A.base[nm] || entry),
+        last = Math.max(level, entry, A.end[nm] || 0);
   return `<article class="pm">
-    <div class="pm-h"><span class="pm-n">${esc(str(name))}</span>
-      <span class="pm-slot">Lv ${level} · ${hp} HP</span></div>
+    <div class="pm-h"><span class="pm-n">${esc(nm)}</span>
+      <span class="pm-slot" title="${last > level
+        ? `Lv ${last} by this stretch's last fight` : "the level this stretch is fought at"}">Lv ${level}${
+        last > level ? ` → ${last}` : ""}${level === entry && last === level ? ` · ${hp} HP` : ""}</span></div>
     <div><span class="tw">${typeChips(types)}</span>${newHere ? `<span class="pm-new">New here</span>` : ""}</div>
     <div class="pm-src">${esc(str(via) || "")}</div>
     <div class="pp">${moves.map(m => {
