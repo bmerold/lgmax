@@ -207,13 +207,20 @@ JSON in `data/`. `tour.py` runs before `sections.py`, so `sections.py` may read 
   that lists two forms of a line hands over the one `standin.caught_as` says, for the bill and the
   page alike.
 - **Poké Balls are planned per run, and the solver's budget reads them.** `balls.plan_run` throws
-  at the state the run's own party can leave each catch in (`weaken.py`: real moves at real levels,
-  no faint on top rolls, a status only if somebody knows one), buys at the marts the walk passes
-  with the money in hand (`economy.cash`; a buy the money cuts is `broke`), and `economy.earned`
-  takes the buys out before any TM, which `budget.py` reads inside `sections.py`. So a change to
-  the ball plan changes what a run can pay for: it needs a rebuild from `sections.py`. Each buy is
-  a Mart stop (stop slot 19, like a Train stop: no route step), each catch a `cb` row; the party
-  `weaken.party_at` reads is the section's fighters, checked against `playthrough.Player.held`.
+  at the state the run can leave each catch in (`weaken.py`: real moves at real levels, no faint on
+  top rolls, advice and price per level the encounter table rolls, a status only if somebody knows
+  one), buys at the marts the walk passes with the money in hand (`economy.cash`; a buy the money
+  cuts is `broke`), and `economy.earned` takes the buys out before any TM, which `budget.py` reads
+  inside `sections.py`. So a change to the ball plan changes what a run can pay for: it needs a
+  rebuild from `sections.py`. Each buy is a Mart stop (stop slot 19, like a Train stop: no route
+  step), each catch a `cb` row. The ball is a money-plus-time choice (`balls.YEN_PER_SECOND`; Poké
+  Balls win at any sensible rate), and the Master Ball is never thrown on the route
+  (`balls.RESERVED`). Who can weaken is `inhand.py`'s answer, which must stay computable before
+  the party lines exist (the money is settled in `economy.py`, the lines are written in
+  `compact.py`): the section's team where it is surely along, the Fly stand-in, and one fetched
+  from the PC between two PCs (a kept Pokémon, or the run's one catch helper as caught). It is an
+  annotation like `standin.py`: no party, level or battle changes. verify.py checks every name
+  against `playthrough.Player.held`.
 - **Game Corner TMs are a store** (`tms.GAME_CORNER_STORE`): the prize room sets no flag, so
   Thunderbolt, Ice Beam, Flamethrower, Shadow Ball and Iron Tail are unlimited from Celadon;
   `economy.py` prices each copy. A section buys one only if it uses it (`drop_idle_buys`): the freed

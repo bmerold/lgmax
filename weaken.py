@@ -12,15 +12,22 @@ Safe means safe against the worst the game can roll (damage_rolls, engine.py):
   * the weakest specimen the encounter table can produce (its lowest level, IVs 0,
     either ability) hit by the strongest the member could be (IVs 31, a nature that
     helps the move, the Attack and Sp. Atk badge boosts on);
-  * the top damage roll on every hit;
-  * and, in a battle that can't be had again (Snorlax, the birds: setwildbattle), one
-    critical hit among them (1 in 16 a hit, 1 in 8 for the high-crit moves,
-    Cmd_critcalc: two in one catch is under 1%, and the player sees the bar after the
-    first). In wild grass a critical hit may still faint it; the next one is a few
-    steps away, and allowing for it would leave most early catches unweakened.
-The HP it is left on is the typical case: an average specimen (IVs 15) at the table's
-highest level, the mean roll. That is the fuller bar of the range, so the ball count
-errs towards one ball too many.
+  * the top damage roll on every hit.
+A critical hit (1 in 16 a hit, 1 in 8 for the high-crit moves, Cmd_critcalc) may still
+faint it. In wild grass the next one is a few steps away; before a battle that can't be
+had again (Snorlax, the birds: setwildbattle) the page says to save first. Allowing for
+a critical hit instead would leave most catches unweakened, and a bird at full HP is
+240 Poké Balls where two safe hits make it 120.
+Both depend on the level the wild one turns up at, which the player sees before the
+first move: so the advice is given per level the encounter table can roll (`levels`),
+"Lv 4 or higher: Tackle once; lower: throw at full HP", and the throws are priced over
+the table's own level odds (wild_levels) instead of at its weakest for all.
+The HP it is left on is the typical case: an average specimen (IVs 15) of that level,
+the mean roll.
+
+A member may carry `top`: the highest level it could be at (one waiting in the PC
+since it was caught is any level its own table gives). Safe is judged at `top`, the HP
+left at `level`.
 
 Not modeled, and kept out by leaving the moves out (PLAIN): moves that hit more than
 once, charge or recharge, change a stat that the next hit reads, confuse, poison, burn
@@ -28,10 +35,11 @@ or trap (the wild Pokémon would faint itself between throws), and Super Fang. P
 and burn are left out as statuses for the same reason. A status move is assumed to
 land and to hold while the balls are thrown (sleep lasts 1-4 turns, so a long catch
 may need it again); it is skipped where the wild Pokémon's type or ability refuses it.
-What the wild Pokémon does back, EVs, and a member still in an earlier form than the
-section fields are not modeled either. One member uses one move: no mixed sequences.
+What the wild Pokémon does back is modeled only for a Pokémon fetched from the PC
+(inhand.py: it must outlast a hit); EVs and a member still in an earlier form than
+the section fields are not. One member uses one move: no mixed sequences.
 """
-import functools, re
+import collections, functools, re
 import abilities as A
 import capture as CAP
 import constraints as C
@@ -47,7 +55,9 @@ PLAIN = frozenset({
     "SPECIAL_ATTACK_DOWN_HIT", "QUICK_ATTACK", "PAY_DAY", "RAPID_SPIN", "KNOCK_OFF",
     "THIEF", "VITAL_THROW", "SKY_UPPERCUT", "GUST", "EARTHQUAKE"})
 # status moves by effect -> the status capture.STATUS_MULT prices
-STATUS = {"SLEEP": "sleep", "PARALYZE": "paralysis"}
+# Yawn (EFFECT_YAWN: STATUS3_YAWN, asleep at the end of the next turn,
+# src/battle_util.c) is a sleep move against a wild Pokémon, which can't switch out
+STATUS = {"SLEEP": "sleep", "PARALYZE": "paralysis", "YAWN": "sleep"}
 
 _MOVE = {v["name"]: k for k, v in E.MOVES.items()}
 _NAME = {v["name"]: k for k, v in E.SPECIES.items()}
@@ -63,20 +73,17 @@ def _specimens(sp, level, iv):
             ] or [E.make_mon(sp, level, ivs_flat=iv, moves=[])]
 
 
-def _safe_hits(member, move, weakest, once):
-    """The most uses of `move` that cannot faint any of the weakest specimens. `once`:
-    the battle can't be had again, so one critical hit is allowed for too."""
+def _safe_hits(member, move, weakest):
+    """The most uses of `move` that cannot faint any of the weakest specimens."""
     if E.MOVES[move]["effect"] == "FALSE_SWIPE": return MAX_HITS     # leaves 1 HP (Cmd_adjustnormaldamage)
     physical = E.move_type_for(member, move) in E.PHYSICAL_TYPES
-    top = E.make_mon(member["species"], member["level"], ivs_flat=31, nature=_BOOST[physical],
+    top = E.make_mon(member["species"], member.get("top", member["level"]), ivs_flat=31, nature=_BOOST[physical],
                      moves=member["moves"])
     n = MAX_HITS
     for w in weakest:
         hit = max(E.damage_rolls(top, w, move, badges=_BADGES))
-        crit = max(E.damage_rolls(top, w, move, crit=True, badges=_BADGES)) \
-            if once and E.crit_chance(move, w["ability"]) else hit
         if hit <= 0: return 0
-        n = min(n, (w["stats"]["hp"] - 1 - crit) // hit + 1 if crit < w["stats"]["hp"] else 0)
+        n = min(n, (w["stats"]["hp"] - 1) // hit)
     return max(0, n)
 
 
@@ -101,29 +108,56 @@ def _status_moves(party, wild):
     return out
 
 
-def advise(species, lo, hi, party, once=False):
-    """The catch advice for one wild `species` (const) found at levels lo..hi, from
-    `party`: [{"species", "name", "level", "moves": [move consts]}]. -> {by, move, hits,
-    hp, statusBy, statusMove, status}: who uses which move how often, the HP fraction
-    that leaves, and who adds which status ("none", and by None, where nobody can; hp
-    1.0 and hits 0 where no move is safe). The state with the fewest expected Poké Ball throws wins; then
-    the fewest hits, then no status move (each is a turn)."""
+@functools.lru_cache(maxsize=None)
+def _hit_plans(species, level, top, moves, wild, levels):
+    """((move name, ((hits, HP fraction left) per level of `levels`)), ...): every way
+    one member can weaken a wild `wild` with one move, used up to k times where that is
+    safe. Cached: the same member meets the same wild Pokémon in many runs."""
+    m = {"species": species, "level": level, "top": top, "moves": list(moves)}
+    me = E.make_mon(species, level, moves=list(moves))
+    weakest = [_specimens(wild, l, 0) for l in levels]
+    typical = [_specimens(wild, l, 15)[0] for l in levels]
+    out = []
+    for mv in moves:
+        if E.MOVES[mv]["effect"] not in PLAIN: continue
+        safe = [_safe_hits(m, mv, w) for w in weakest]
+        for k in range(1, max(safe) + 1):
+            out.append((E.MOVES[mv]["name"], tuple(
+                (min(k, n), _left(me, mv, t, min(k, n)) if n else 1.0) for n, t in zip(safe, typical))))
+    return tuple(out)
+
+
+def advise(species, levels, party):
+    """The catch advice for one wild `species` (const) found at `levels` ([(level,
+    share of the encounters)], wild_levels), from `party`: [{"species", "name", "level",
+    "moves": [move consts](, "top")}]. -> {by, move, hits, hp, bands, dist, statusBy,
+    statusMove, status}: who uses which move, and who adds which status ("none", and by
+    None, where nobody can). `bands`: [[lowest level, hits, HP fraction left]], one per
+    run of levels that take the same number of hits (0 hits: throw at full HP); `hits`
+    is the most any level takes and `hp` the mean left over the encounters; `dist`:
+    [(share, HP fraction)] for the ball count. The plan with the fewest expected Poké
+    Ball throws wins; then the fewest hits, then no status move (each is a turn)."""
     rate = E.SPECIES[species]["catchRate"]
-    weakest, typical = _specimens(species, lo, 0), _specimens(species, hi, 15)[0]
-    hits = [(None, None, 0, 1.0)]
+    lv = tuple(l for l, _ in levels)
+    plans = [(None, None, tuple((0, 1.0) for _ in lv))]
     for m in party:
-        me = E.make_mon(m["species"], m["level"], moves=m["moves"])
-        for mv in m["moves"]:
-            if E.MOVES[mv]["effect"] not in PLAIN: continue
-            n = _safe_hits(m, mv, weakest, once)
-            for k in range(1, n + 1):
-                hits.append((m["name"], E.MOVES[mv]["name"], k, _left(me, mv, typical, k)))
-    statuses = [("none", None, None)] + _status_moves(party, weakest)
+        plans += [(m["name"], mv, per) for mv, per in _hit_plans(
+            m["species"], m["level"], m.get("top", m["level"]), tuple(m["moves"]), species, lv)]
+    statuses = [("none", None, None)] + _status_moves(party, _specimens(species, lv[0], 0))
     def cost(option):
-        (by, mv, k, hp), (st, sby, smv) = option
-        return (round(CAP.expected_balls(rate, "Poke", hp, st), 3), k, st != "none")
-    (by, mv, k, hp), (st, sby, smv) = min(((h, s) for h in hits for s in statuses), key=cost)
-    return {"by": by, "move": mv, "hits": k, "hp": round(hp, 3),
+        (by, mv, per), (st, sby, smv) = option
+        return (round(sum(p * CAP.expected_balls(rate, "Poke", hp, st) for (_, p), (_, hp) in zip(levels, per)), 3),
+                max(k for k, _ in per), st != "none")
+    (by, mv, per), (st, sby, smv) = min(((h, s) for h in plans for s in statuses), key=cost)
+    bands = []
+    for (l, p), (k, hp) in zip(levels, per):
+        if bands and bands[-1][1] == k: bands[-1][3].append((p, hp))
+        else: bands.append([l, k, 0, [(p, hp)]])
+    for b in bands:
+        b[2] = round(sum(p * hp for p, hp in b[3]) / sum(p for p, _ in b[3]), 3); del b[3]
+    return {"by": by, "move": mv, "hits": max(k for k, _ in per),
+            "hp": round(sum(p * hp for (_, p), (_, hp) in zip(levels, per)), 3), "bands": bands,
+            "dist": [(p, hp) for (_, p), (_, hp) in zip(levels, per)],
             "statusBy": sby, "statusMove": smv, "status": st}
 
 
@@ -136,84 +170,26 @@ def _static_levels():
 _TABLE = {"grass/cave": "land_mons", "surfing": "water_mons"}
 
 def wild_levels(step, name):
-    """(lowest, highest) level the stop's encounter table has `name` at: the slots of
-    its method on its map (data/wild.json, from src/data/wild_encounters.json), or the
-    one level of a scripted battle (setwildbattle in the map's scripts.inc)."""
+    """[(level, share)], lowest level first: the odds of each level the stop's encounter
+    table has `name` at. A slot is rolled by its rate and its level evenly between its
+    two ends (ChooseWildMonIndex_*, ChooseWildMonLevel, src/wild_encounter.c; the slots
+    of the stop's method on its map, data/wild.json from src/data/wild_encounters.json).
+    A scripted battle has the one level its script gives (setwildbattle in the map's
+    scripts.inc)."""
     import balls
     sp = _NAME[name]
     method = re.search(r"\(([^()]*)\)$", step["what"])
     method = method[1] if method else ""
-    lv = []
+    odds = collections.Counter()
     for enc in E.WILD["encounters"] if step["kind"] == "catch" else []:
         if enc["version"] == E.EXCLUDE_VERSION or balls._folder(enc["map"]) != step["map"]: continue
         for table, tbl in enc["tables"].items():
             rod = E.WILD["fishingGroups"].get(method.replace(" ", "_")) if table == "fishing_mons" else None
             if table != _TABLE.get(method) and rod is None: continue
-            lv += [l for s in tbl["slots"] if s["species"] == sp and (rod is None or s["slot"] in rod)
-                   for l in (s["minLevel"], s["maxLevel"])]
-    if not lv: lv = [_static_levels().get(sp, 5)]
-    return min(lv), max(lv)
-
-
-def _known(member, prev, level):
-    """Move consts a section's member surely knows at a stop inside the section: what
-    it knew last section, and its own level-up moves up to `level`. A TM the section
-    teaches may not be taught yet, so it waits for the next section."""
-    out = []
-    for mv in member["moves"]:
-        lv = re.fullmatch(r"Lv (\d+)", mv.get("src") or "")
-        if mv["name"] in prev or mv.get("src") == "start" or (lv and int(lv[1]) <= level):
-            out.append(_MOVE[mv["name"]])
-    return out
-
-
-def _levels_at(sec, steps, i):
-    """{name: level} at a stop of a core run: the levels the next trainer fight is
-    entered at (core.FightLevels writes them on each log row), which are the levels
-    the fights before the stop left. {} for the maximalist party, on its section level."""
-    fights = [l for l in sec["log"] if l["kind"] not in ("wild", "scripted")]
-    k = sum(s["kind"] == "trainer" for s in steps[:i])
-    return next((l["levels"] for l in fights[k:] if l.get("levels")), None) \
-        or next((l["levels"] for l in reversed(fights[:k]) if l.get("levels")), {})
-
-
-def _may_be_boxed(sec):
-    """Names of the section's team that its own annotations put in the PC for part of
-    it: whoever gives the Fly stand-in a seat (standin.py: `away` as the section starts,
-    `out` at a PC on the way) or a field-move helper one (field_moves.py: `boxed`).
-    Where in the section is the page's business; here they sit the whole section out."""
-    fly = sec.get("standIn") or {}
-    out = set(fly.get("away") or []) | {n for e in fly.get("events") or [] for n in e["out"]}
-    for k in ("earlyMoves", "walkMoves"):
-        out |= {n for x in (sec.get(k) or {}).values() for n in x.get("boxed") or []}
-    return out | {n for x in sec.get("carriedHelpers") or [] for n in x.get("boxed") or []}
-
-
-def party_at(run, route, handed):
-    """-> f(stage, i): the fighters in hand at a route stop, for `advise`. They are the
-    section's own team (its moves and levels are the solved ones), less anyone the
-    route has not handed over before the stop (`handed`: line root -> (stage, step),
-    standin.handed_over) and anyone the section may keep in the PC (_may_be_boxed).
-    The party lines the page prints are written after the money is settled, so this
-    cannot read them; verify.py checks every member the advice names against the
-    player's party at that stop as those lines leave it (playthrough.Player.held)."""
-    steps = {st["stage"]: st["steps"] for st in route["stages"]}
-    order = sorted(int(k) for k, v in run.items() if v)
-    def party(stage, i):
-        sec = run.get(str(stage)) or run.get(stage)
-        if not sec: return []
-        k = order.index(stage)
-        before = run.get(str(order[k - 1])) or run.get(order[k - 1]) if k else None
-        prev = {C.line_root(t["species"]): {m["name"] for m in t["moves"]}
-                for t in (before or {}).get("team", [])}
-        levels = _levels_at(sec, steps[stage], i)
-        out, boxed = [], _may_be_boxed(sec)
-        for t in sec["team"]:
-            root = C.line_root(t["species"])
-            if t["name"] in boxed: continue
-            if handed.get(root, (-1, 0)) >= (stage, i): continue      # unlisted: the starter, a prize
-            level = levels.get(t["name"], t["level"])
-            out.append({"species": t["species"], "name": t["name"], "level": level,
-                        "moves": _known(t, prev.get(root, ()), level)})
-        return out
-    return party
+            for s in tbl["slots"]:
+                if s["species"] != sp or (rod is not None and s["slot"] not in rod): continue
+                span = range(s["minLevel"], s["maxLevel"] + 1)
+                for l in span: odds[l] += s["rate"] / len(span)
+    if not odds: return [(_static_levels().get(sp, 5), 1.0)]
+    total = sum(odds.values())
+    return [(l, odds[l] / total) for l in sorted(odds)]

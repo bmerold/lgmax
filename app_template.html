@@ -1590,25 +1590,39 @@ const bestBall = sc => !sc ? null
 /* One run's catches at a stop (compact.py `cb`, from balls.plan_run): [stop, species, ball,
    chance a throw, expected throws, that ball left after, lowest level, highest level, who
    weakens it | -1, move | -1, times, HP % left, who adds a status | -1, move | -1, status | -1,
-   1 the one more a trade may ask for, balls short, 1 short for money / 0 for no shop yet].
-   The ball is one the bag holds there, and
-   the weakening is what the party in hand can really do (weaken.py), never an ideal. */
+   1 the one more a trade may ask for, balls short, 1 short for money / 0 for no shop yet,
+   [who to take out of the PC first, its level, the highest it may be at, 1 one the run
+   keeps / 0 the catch helper as caught, the PC's town, who to leave there | -1] | 0,
+   [[lowest level, times, HP % left]] where the weakening goes by its level | 0].
+   The ball is one the bag holds there, and the weakening is what the party in hand (or
+   one fetched from the PC) can really do (weaken.py, inhand.py), never an ideal. The
+   Master Ball is never one of them: the guide keeps it for Mewtwo. */
 const catchRows = (d, st) => { const at = st ? secStops(d).indexOf(st) : -1; return ((d && d.cb) || []).filter(c => c[0] === at); };
 const timesWord = n => ["", "once", "twice"][n] || `${n} times`;
 function catchLine(d, st, name){
   const c = catchRows(d, st).find(c => str(c[1]) === name && !c[15]); if (!c) return "";
   const lv = c[6] === c[7] ? `Lv ${c[6]}` : `Lv ${c[6]}–${c[7]}`, ball = str(c[2]);
-  if (ball === "Master Ball") return `${lv}: throw the Master Ball`;
-  const hit = c[8] !== -1 ? `${str(c[8])} uses ${str(c[9])} ${timesWord(c[10])}, to about ${c[11]}% HP`
-    : "throw at full HP (no move in your party is sure to leave it standing)";
-  return `${lv}: ${hit}${c[12] !== -1 ? `, then ${str(c[12])} uses ${str(c[13])}` : ""}. ${ball}s: ~${oddsPct(c[3])} a throw, about ${Math.max(1, Math.round(c[4]))}`;
+  const f = c[18], bands = c[19];
+  const fetch = !f ? "" : `first take ${str(f[0])} (Lv ${f[1]}${f[2] > f[1] ? `–${f[2]}` : ""}${f[3] ? "" : ", just as you caught it"}) out of the PC ${
+    /^Route/.test(f[4]) ? "on" : "in"} ${prettyMap(f[4])} if it isn't with you (party full? leave ${
+    f[5] !== -1 ? str(f[5]) : coreOn() ? "one that isn't in your six" : "one you won't need before the next PC"} there). `;
+  // by the level it turns up at: a low one may not survive the move
+  const band = (b, i) => `Lv ${b[0]}${i + 1 < bands.length ? (bands[i + 1][0] - 1 > b[0] ? `–${bands[i + 1][0] - 1}` : "") : (c[7] > b[0] ? `–${c[7]}` : "")}: ${
+    b[1] ? `${timesWord(b[1])}, to about ${b[2]}% HP` : "not at all, throw at full HP"}`;
+  const hit = c[8] === -1 ? "throw at full HP (no move in your party is sure to leave it standing)"
+    : bands ? `${str(c[8])} uses ${str(c[9])} by its level (${bands.map(band).join("; ")})`
+    : `${str(c[8])} uses ${str(c[9])} ${timesWord(c[10])}, to about ${c[11]}% HP`;
+  const status = c[12] === -1 ? "" : `, then ${str(c[12])} uses ${str(c[13])}${str(c[14]) === "sleep" ? " (again whenever it wakes)" : ""}`;
+  // a scripted battle (Snorlax, the birds) can't be had again, and no move is safe from a critical hit
+  const save = st && str(st[0]) === "event" && c[8] !== -1 ? ". Save first: a critical hit can still faint it, and it does not come back" : "";
+  return `${lv}: ${fetch}${hit}${status}. ${ball}s: ~${oddsPct(c[3])} a throw, about ${Math.max(1, Math.round(c[4]))}${save}`;
 }
 /* the catch lines of a stop, and what the bag holds after it; `cards`: the species have
    their own cards with their lines (Play's wildBand), so only the bag's are wanted */
 function ballLines(d, st, cards){
   const rows = catchRows(d, st); if (!rows.length) return [];
   const left = {}, spare = rows.filter(c => c[15]).map(c => `<b>${esc(str(c[1]))}</b>`);
-  rows.forEach(c => { if (str(c[2]) !== "Master Ball") left[str(c[2])] = c[5]; });
+  rows.forEach(c => { left[str(c[2])] = c[5]; });
   const bag = Object.entries(left).map(([b, n]) => `${n} ${esc(b)}${n === 1 ? "" : "s"}`);
   return [...rows.filter(c => !c[15] && !cards).map(c => `<b>${esc(str(c[1]))}</b>, ${esc(catchLine(d, st, str(c[1])))}.`),
     ...(bag.length ? [`Bag after these catches: about ${listOf(bag)}${spare.length
@@ -5930,14 +5944,14 @@ function renderCatch(){
       </div>
       ${oddsTable(p.cr)}
       <p class="pb-setup">${esc(p.setup)}</p>
-      ${p.master ? `<p class="pb-master">Master Ball → guaranteed. Most runs spend their one Master Ball right here.</p>` : ""}
+      ${p.master ? `<p class="pb-master">Master Ball → guaranteed. The guide keeps its one Master Ball for this catch.</p>` : ""}
     </article>`;
   }).join("");
   el.innerHTML = `
     <section class="card pb-intro">
       <h2>Catching</h2>
       <p>Every chance below is the Game Boy Advance's own capture math — catch rate, ball, HP and status — so the numbers are what the cartridge actually rolls. Odds are per throw; “balls” is the average number you'll spend.</p>
-      <p class="pb-tip"><b>The universal setup:</b> put the target to <b>Sleep</b> (best) or <b>Paralysis</b>, chip it to <b>1 HP</b> with <b>False Swipe</b>, then throw. Sleep doubles your odds and 1 HP roughly triples them — together they turn a coin-flip catch into a near-lock and a legendary from “bring 100 balls” into “bring 20.”</p>
+      <p class="pb-tip"><b>The setup:</b> put the target to <b>Sleep</b> (best) or <b>Paralysis</b> and bring its HP down without fainting it, then throw. Sleep doubles your odds and 1 HP roughly triples them. The last row of each table is that ideal; every catch on your route says what your own party can really do there, and which ball to throw.</p>
     </section>
     <section class="card">
       <h2 class="pb-h">Legendaries &amp; one-offs</h2>
@@ -6064,7 +6078,9 @@ function ballsNote(){
   const n = b.reduce((a, x) => a + x.count, 0), cost = b.reduce((a, x) => a + x.yen, 0);
   return `<div class="money-note"><b>Poké Balls come first.</b> The guide buys ${n} balls for ${yen(cost)} at the
     marts on the way: what each catch is expected to throw after what your party can do to weaken it, as far as
-    the money in hand reaches. Each purchase is a <b>Buy</b> stop in Step by step. The money
+    the money in hand reaches. Poké Balls are the cheapest way to make any catch (an Ultra Ball costs
+    six times as much for twice the odds), so they are what the guide buys; the Master Ball stays in the bag
+    for Mewtwo. Each purchase is a <b>Buy</b> stop in Step by step. The money
     for TMs and stones is what's left after them.</div>`;
 }
 function ballsTable(){

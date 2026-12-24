@@ -500,7 +500,10 @@ def main():
                 1 if s.get("underfoot") else 0,
                 S(s.get("renewable")), s.get("hunt", 0),
                 S(" ".join(filter(None, [s.get("note") or oak_note(s) or late_note(s) or aide_note(s),
-                                         bike_notes.get(id(s))])) or None),
+                                         bike_notes.get(id(s)),
+                                         # the plan throws it at nothing (balls.RESERVED)
+                                         s["what"] == balls.MASTER_STOP and
+                                         f"Keep it in the bag: the guide saves the Master Ball for {balls.RESERVED} and throws it at nothing on the way."])) or None),
                 s.get("huntHi", 0),
                 s["teleport"] if isinstance(s.get("teleport"), str) else 0,
                 s["dig"] if isinstance(s.get("dig"), str) else 0,
@@ -938,22 +941,30 @@ def main():
         # the bag after, lowest level, highest level, who weakens it or -1, with which move
         # or -1, how many times, HP % that leaves, who adds a status or -1, with which move or
         # -1, the status or -1, 1 the one more a trade may ask for, balls the bag is short,
-        # 1 short because the money did not reach at the last shop / 0 no shop before]]:
+        # 1 short because the money did not reach at the last shop / 0 no shop before,
+        # [who to take out of the PC for it first, its level, the highest level it may be
+        # at, 1 one the run keeps / 0 the catch helper as caught, the PC's town map, who of
+        # the party to leave there if it is full or -1 for anyone not needed] or 0
+        # (inhand.Hand.fetch), [[lowest level, times, HP % left]] where the weakening
+        # differs by the level it turns up at or 0]]:
         # one run's catches outside the Safari Zone, in the order the bag pays for them
-        # (balls.plan_run). The weakening is what the party in hand can do (weaken.py).
+        # (balls.plan_run). The weakening is what the party in hand can do (weaken.py); the
+        # chance and the HP % are the means over the levels the encounter table rolls.
         for c in ball_plan["catches"]:
             lack = c["missing"]
-            rate = engine.SPECIES[_species[c["species"]]]["catchRate"]
             rows[str(c["stage"])].setdefault("cb", []).append(
                 [places[c["stage"]][c["step"]], S(c["species"]), S(balls.NAME[c["ball"]]),
-                 round(capture.catch_chance(rate, c["ball"], c["hp"], c["status"]), 4),
+                 round(1 / c["throws"], 4),
                  round(c["throws"], 1), round(c["left"]), *c["level"],
                  S(c["by"]) if c["by"] else -1, S(c["move"]) if c["move"] else -1, c["hits"],
                  round(c["hp"] * 100), S(c["statusBy"]) if c["statusBy"] else -1,
                  S(c["statusMove"]) if c["statusMove"] else -1,
                  S(c["status"]) if c["status"] != "none" else -1, c.get("trade", 0), lack,
                  1 if lack and any((x["stage"], x["step"]) <= (c["stage"], c["step"]) and x["ball"] in balls.BETTER[c["ball"]]
-                                   for x in ball_plan["broke"]) else 0])
+                                   for x in ball_plan["broke"]) else 0,
+                 [S(f["name"]), f["level"], f["top"], 1 if f["kept"] else 0, f["town"],
+                  S(f["leave"]) if f["leave"] else -1] if (f := c.get("fetch")) else 0,
+                 [[lo, n, round(hp * 100)] for lo, n, hp in c["bands"]] if len(c["bands"]) > 1 else 0])
         # the app finds a purchase by its stop, like every other line
         place = functools.lru_cache(maxsize=None)(lambda s: stop_places(rows[str(s)], s))
         for p in purchases:
@@ -1070,7 +1081,8 @@ def main():
     # ball, HP fraction and status -- never level -- so the whole app needs just
     # one table keyed by the catch rates that actually occur, computed once here.
     # For each: the per-throw chance with each buyable ball at full HP and at the
-    # optimal setup (1 HP + asleep). The Master Ball is always 1.0 (not tabled).
+    # optimal setup (1 HP + asleep). The Master Ball is always 1.0 (not tabled), and kept
+    # for Mewtwo (balls.RESERVED).
     _CATCH_BALLS = ("Poke", "Great", "Ultra")
     RED_HP = 0.2
     catch_by_rate = {}
@@ -1089,22 +1101,25 @@ def main():
     # progression.STATIC_SOURCES (setwildbattle in each map's scripts.inc).
     _PLAYBOOK = [
         ("SPECIES_SNORLAX", 30, "Route 12 and Route 16 — two of them, both L30",
-         "Woken by the Poké Flute, so it acts on turn one. Lead with a False Swipe "
-         "user to chip it to red, then re-inflict Sleep (or Paralysis) and throw "
-         "Ultra Balls. Soft-reset friendly if you miss."),
+         "Woken by the Poké Flute, so it acts on turn one. Its stop on your route "
+         "says who in your party weakens it and with what. A Snorlax knows Yawn as "
+         "caught (it learns it at level 21), so the first can put the second to sleep. Save first: "
+         "it is gone if it faints."),
         ("SPECIES_ARTICUNO", 50, "Seafoam Islands B4F",
-         "Catch rate 3. False Swipe to 1 HP, then Sleep (best) or Paralyze and "
-         "throw Ultra Balls — bring a stack. Static encounter, no Repel tricks."),
+         "Catch rate 3. Its stop on your route says who weakens it and who puts it "
+         "to sleep. Poké Balls are the cheapest way at any catch rate: an Ultra Ball "
+         "costs six times as much for twice the odds. Save first."),
         ("SPECIES_ZAPDOS", 50, "Power Plant",
-         "Catch rate 3. False Swipe to red, Sleep or Paralyze, Ultra Balls. Its "
-         "Drill Peck hits hard — keep your catcher healthy."),
+         "Catch rate 3. Its stop on your route says who weakens it and who puts it "
+         "to sleep. Its Drill Peck hits hard, so switch the sleeper out once its "
+         "move is in. Save first."),
         ("SPECIES_MOLTRES", 50, "Mt. Ember summit (Sevii Islands)",
-         "Catch rate 3. False Swipe to 1 HP, Sleep or Paralyze, Ultra Balls. Mind "
-         "its Fire Spin chip on your catcher."),
+         "Catch rate 3. Its stop on your route says who weakens it and who puts it "
+         "to sleep. Save first."),
         ("SPECIES_MEWTWO", 70, "Cerulean Cave B1F",
-         "Catch rate 3 at L70 — the hardest catch in the game. Survive its Psychic "
-         "and Recover, False Swipe to 1 HP, Sleep it, then Ultra Balls — or spend "
-         "the Master Ball here, which most runs save exactly for this."),
+         "Catch rate 3 at L70 — the hardest catch in the game, and past the end of "
+         "this route. The guide keeps the Master Ball from Silph Co.'s President "
+         "for it: no catch on the way throws it."),
     ]
     playbooks = [{
         "name": engine.SPECIES[_sp]["name"], "cr": engine.SPECIES[_sp].get("catchRate", 0),
