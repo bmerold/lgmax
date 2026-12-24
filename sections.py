@@ -430,8 +430,27 @@ def pc_on_walk(step):
     passed = (_step_heal(step, doors, zones) or "").endswith("Pokémon Center")
     for n, (m, _x, _y) in enumerate(step["path"]):
         if "PokemonCenter" in m or m in doors and (passed or not m.startswith("Route")):
-            return m.split("_PokemonCenter")[0], n
+            return m.split("_PokemonCenter")[0], _past_obstacles(step["path"], n)
     return None
+
+def _past_obstacles(path, n):
+    """The corner of a walk its town's PC is really in reach from, for one that comes into
+    the town at corner `n`: the same, unless a cut tree, rock or boulder stands between
+    that corner and the Pokémon Center (world.center_on_foot) and the walk goes on to
+    clear it. Celadon's Gym is behind a cut tree (CeladonCity's object_events), so the
+    walk out of it is in Celadon City, with Cut still to use, before the PC. A field move
+    used on the way to a corner counts as used after it (playthrough.py, strip.swap_at),
+    so the PC is at the corner after the one the last obstacle leads to."""
+    import world as WD
+    m = path[n][0]
+    if "PokemonCenter" in m or WD.center_on_foot(tuple(path[n])): return n
+    hm, last = WD.grid(m).obstacle_hm, None
+    for k in range(n + 1, len(path)):
+        (_, x0, y0), (here, x, y) = path[k - 1], path[k]
+        if here != m: break
+        d = max(abs(x - x0), abs(y - y0), 1)
+        if any((x0 + (x - x0) * i // d, y0 + (y - y0) * i // d) in hm for i in range(1, d + 1)): last = k
+    return last + 1 if last is not None and last + 1 < len(path) else n
 
 _ROUTE_POS = None
 

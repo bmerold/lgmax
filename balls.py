@@ -9,7 +9,12 @@ The route is walked stop by stop with a bag of balls:
   - each catch stop throws, per species it catches, the expected number of balls
     (capture.expected_balls) under the guide's own catch line. Every catch is weakened
     first: from catch rate CATCH_LINE_RATE up into the red, below it to 1 HP and asleep.
-    Thrown at full HP the catches before Pewter cost more than the money in hand.
+    Thrown at full HP the catches before Pewter cost more than the money in hand;
+  - an in-game trade takes a Pokémon out of the party (ChoosePartyMon,
+    data/event_scripts.s), and a run with no spare of that name catches one more at the
+    last stop that has it (spares.trade_source, the guide's "Catch one more" line). Which
+    trades need it depends on the run's parties, and the plan is the route's, the same for
+    every run: so it throws for every trade's, and no run is short.
 
 Poké Balls are the cheapest per catch at every catch rate under those odds, so they are
 the plan's ball. A catch that would throw more than MAX_THROWS of them (the legendary
@@ -148,8 +153,25 @@ def _catches(step):
     return []
 
 
-def _plan_balls(stops):
-    """{(stage, i, species): ball} the plan throws, before any buying."""
+def trade_catches(route):
+    """{(stage, i): [species names]}: one more catch for each in-game trade, at the stop
+    spares.py has a run make it (the Safari Zone's throw the park's own balls)."""
+    import spares
+    names = {v["name"]: k for k, v in E.SPECIES.items()}
+    steps = {st["stage"]: st["steps"] for st in route["stages"]}
+    out = {}
+    for stage, sts in steps.items():
+        for i, s in enumerate(sts):
+            give = spares.GIVE.search(s["what"])
+            at = give and spares.trade_source(steps, names, stage, i, give[1])
+            if at and not steps[at[0]][at[1]]["map"].startswith("SafariZone"):
+                out.setdefault(at[:2], []).append(at[2])
+    return out
+
+
+def _plan_balls(stops, thrown):
+    """{(stage, i, species): ball} the plan throws, before any buying. `thrown`: the
+    species each stop throws at, by its place in `stops`."""
     out, master, ultra_by, great_by = {}, None, None, None
     sells = {}
     for k, (stage, i, s) in enumerate(stops):
@@ -159,7 +181,7 @@ def _plan_balls(stops):
                 sold = STOCK_UNTIL[mart][1] if mart in STOCK_UNTIL else sold
                 if "Ultra" in sold and ultra_by is None: ultra_by = k
                 if "Great" in sold and great_by is None: great_by = k
-        for name in _catches(s):
+        for name in thrown[k]:
             if throws(name, "Poke") <= MAX_THROWS: ball = "Poke"
             elif master is not None and "Master" not in out.values(): ball = "Master"
             elif ultra_by is not None: ball = "Ultra"
@@ -181,9 +203,14 @@ def plan(route):
 def plan_route(route):
     """{"buys": [...], "catches": [...], "short": [...]} for one version's route.
     buys: {stage, step, mart, ball, count, yen}; catches: {stage, step, species, ball,
-    throws, left}; short: catches the bag can't cover with no mart passed before."""
+    throws, left(, trade: 1 on the one more caught for an in-game trade)}; short: catches
+    the bag can't cover with no mart passed before."""
     stops = [(st["stage"], i, s) for st in route["stages"] for i, s in enumerate(st["steps"])]
-    chosen = _plan_balls(stops)
+    more = trade_catches(route)
+    # (species, caught for a trade) per stop: the stop's own catches, then the trades'
+    thrown = [[(n, False) for n in _catches(s)] + [(n, True) for n in more.get((stage, i), [])]
+              for stage, i, s in stops]
+    chosen = _plan_balls(stops, [[n for n, _ in t] for t in thrown])
     opened, done = set(), set()
     def open_marts(k):
         """{mart: balls it sells now} for the marts this stop passes, shop open."""
@@ -205,7 +232,7 @@ def plan_route(route):
         for k in range(k0, len(stops)):
             if k > k0 and any(ball in sold for sold in passes[k].values()): break
             stage, i, s = stops[k]
-            tot += sum(throws(n, ball) for n in _catches(s) if chosen[(stage, i, n)] == ball)
+            tot += sum(throws(n, ball) for n, _ in thrown[k] if chosen[(stage, i, n)] == ball)
         return tot
     bag = {b: 0.0 for b in (*BALLS, "Master")}
     buys, catches, short = [], [], []
@@ -220,7 +247,7 @@ def plan_route(route):
                     bag[ball] += n
                     buys.append({"stage": stage, "step": i, "mart": mart, "ball": ball,
                                  "count": n, "yen": n * price(ball)})
-        for name in _catches(s):
+        for name, trade in thrown[k]:
             ball = chosen[(stage, i, name)]
             t = 1.0 if ball == "Master" else throws(name, ball)
             for b in ((ball,) if ball == "Master" else BETTER[ball]):
@@ -230,7 +257,7 @@ def plan_route(route):
                                        "missing": round(t, 2)})
             catches.append({"stage": stage, "step": i, "species": name, "ball": ball,
                             "throws": round(1.0 if ball == "Master" else throws(name, ball), 2),
-                            "left": round(bag[ball], 1)})
+                            "left": round(bag[ball], 1), **({"trade": 1} if trade else {})})
     return {"buys": buys, "catches": catches, "short": short}
 
 

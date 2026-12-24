@@ -54,6 +54,21 @@ def receipts(step, names, picks):
     return [n for n in got if n == picks["dojo"]] if "pick one" in step["what"] else got
 
 
+def trade_source(steps, names, s, i, name):
+    """(section, step, name) of the last catch before a trade stop that has the Pokémon it
+    asks for or, where no grass or water has it, the form of it nearest to that. `steps`: the
+    route's steps by section. It is the route's alone, so balls.py plans its Poké Balls."""
+    forms = [names[name]]
+    while before := next((a for a, evs in E.EVOS.items() if any(ev["to"] == forms[-1] for ev in evs)), None):
+        forms.append(before)
+    stops = [(t, j, x) for t in sorted(steps) if t <= s for j, x in enumerate(steps[t])
+             if (t, j) < (s, i) and x["kind"] == "catch"]
+    for form in forms:
+        n = E.SPECIES[form]["name"]
+        if at := next(((t, j, n) for t, j, x in reversed(stops) if n in [m for m, _ in standin.species_of(x)]), None):
+            return at
+
+
 class Run:
     """One packed run and what is needed to walk it. `rows` are its packed sections by number,
     `at` the packed stop of each route step, `needs` strip.uses without the wild battles."""
@@ -138,6 +153,7 @@ class Run:
         # until the trade `due` is made; holding: the PC visit that Pokémon came out at
         # (`home`: the PC visit they come out again at, None for a walk back after the trade)
         lent, due, home, holding, self.lends, self.back, self.owed = {}, None, None, None, {}, {}, None
+        lent_in = {}        # line root -> the section it was put in the PC in
         for s in self.order:
             row, at = self.rows[s], self.at[s]
             for frm, to, *_ in row["de"]:
@@ -186,7 +202,7 @@ class Run:
                 shown = {self.line(n): n for n in strip.seats(row, at[max(i, 0)], i < 0, True) if n is not None}
                 free = self.lendable(s, i, max(bring), [r for r in shown if r in party & before], rank, leads.values())[:short]
                 if len(free) < short: return fail
-                for r, _ in free: party.discard(r); lent[r] = shown[r]
+                for r, _ in free: party.discard(r); lent[r] = shown[r]; lent_in[r] = s
                 due, self.lends[s, i] = max(bring), [shown[r] for r, _ in free]
                 self.owed = due
                 home = next((w for _, w in free if not w), free[0][1])
@@ -202,8 +218,11 @@ class Run:
                     (stored if x.first else away).append(x); spare.remove(x)
                 shown = {self.line(n): n for n in strip.seats(row, k, not at_pc, True) if n is not None}
                 for r in lent: self.twins[s, k, r] = {x.name for x in away if x.root == r}
+                # one that waited into a later section is in the PC as that section has it:
+                # a Pokédex evolution listed where it was caught is made by then (strip.held)
+                as_stored = lambda r, n: n if lent_in[r] == s else self.S(self.stored(r, s, self.pool[n]))
                 self.back[s, i, at_pc] = (self.visits[-1], [self.S(self.called(x, s)) for x in gone],
-                                          [[n, shown.get(r, n)] for r, n in lent.items()])
+                                          [[as_stored(r, n), shown.get(r, n)] for r, n in lent.items()])
                 party.update(lent); lent.clear(); due = None
             def seat(roots, i, got):
                 nonlocal party
@@ -318,25 +337,18 @@ class Run:
         return sorted(out, key=lambda x: (not x[1], rank.get(x[0], (0, 0))[0] != 2, x[0] in leads))
 
     def source(self, s, i, name):
-        """(section, step, name) of the last catch before a trade stop that has the Pokémon it
-        asks for or, where no grass or water has it, the form of it nearest to that."""
-        forms = [self.names[name]]
-        while before := next((a for a, evs in E.EVOS.items() if any(ev["to"] == forms[-1] for ev in evs)), None):
-            forms.append(before)
-        stops = [(t, j, x) for t in self.order if t <= s for j, x in enumerate(self.steps[t])
-                 if (t, j) < (s, i) and x["kind"] == "catch"]
-        for form in forms:
-            n = E.SPECIES[form]["name"]
-            if at := next(((t, j, n) for t, j, x in reversed(stops) if n in [m for m, _ in standin.species_of(x)]), None):
-                return at
+        """(section, step, name) of the one more catch a trade stop can ask for."""
+        return trade_source({t: self.steps[t] for t in self.order}, self.names, s, i, name)
 
     def late(self, s, i, r):
         """Seat a Pokémon at the first PC after the stop that hands it over, because a spare has
         its slot there. False where a fight or a field move needs it sooner."""
         row, at = self.rows[s], self.at[s]
         q = next((j for j in range(i + 1, len(at)) if self.pcs[s][j]), None)
+        pc = (q, self.pcs[s][q][1]) if q is not None else (standin.NEVER, 0)
+        self.cover(s, r, i, pc)
         need = min((u for u in self.needs[s].get(r, ()) if u[0] > i), default=(standin.NEVER, 0))
-        if need < ((q, self.pcs[s][q][1]) if q is not None else (standin.NEVER, 0)): return False
+        if need < pc: return False
         seat = next((p for p in row["pp"] if self.line(p[0]) == r and p[6]), None)
         if not seat: return False           # a field-move helper, not one of the section's six
         _, was, until = seat[6]
@@ -355,6 +367,28 @@ class Run:
                     events.insert(next((n for n, e in enumerate(events) if e[0] >= there), len(events)), swap)
                 swap[3].append([*mine])
         return True
+
+    def cover(self, s, r, i, pc):
+        """Leave a field move with the member that has done it so far, until the section's
+        own carrier is out of the PC. The route hands LeafGreen's Krabby over at the end of
+        section 19 with six along, and the walk to the next PC cuts a tree on Route 2: the
+        Raticate that cut every tree before it (field_moves' early helper, a member that
+        knows the move) cuts that one too. Its `em` row then runs to that stop, and the use
+        is the helper's need, not the carrier's."""
+        row, at = self.rows[s], self.at[s]
+        mine = {self.pool[h[0]] for h in row["hm"] if h[2] != -1 and self.line(h[2]) == r}
+        stop = at[pc[0]] if pc[0] != standin.NEVER else standin.NEVER
+        for e in row.get("em", []):
+            # a member that knows the move, or a helper that is along until that PC or longer
+            stays = not e[3] or e[3] == 1 and (not e[6] or e[6][0] < 0 or e[6][0] >= stop)
+            if self.pool[e[0]] not in mine or not stays: continue
+            mv = next(m for m in FM.HM.HM_MOVE.values() if E.MOVES[m]["name"] == self.pool[e[0]])
+            for j in range(i + 1, len(at)):
+                early = [(j, c) for c, _ in FM.used(self.steps[s][j]).get(mv, []) if (j, c) < pc]
+                if not early: continue
+                self.needs[s][r] = [u for u in self.needs[s].get(r, ()) if u not in early]
+                self.needs[s][self.line(e[1])] = [*self.needs[s].get(self.line(e[1]), ()), *early]
+                e[4] = max(e[4], at[j])
 
     def settle(self):
         """Settle every seat. Returns None, or (section, line root) of a fill-in that has to
