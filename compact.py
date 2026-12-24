@@ -4,7 +4,7 @@ fetch. Same information, far fewer bytes: repeated object
 keys become positional arrays, and shared strings become indices into pools.
 """
 import base64, collections, functools, json, os, re, sys
-import aides, balls, engine, playthrough, progression, capture, spares, stones, strip
+import aides, balls, engine, playthrough, progression, capture, spares, stones, strip, trade_evos, training_cost
 import train_stops
 import constraints as C
 import walking as W
@@ -696,8 +696,9 @@ def main():
         plans, forms, in_pc = strip.held(
             per_stage, route, got, _species, _R.battle_key,
             {st: [(_species[r["from"]], _species[r["to"]]) for r in rs] for st, rs in evos.items()},
+            # not the stone of a spare a trade asks for: that one is never seated
             {_species[n]: tuple(p["at"][0][:2]) for p in purchases if p.get("item") in stones.STORE_STONES
-             for n in p["teaches"]}, picks)
+             and not p.get("trade") for n in p["teaches"]}, picks)
         per_stage = {k: {**sec, "partyPlan": [p for p in plans[int(k)]
                                               if (int(k), C.line_root(p["species"])) not in idle]} if sec else sec for k, sec in per_stage.items()}
         order = sorted(int(k) for k, v in per_stage.items() if v)
@@ -916,6 +917,21 @@ def main():
             bill, sw = (per_stage.get(s) or per_stage[str(s)]).get("pcWalk"), rows[str(s)].get("sw")
             if bill and sw and (sw[0], sw[2]) == (strip.GO_BACK, bill["town"]):
                 rows[str(s)]["pw"] = [bill["turns"], bill["steps"], bill["town"]]
+        # te = [[trade stop, name of the spare caught for it, form the trade asks for, level
+        # caught at, level it evolves at or 0, grind turns, grind seconds, [areas to grind
+        # in], stone or 0, where the route finds that stone or 0 for bought at Celadon]]:
+        # what evolving that spare takes (trade_evos.py), on the trade's own section
+        places = {s: stop_places(rows[str(s)], s) for s in order}
+        spare_stones = stones.trade_stones(solved, route)
+        for (ts, tstop), b in trade_evos.bills(
+                [(s, [t[0], *(pool[x] for x in t[1:4]), *t[4:]]) for s in order for t in rows[str(s)].get("tc", [])],
+                lambda s, stop: route_steps_by_stage[s][places[s].index(stop)],
+                lambda sp: training_cost.obtained_level(sp, _avail), _species).items():
+            found = (spare_stones.get((ts, places[ts].index(tstop))) or (0, 0))[1]
+            rows[str(ts)].setdefault("te", []).append(
+                [tstop, S(b["caught"]), S(b["form"]), b["from"], b["to"], round(b["turns"]), b["sec"],
+                 [S(a) for a in b["areas"]], S(engine.ITEMS[b["stones"][0]]["name"]) if b["stones"] else 0,
+                 S(_BG.pretty_location(found[1])) if found else 0])
         # the app finds a purchase by its stop, like every other line
         place = functools.lru_cache(maxsize=None)(lambda s: stop_places(rows[str(s)], s))
         for p in purchases:

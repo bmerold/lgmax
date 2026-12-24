@@ -1948,7 +1948,7 @@ function renderRunProgress(){
    real play; the three constants are the obvious knobs. Grinding is priced by the
    grind simulator itself (training.py: finding each wild battle, fighting it, the
    Center round-trips), shipped as seconds on each training row (tr[5]) and each
-   Pokedex evolution row (de[4]). */
+   Pokedex evolution row (de[4]) and each spare evolved for an in-game trade (te[6]). */
 const SEC_PER_STEP = 0.28, SEC_PER_TURN = 5, SEC_PER_FIGHT = 10;
 const estSeconds = (steps, turns, fights) =>
   steps * SEC_PER_STEP + turns * SEC_PER_TURN + fights * SEC_PER_FIGHT;
@@ -1964,7 +1964,8 @@ function legSeconds(L){ return L ? estSeconds(L.st || 0, L.t || 0, L.b || 0) : 0
    starters you didn't pick are already dropped by sectionEvos) */
 const trainSeconds = d => ((d && d.tr) || []).reduce((a, t) => a + (t[5] || 0), 0);
 const dexEvoSeconds = d => sectionEvos(d).reduce((a, it) =>
-  a + Math.max(0, ...it.options.map(r => r[4] || 0)), 0);
+  a + Math.max(0, ...it.options.map(r => r[4] || 0)), 0)
+  + ((d && d.te) || []).reduce((a, t) => a + t[6], 0);
 function runTime(){
   let turns = 0, fights = 0, train = 0, dex = 0, back = 0;
   for (const s of STAGES){
@@ -1989,7 +1990,7 @@ function renderMast(){
     [totalSections(), "sections"],
     [(ROUTE.total || 0).toLocaleString(), "steps to 100%"],
     (() => { const rt = runTime(); return [fmtDur(rt.total), "est. playtime",
-     `Rough estimate with battle scene OFF and fast text. Walkthrough ${fmtDur(rt.walk)} (${SEC_PER_STEP}s per step running, ${SEC_PER_TURN}s per battle turn, ${SEC_PER_FIGHT}s fixed per fight) + training the team ${fmtDur(rt.train)} + levelling Pokédex evolutions ${fmtDur(rt.dex)} (grind time from the best wild spot at each level, including finding battles and Center trips).`]; })()
+     `Rough estimate with battle scene OFF and fast text. Walkthrough ${fmtDur(rt.walk)} (${SEC_PER_STEP}s per step running, ${SEC_PER_TURN}s per battle turn, ${SEC_PER_FIGHT}s fixed per fight) + training the team ${fmtDur(rt.train)} + levelling Pokédex evolutions and the Pokémon in-game trades ask for ${fmtDur(rt.dex)} (grind time from the best wild spot at each level, including finding battles and Center trips).`]; })()
   ];
   document.getElementById("mastStats").innerHTML = rows
     .map(([v, l, t]) => `<div class="mstat"${t ? ` title="${esc(t)}"` : ""}><b>${v}</b><span>${l}</span></div>`).join("");
@@ -3436,10 +3437,29 @@ const boxText = (d, [at, town, outs, ins, who, trades, lent]) => {
   const todo = swapTodo([...each(outs.map(x => boxName(d, x, at, "pc"))), ...(lent || []).map(mon)], ins.map(takeName));
   const says = [todo && `${todo}${outs.length && who.length ? ` to make room for ${listOf(who.map(mon))}` : ""}.`,
     ...(trades || []).map(([x, give, ...deal]) => `take your spare ${mon(x)} out of the PC${
-      x === give ? "" : ` and evolve it into ${mon(give)}`}: ${tradeFor(d, x === give ? "it" : "that", ...deal)}.`)].filter(Boolean);
+      x === give ? "" : ` and evolve it into ${mon(give)}`}: ${tradeFor(d, x === give ? "it" : "that", ...deal)}.${
+      tradeEvoText(false, deal[1], deal[2])}`)].filter(Boolean);
   return `At the Pokémon Center ${/^Route/.test(town) ? "on" : "in"} <b>${esc(prettyMap(town))}</b>, ${
     says.map((x, i) => i ? x[0].toUpperCase() + x.slice(1) : x).join(" ")}`;
 };
+/* d.te = [[trade stop, name of the spare caught for it, form the trade asks for, level caught
+   at, level it evolves at or 0, grind turns, grind seconds, [areas to grind in], stone or 0,
+   where the route finds that stone or 0 for one more bought at Celadon]], on the trade's own
+   section: what evolving that spare takes (trade_evos.py). `caught` words it where the spare
+   is caught, else where it comes out of the PC, when the levels may already be done. */
+function tradeEvoText(caught, sec, at){
+  const t = ((secData(sec) || {}).te || []).find(t => t[0] === at);
+  if (!t) return "";
+  const [, , form, , to, turns, secs, areas, stone, found] = t, b = x => `<b>${esc(str(x))}</b>`;
+  const grind = `~${turns} turns of wild battles, ${fmtDur(secs)}`;
+  const level = !to ? "" : caught
+    ? ` Raise it to <b>Lv ${to}</b> before then (${grind}${areas.length ? `; fastest: ${areas.map(b).join(", then ")}` : ""}). It only gains levels while it is in your party.`
+    : ` If it is not ${b(form)} yet, raise it to <b>Lv ${to}</b> first (${grind}).`;
+  const item = !stone ? "" : caught
+    ? ` It needs a ${b(stone)} of its own: ${found ? `one the route finds at ${b(found)}` : "one more from the Celadon Dept. Store, listed with your purchases"}.`
+    : ` Use ${found ? `a ${b(stone)} found at ${b(found)}` : `the ${b(stone)} bought for it`} on it.`;
+  return level + item;
+}
 /* "you trade it for Farfetch'd at stop 1": an in-game trade takes a Pokémon from the party,
    so the one it asks for has to be along (spares.py) */
 const tradeFor = (d, it, got, sec, at) => `you trade ${it} for <b>${esc(str(got))}</b> ${
@@ -3454,7 +3474,8 @@ function catchLines(d, st){
   const late = d.si && d.si[9] ? [] : (d.pp || []).filter(p => p[6] && p[6][3] === at);
   return [...(d.fc || []).filter(f => f[0] === at).map(f => `Catch ${listOf(f[1].map(mon))} first here, while your party has room.`),
     ...(d.tc || []).filter(c => c[0] === at).map(([, x, give, ...deal]) => `Catch one more ${mon(x)} here${
-      x === give ? "" : ` and evolve it into ${mon(give)}`}: ${tradeFor(d, x === give ? "it" : "that", ...deal)}.`),
+      x === give ? "" : ` and evolve it into ${mon(give)}`}: ${tradeFor(d, x === give ? "it" : "that", ...deal)}.${
+      tradeEvoText(true, deal[1], deal[2])}`),
     ...late.map(p => `${mon(p[6][1] === -1 ? p[0] : p[6][1])} goes to the PC, because your party is full. The guide says when to take it out.`),
     ...(d.tb || []).filter(t => t[0] === at).map(([, town, outs, ins]) => `After the trade, go back to the Pokémon Center ${
       /^Route/.test(town) ? "on" : "in"} <b>${esc(prettyMap(town))}</b> and ${swapTodo(outs.map(mon), ins.map(takeName))}.`)];

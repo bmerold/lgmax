@@ -2858,8 +2858,12 @@ check("sale-only finds are sold once each, Nugget Bridge's included",
 # buyable before that city opens.
 _corebuys = [b for per in _econ.get("coreBuys", {}).values() for opts in per.values()
              for buys in opts for b in buys]
-_stonebuys = _per_run("stoneBuys", "coreStoneBuys")
-_buys = [b for buys in _stonebuys.values() for b in buys] + _econ.get("endgame", []) + _tmbuys + _corebuys
+# a stone for the spare an in-game trade asks for evolved has its own guard ("each evolved
+# trade spare...", below); `_stonebuys` are the ones the run's own parties need
+_all_stonebuys = _per_run("stoneBuys", "coreStoneBuys")
+_stonebuys = {k: [b for b in buys if not b.get("trade")] for k, buys in _all_stonebuys.items()}
+_trade_stonebuys = {k: [b for b in buys if b.get("trade")] for k, buys in _all_stonebuys.items()}
+_buys = [b for buys in _all_stonebuys.values() for b in buys] + _econ.get("endgame", []) + _tmbuys + _corebuys
 check("nothing is buyable before its shop opens",
       all(p.get("stage", 0) >= _econ.get("gcStage", 15) for p in _buys),
       str([p["what"] for p in _buys if p.get("stage", 0) < _econ.get("gcStage", 15)][:5]))
@@ -3365,6 +3369,72 @@ check("the ball plan throws once more for each in-game trade, at the last stop t
       _gives and _srcs == _trade_balls and all(a[:2] < (st, i) for st, i, n in _gives
                                               if (a := _SP.trade_source(_steps_of, _names, st, i, n))),
       f"{dict(_srcs)} != {dict(_trade_balls)}")
+# An in-game trade takes the species it names (src/data/ingame_trades.h), and some name an
+# evolved form. The page once said only "evolve it into Nidorina": the second Nidoran's
+# levels were in no bill, nor was the second Thunder Stone of a run that keeps its own
+# Raichu (issue #180). Each one handed over in another form than it is caught or stored in
+# has its way there billed by the trade's section: the Pokédex's own one by its evolution
+# row, a spare caught for the trade by a `te` row (trade_evos.py) with the levels to the
+# game's own evolution level, their grind, and a stone no other evolution has: one the
+# route found in an earlier section and the parties left over, or one more it buys.
+_PRE_EVO = {ev["to"]: (frm, ev) for frm, evs in E.EVOS.items() for ev in evs}
+def _evo_path(caught, asked):
+    out = []
+    while asked != caught and asked in _PRE_EVO:
+        asked, ev = _PRE_EVO[asked]
+        out.insert(0, ev)
+    return out if asked == caught else []
+_te_bad = []
+for _k, _run in _packed.items():
+    _tcs = {tuple(t[4:6]): (int(s), t) for s, row in _run.items() for t in row.get("tc", [])}
+    _tes = {(int(s), t[0]): t for s, row in _run.items() for t in row.get("te", [])}
+    _asked = {tuple(t[3:5]): (_pool[t[0]], _pool[t[1]]) for row in _run.values()
+              for b in row.get("bx", []) for t in (b[5] if len(b) > 5 else [])}
+    _asked.update({trade: (_pool[t[1]], _pool[t[2]]) for trade, (_, t) in _tcs.items()})
+    # the found stones the parties leave over, counted as the stone guard above does
+    _first, _over = {}, {i: list(got) for i, got in _stone_at.items()}
+    for _st in sorted((int(s) for s, sec in secs[_k].items() if sec), reverse=True):
+        _first.update({t["species"]: _st for t in secs[_k][str(_st)]["team"] if t["species"] in _needs})
+    for _sp, _st in sorted(_first.items(), key=lambda x: (x[1], x[0])):
+        _ready = [g for g in _over[_needs[_sp][1]] if g[0] < _st]
+        if _ready: _over[_needs[_sp][1]].remove(_ready[0])
+    _bought = [(b["stage"], b["what"], *b["teaches"]) for b in _trade_stonebuys.get(_k, [])]
+    for _trade, (_have, _give) in sorted(_asked.items()):
+        _te = _tes.pop(_trade, None)
+        if _have == _give or _trade not in _tcs:
+            _dex = any(_pool[r[1]] == _give and int(s) <= _trade[0] for s, row in _run.items() for r in row["de"])
+            if _te or not (_have == _give or _dex): _te_bad.append((_k, _trade, _have, _give, "no evolution row"))
+            continue
+        _path = _evo_path(_names[_have], _names[_give])
+        _lv = [ev["param"] for ev in _path if ev["method"] == "LEVEL"]
+        _item = [ev["param"] for ev in _path if ev["method"] == "ITEM"]
+        if not _te or not _path or len(_lv) + len(_item) != len(_path) or len(_item) > 1 \
+                or (_pool[_te[1]], _pool[_te[2]]) != (_have, _give) or (_tcs[_trade][0], _tcs[_trade][1][0]) >= _trade:
+            _te_bad.append((_k, _trade, _have, _give, "no bill")); continue
+        _, _, _, _from, _to, _turns, _sec, _areas, _stone, _found = _te
+        if (_to < max(_lv) or _to <= _from or _turns <= 0 or _sec <= 0 or not _areas) if _lv else _to:
+            _te_bad.append((_k, _trade, _have, _give, "levels", _te[3:8]))
+        if [E.ITEMS[i]["name"] for i in _item] != ([_pool[_stone]] if _stone else []):
+            _te_bad.append((_k, _trade, _have, _give, "stone"))
+        elif _item and _found:
+            _mine = next((g for g in _over[_item[0]] if g[0] < _trade[0] and _BG.pretty_location(g[1]) == _pool[_found]), None)
+            if _mine: _over[_item[0]].remove(_mine)
+            else: _te_bad.append((_k, _trade, _have, _give, "that stone is spoken for, or not found yet"))
+        elif _item:
+            if (_trade[0], _pool[_stone], _give) in _bought: _bought.remove((_trade[0], _pool[_stone], _give))
+            else: _te_bad.append((_k, _trade, _have, _give, "stone not bought"))
+    if _tes or _bought: _te_bad.append((_k, "a bill for no trade", sorted(_tes), _bought))
+check("each evolved trade spare has a billed path to its form before the trade stop",
+      not _te_bad, f"{len(_te_bad)}: {_te_bad[:4]}")
+# the rule on its own: caught at or past the level it evolves a level later, at the game's
+# level and not the timing plan's, and a stone evolution asks for the stone and no levels
+import trade_evos as _TE
+_te_rule = [(b["from"], b["to"], b["turns"] > 0, b["stones"]) for b in (
+    _TE.bill("SPECIES_NIDORAN_F", "SPECIES_NIDORINA", 7), _TE.bill("SPECIES_SLOWPOKE", "SPECIES_SLOWBRO", 40),
+    _TE.bill("SPECIES_PIKACHU", "SPECIES_RAICHU", 5), _TE.bill("SPECIES_RAICHU", "SPECIES_RAICHU", 5))]
+check("a trade spare's bill is the levels to its evolution, or its stone",
+      _te_rule == [(7, 16, True, []), (40, 41, True, []), (5, 0, False, ["ITEM_THUNDER_STONE"]), (5, 0, False, [])],
+      str(_te_rule))
 # Nothing is bought to fill a slot: a section that teaches a shop TM throws the move. At
 # the League a backup that the real-roll replays throw counts, since they set its level.
 _idle_buys = []

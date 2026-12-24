@@ -12,8 +12,10 @@ so it is bought. An evolution wanted only for the Pokédex has no fight to be re
 for, so it waits for the stones the parties leave over. Moon Stones aren't sold and
 stay with the solver's own budget (sections.moon_budget).
 """
+import re
 import build_graph as G
 import celadon
+import constraints as C
 import engine as E
 
 STORE_STONES = ("ITEM_FIRE_STONE", "ITEM_WATER_STONE", "ITEM_THUNDER_STONE", "ITEM_LEAF_STONE")
@@ -46,10 +48,39 @@ def party_uses(run):
     return sorted((st, sp) for sp, st in first.items())
 
 
+TRADE = re.compile(r"Trade for .+? \(give (.+?)\)")
+
+
+def trade_uses(run, route):
+    """[(stage, step, species)]: each in-game trade that asks for a stone-evolved form
+    (Raichu for the Electrode, src/data/ingame_trades.h) in a run whose parties seat that
+    line. The player's own one is the plan's then, before the trade or after it, so one
+    more is caught to hand over (spares.Run.giver), and it needs a stone of its own. A run
+    that never seats the line hands over its Pokédex one, whose stone plan() counts.
+    verify.py holds this to the spare catches the page really words."""
+    by_name = {E.SPECIES[sp]["name"]: sp for sp in STONE_EVOS}
+    seated = {C.line_root(m["species"]) for sec in run.values() if sec
+              for k in ("team", "partyPlan") for m in sec.get(k, [])}
+    return [(st["stage"], i, sp) for st in route["stages"] for i, step in enumerate(st["steps"])
+            if (sp := (m := TRADE.match(step["what"])) and by_name.get(m[1])) and C.line_root(sp) in seated]
+
+
 def plan(run, route):
     """(buys, free) for one run: buys is [(stage, species)], the stones to pay for;
     free is {species: (stage, map)}, the found stone each other evolution uses."""
-    left, buys, free = found(route), [], {}
+    return _allot(run, route)[:2]
+
+
+def trade_stones(run, route):
+    """{(stage, step) of the trade: (species, (stage, map) of the found stone its spare
+    uses, or None where the run has to buy one)}. Kept apart from plan(): the run's own
+    Pokémon of that species has a stone there under the same name."""
+    return _allot(run, route)[2]
+
+
+def _allot(run, route):
+    """(buys, free, trade stones): every stone the route finds goes to one evolution."""
+    left, buys, free, trades = found(route), [], {}, {}
     uses = party_uses(run)
     for stage, sp in uses:
         spare = left[STONE_EVOS[sp][1]]
@@ -57,6 +88,11 @@ def plan(run, route):
             free[sp] = spare.pop(0)
         else:
             buys.append((stage, sp))
+    # a spare evolved for a trade is handed over there, so it comes before the Pokédex's
+    # own evolutions, which can wait for any later stone
+    for stage, step, sp in trade_uses(run, route):
+        spare = left[STONE_EVOS[sp][1]]
+        trades[stage, step] = (sp, spare.pop(0) if spare and spare[0][0] < stage else None)
     # What the parties never field, by what it evolves from: one Pokémon, so several
     # targets (Eevee's) are a choice, already made if the party fields one of them.
     by_name = {E.SPECIES[sp]["name"]: sp for sp in STONE_EVOS}
@@ -75,7 +111,7 @@ def plan(run, route):
             spare[0][1].pop(0)
         elif not spare:
             buys.append(opts[0])
-    return sorted(buys), free
+    return sorted(buys), free, trades
 
 
 def seat_forms(run, route):
