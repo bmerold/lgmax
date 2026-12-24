@@ -3249,11 +3249,16 @@ _idle_buys = []
 for run, per in secs.items():
     _bought, _had = _bill_of(per), {}
     for st in sorted(int(k) for k, sec in per.items() if sec):
+        # a move the battle log has the Pokemon pick is one the guide shows it throwing, even
+        # where it faints before it acts and spends no PP (sections.logged_moves): a Fearow
+        # sent in against Giovanni's Kangaskhan picked Hyper Beam and went down first
+        _picks = {(s.get("bySpecies"), s.get("move")) for e in per[str(st)]["log"] for s in e["steps"]}
         for t in per[str(st)]["team"]:
             root = C.line_root(t["species"])
             _idle_buys += [(run, st, t["name"], mv["name"]) for mv in t["moves"]
                            if mv["name"] not in _had.get(root, ()) and mv["src"].startswith("TM")
                            and _bought[(st, mv["name"])] and not mv["used"]
+                           and (t["species"], mv["name"]) not in _picks
                            and not (st == _SEC.TAC.LEAGUE_STAGE
                                     and mv.get("replayUse"))]
             _had[root] = {mv["name"] for mv in t["moves"]}
