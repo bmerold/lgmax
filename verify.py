@@ -1275,6 +1275,17 @@ routej = json.load(open(f"{OUT}/route.json"))
 import tour as TOUR
 route_nodes = TOUR.harvest()
 
+# A section that ends on an ordinary trainer ends on the one the walk out passes
+# last (tour.exit_anchor). Viridian Forest once ended on Bug Catcher Rick, the first
+# trainer inside the south door (data/maps/ViridianForest/map.json: Rick 47,45 by the
+# way in, Sammy 7,22 by the north gate at 5,9): the walk fought Sammy first, came back
+# for Rick, and the next section crossed the whole forest again, 201 steps to Pewter.
+_forest = [s["what"] for s in routej["stages"][3]["steps"]
+           if s["kind"] == "trainer" and s["map"] == "ViridianForest"]
+_out = sum(1 for p in routej["stages"][4]["steps"][0]["path"] if p[0] == "ViridianForest")
+check("Viridian Forest is walked once: Rick by the way in first, Sammy by the way out last",
+      _forest and (_forest[0], _forest[-1]) == ("Bug Catcher Rick", "Bug Catcher Sammy") and _out <= 4,
+      f"{_forest}, {_out} forest corners on the way to Pewter")
 check("the route leaves nothing uncollected", not routej.get("left"),
       str(routej.get("left", [])[:4]))
 

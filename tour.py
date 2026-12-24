@@ -601,6 +601,34 @@ def stage_anchor(stage, nodes):
         if n: return n
     return None
 
+# A section that ends on its boss (a Leader, the rival, a story fight) ends there
+# whatever the walk. One that ends on an ordinary trainer just has to end somewhere,
+# and route_order's guess at the last one is a straight line through the map: in
+# Viridian Forest, whose doors are both gatehouses, it fell back to north-first and
+# named Bug Catcher Rick, the first trainer inside the SOUTH door. The walk then
+# fought Sammy by the exit first, came back to Rick last, and the next section
+# opened with the whole forest again. So an ordinary last fight is the one the walk
+# out passes last: the trainer nearest, in real steps, to anything the next section
+# with stops of its own will visit. Only while the run is on foot: once HM02 Fly is
+# held the next section opens with a flight, and steps to it mean nothing (pinning
+# Route 21's last swimmer had section 25 swim that route twice).
+PLAIN_FIGHT = "trainer"     # encounters.json kind: not gym/rival/boss/elite4/champion
+
+def exit_anchor(stage, anchor, picked, tiles, later):
+    """`anchor`, or the ordinary trainer of this stage nearest the next one's stops."""
+    kinds = {e["id"]: e["kind"] for e in json.load(open(f"{OUT}/encounters.json"))}
+    plain = lambda n: n["kind"] == "trainer" and kinds.get(n.get("enc")) == PLAIN_FIGHT
+    if anchor is None or not plain(anchor) or not later: return anchor
+    if stage >= P.HM_STAGE["FLY"]: return anchor
+    nxt = min(n["_st"] for n in later)
+    goals = {WD.reach_tile((n["map"], n["x"], n["y"]), nxt) for n in later if n["_st"] == nxt}
+    def steps_out(i):
+        d = WD.bfs(tiles[i], nxt, targets=goals)
+        return min((d[g] for g in goals if g in d), default=INF)
+    best = min((i for i, n in enumerate(picked) if plain(n)),
+               key=lambda i: (steps_out(i), i != picked.index(anchor), i))
+    return picked[best] if steps_out(best) < INF else anchor
+
 # ------------------------------------------------------------------ solver
 def scc_groups(mat, n, start_row=0):
     """One-way terrain (Cycling Road's downhill, the Seafoam hole drops)
@@ -1406,6 +1434,8 @@ def solve(max_stage=None, verbose=True):
         anchor = next((n for n in picked if n.get("what") in EVENT_ANCHORS), None)
         if anchor is None:
             anchor = stage_anchor(stage, picked)
+            anchor = exit_anchor(stage, anchor, picked, tiles,
+                                 [n for n in pending if n["_st"] > stage])
         end_i = picked.index(anchor) if anchor in picked else None
 
         # distance matrix: start + every node tile. A hop can instead return to a
