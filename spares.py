@@ -339,8 +339,10 @@ class Run:
         its slot there. False where a fight or a field move needs it sooner."""
         row, at = self.rows[s], self.at[s]
         q = next((j for j in range(i + 1, len(at)) if self.pcs[s][j]), None)
+        pc = (q, self.pcs[s][q][1]) if q is not None else (standin.NEVER, 0)
+        self.cover(s, r, i, pc)
         need = min((u for u in self.needs[s].get(r, ()) if u[0] > i), default=(standin.NEVER, 0))
-        if need < ((q, self.pcs[s][q][1]) if q is not None else (standin.NEVER, 0)): return False
+        if need < pc: return False
         seat = next((p for p in row["pp"] if self.line(p[0]) == r and p[6]), None)
         if not seat: return False           # a field-move helper, not one of the section's six
         _, was, until = seat[6]
@@ -359,6 +361,28 @@ class Run:
                     events.insert(next((n for n, e in enumerate(events) if e[0] >= there), len(events)), swap)
                 swap[3].append([*mine])
         return True
+
+    def cover(self, s, r, i, pc):
+        """Leave a field move with the member that has done it so far, until the section's
+        own carrier is out of the PC. The route hands LeafGreen's Krabby over at the end of
+        section 19 with six along, and the walk to the next PC cuts a tree on Route 2: the
+        Raticate that cut every tree before it (field_moves' early helper, a member that
+        knows the move) cuts that one too. Its `em` row then runs to that stop, and the use
+        is the helper's need, not the carrier's."""
+        row, at = self.rows[s], self.at[s]
+        mine = {self.pool[h[0]] for h in row["hm"] if h[2] != -1 and self.line(h[2]) == r}
+        stop = at[pc[0]] if pc[0] != standin.NEVER else standin.NEVER
+        for e in row.get("em", []):
+            # a member that knows the move, or a helper that is along until that PC or longer
+            stays = not e[3] or e[3] == 1 and (not e[6] or e[6][0] < 0 or e[6][0] >= stop)
+            if self.pool[e[0]] not in mine or not stays: continue
+            mv = next(m for m in FM.HM.HM_MOVE.values() if E.MOVES[m]["name"] == self.pool[e[0]])
+            for j in range(i + 1, len(at)):
+                early = [(j, c) for c, _ in FM.used(self.steps[s][j]).get(mv, []) if (j, c) < pc]
+                if not early: continue
+                self.needs[s][r] = [u for u in self.needs[s].get(r, ()) if u not in early]
+                self.needs[s][self.line(e[1])] = [*self.needs[s].get(self.line(e[1]), ()), *early]
+                e[4] = max(e[4], at[j])
 
     def settle(self):
         """Settle every seat. Returns None, or (section, line root) of a fill-in that has to
