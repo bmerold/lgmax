@@ -344,6 +344,9 @@ class Run:
         came in as. A core's Rhyhorn was put in the PC for a trade as the section that fields
         its Rhydon started, and the line said to put "Rhydon" in. `leads`: the section's wild
         leads, {pool index of a map: line root}."""
+        # one caught here, or whose stone is bought here, changes name at a stop its seat
+        # already follows (strip.held's `was` and `until`)
+        if any(p[6] and p[6][1] != -1 for p in self.rows[s]["pp"] if self.line(p[0]) == r): return seat
         if i >= 0:
             pc = (i, self.pcs[s][i][1])
             mine = {self.pool[m] for m, lead in leads.items() if lead == r}
