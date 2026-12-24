@@ -191,6 +191,12 @@ JSON in `data/`. `tour.py` runs before `sections.py`, so `sections.py` may read 
   labelled and billed as the TM). The Move Maniac isn't used: the route finds one mushroom. All are
   per-run state: `reset_hm_held` clears them and `_solve_run`'s snapshots restore them. Pass 1 and the core's
   measuring run have no owner plan, so they record nothing.
+- **Evolution grind plans are an annotation.** `evo_grind.py` (called by `compact.py`, about a
+  minute a version) gives every level-up row of `de` a plan in the section's `gp` rows: which form
+  to raise (a wild Kakuna or Metapod knows Harden alone), where, alone or leading and switching to a
+  partner of that section's party (experience split per `Cmd_getexp`), the heal spot and the time
+  with the walk. It reads the solve and changes none of it: the solver's bills and `de[4]` stay
+  `training_cost`'s. `evo_grind.pack` has the field map; the page reads it in `evoPlanHtml`.
 - **Nothing fights before the route hands it over.** An in-game trade waits for the Pokémon it asks
   for (`progression.trade_availability`), and `sections.line_joins` gives the trainer ordinal of the
   first stop (catch, gift, trade, fossil lab) that hands a line over, read from `data/route.json`.
