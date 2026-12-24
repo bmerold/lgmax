@@ -1966,13 +1966,15 @@ const trainSeconds = d => ((d && d.tr) || []).reduce((a, t) => a + (t[5] || 0), 
 const dexEvoSeconds = d => sectionEvos(d).reduce((a, it) =>
   a + Math.max(0, ...it.options.map(r => r[4] || 0)), 0);
 function runTime(){
-  let turns = 0, fights = 0, train = 0, dex = 0;
+  let turns = 0, fights = 0, train = 0, dex = 0, back = 0;
   for (const s of STAGES){
     const d = secData(s.id);
+    back += pcWalkSeconds(d);
     legsOf(d).forEach(L => { if (L){ turns += L.t || 0; fights += L.b || 0; } });
     train += trainSeconds(d); dex += dexEvoSeconds(d);
   }
-  const walk = estSeconds(ROUTE.total || 0, turns, fights);
+  // ROUTE.total is the route's own steps; a walk back to a PC (d.pw) is on top of it
+  const walk = estSeconds(ROUTE.total || 0, turns, fights) + back;
   return {walk, train, dex, total: walk + train + dex};
 }
 function runSeconds(){ return runTime().total; }
@@ -3398,12 +3400,17 @@ const swapTodo = (outs, take) => [outs.length ? `put ${listOf(outs)} in the PC` 
 /* d.al = names the section seats that were handed over with the party open (spares.py) */
 const alongText = d => (d.al || []).length ? `${listOf(d.al.map(x => `<b>${esc(str(x))}</b>`))} ${
   d.al.length > 1 ? "are" : "is"} in your party already.` : "";
+/* d.pw = [turns, steps, town]: the walk back to a PC that d.sw's "go back" costs, as the
+   solver billed it (pc_walk.py); the steps are the ones made on foot */
+const pcWalkSeconds = d => d && d.pw ? d.pw[1] * SEC_PER_STEP : 0;
+const pcWalkText = d => d.pw && d.sw[0] === 1
+  ? ` The detour is about <b>${d.pw[1]}</b> steps on foot (${fmtDur(pcWalkSeconds(d))}), counted in the playtime.` : "";
 const takeName = ([x, as, two]) => `${two ? "your raised " : ""}${asNamed(x, as)}`;
 function swapText(d){
   const [how, at, town, outs, ins] = d.sw, mon = x => `<b>${esc(str(x))}</b>`, where = `<b>${esc(prettyMap(town))}</b>`;
   const on = /^Route/.test(town) ? "on" : "in", todo = swapTodo(outs.map(x => boxName(d, x, 0, "before")), ins.map(takeName));
   return how === 2 ? `Walk to ${where} instead of flying there, because your flyer is still in the PC. At the Pokémon Center, ${todo}.`
-    : how ? `Before you set off, go back to the Pokémon Center ${on} ${where} and ${todo}. The route passes no PC before ${ins.length ? `you need ${ins.length > 1 ? "them" : "it"}` : "that seat is taken"}.`
+    : how ? `Before you set off, go back to the Pokémon Center ${on} ${where} and ${todo}. The route passes no PC before ${ins.length ? `you need ${ins.length > 1 ? "them" : "it"}` : "that seat is taken"}.` + pcWalkText(d)
     : `At the Pokémon Center ${on} ${where}${at ? `, on the way to ${stopNo(d, at)}` : ""}, ${todo}.`;
 }
 /* what the Pokémon caught for the Pokédex alone mean for the party (spares.py).

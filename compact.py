@@ -6,6 +6,7 @@ keys become positional arrays, and shared strings become indices into pools.
 import base64, collections, functools, json, os, re, sys
 import aides, balls, engine, progression, capture, spares, stones, strip
 import constraints as C
+import walking as W
 import hms as HM
 from economy import COIN_MAP, ENDGAME_ONLY, suggestible
 import script_json
@@ -132,6 +133,33 @@ def _ball_notes(route):
         add((c["stage"], c["step"]), f"Your {balls.NAME[c['ball']]}s may run out before {c['species']}: "
             f"no shop is open before here, so catch it later if they do.")
     return out
+
+def _bike_notes(route):
+    """{id(step): text} for the stop that hands the Bicycle over: ride from here. The walk
+    model takes every later walk on a map that allows cycling as ridden
+    (sections._stage_walk_encounters), so the section's wild-battle counts are the
+    Bicycle's: DoWildEncounterRateTest cuts the rate to 80/100 on it
+    (src/wild_encounter.c). The places named are the ones the rest of the route walks
+    that have wild Pokemon and whose map header bars cycling (walking.allows_cycling)."""
+    import build_graph as _G
+    wild = {m["map"] for maps in W.section_wild_load().values() for m in maps}
+    steps = [x for st in route["stages"] for x in st["steps"]]
+    shop = next((i for i, x in enumerate(steps)
+                 if x["kind"] == "event" and W.hands_over_bicycle(x["map"])), None)
+    if shop is None: return {}
+    # one name per building, not one per floor
+    barred = list(dict.fromkeys(
+        re.sub(r" B?\d+F$", "", _G.pretty_location(p[0]))
+        for x in steps[shop + 1:] for p in x.get("path") or []
+        if p[0] in wild and not W.allows_cycling(p[0])))
+    text = (f"Ride the Bicycle from here on, wherever the game lets you: it is faster, the game "
+            f"cuts the wild encounter rate to {W.BIKE_RATE_NUM * 100 // W.BIKE_RATE_DEN}% on it, "
+            f"and this guide's wild battle counts assume it.")
+    if barred:
+        text += (f" Of the places this route meets wild Pokémon, only "
+                 f"{', '.join(barred[:-1]) + ' and ' + barred[-1] if len(barred) > 1 else barred[0]} "
+                 f"make you walk.")
+    return {id(steps[shop]): text}
 
 def main():
     graph = json.load(open(f"{OUT}/encounters.json"))
@@ -330,6 +358,8 @@ def main():
     import collections as _c
     route_steps_by_stage = {st["stage"]: st["steps"] for st in route["stages"]}
     ball_notes = _ball_notes(route)
+    for _k, _text in _bike_notes(route).items():
+        ball_notes[_k] = " ".join(filter(None, [_text, ball_notes.get(_k)]))
 
     def path_runs(path):
         out = []
@@ -811,6 +841,14 @@ def main():
                                           _species, _R.battle_key, field=True) for s in order},
                            got, forms, in_pc, _species, pool, S, pc_on_walk, picks).settle()
         if again: return pack_run(solved, purchases, starter, picks, (*idle, again))
+        # pw = [turns, steps, town]: the walk back to a PC the solver billed this party
+        # (sections.pc_walk_bill, maximalist approach only), where the page words it --
+        # sw sends the player back to that town (strip.GO_BACK). steps are on foot: after
+        # the first flight only the way out again is walked (pc_walk.walk_back).
+        for s in order:
+            bill, sw = (per_stage.get(s) or per_stage[str(s)]).get("pcWalk"), rows[str(s)].get("sw")
+            if bill and sw and (sw[0], sw[2]) == (strip.GO_BACK, bill["town"]):
+                rows[str(s)]["pw"] = [bill["turns"], bill["steps"], bill["town"]]
         # the app finds a purchase by its stop, like every other line
         place = functools.lru_cache(maxsize=None)(lambda s: stop_places(rows[str(s)], s))
         for p in purchases:

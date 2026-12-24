@@ -4100,6 +4100,39 @@ for run, per in secs.items():
             _bad_walk.append((run, stg, w))
 check("a section billed a walk back to a PC is billed the route's own walk, maximalist only",
       not _bad_walk, str(_bad_walk[:5]))
+# The page words that walk where it sends the player back (payload `pw` beside a `sw`
+# that goes back to the same town), so every billed walk is shown and no shown detour is
+# one the solver didn't bill. The core approach is never billed one.
+_shown_walk = {f"{m}/{st}/{stg}": (row["pw"], (row.get("sw") or [None] * 3)[:3])
+               for m, by in _pl["sections"].items() for st, per in by.items()
+               for stg, row in per.items() if "pw" in row}
+_billed_walk = {f"{run}/{stg}": [w["turns"], w["steps"], w["town"]]
+                for run, per in secs.items() if not run.startswith("core")
+                for stg, sec in per.items() for w in [(sec or {}).get("pcWalk")] if w}
+_core_walk = [(m, st, i, stg) for m, by in _pl["coreOptions"].items() for st, opts in by.items()
+              for i, o in enumerate(opts) for stg, row in o["s"].items() if "pw" in row]
+check("the guide shows each billed walk back to a PC, and only those, where it sends the player back",
+      {k: v[0] for k, v in _shown_walk.items()} == _billed_walk and not _core_walk
+      and all(sw[0] == 1 and sw[2] == pw[2] for pw, sw in _shown_walk.values()),
+      f"shown {_shown_walk} billed {_billed_walk} core {_core_walk[:3]}")
+# The stop that hands the Bicycle over (`additem ITEM_BICYCLE`, the Bike Shop clerk's
+# voucher exchange) tells the player to ride from there: the walk model rolls every later
+# walk on a map that allows cycling at the Bicycle's rate (sections._stage_walk_encounters),
+# so the wild-battle counts are wrong for a player on foot. The places it says to walk
+# are the map header's (`allow_cycling` false: data/maps/PokemonTower_1F/map.json).
+_ride, _bike_stops = "Ride the Bicycle from here on", 0
+_ride_wrong, _ride_pool = [], _pl["pool"]
+for _run in [r for per in _pl["sections"].values() for r in per.values()] + [
+        o["s"] for per in _pl["coreOptions"].values() for opts in per.values() for o in opts]:
+    for _s in [s for k in _run if str(k).isdigit() for L in _run[k]["legs"] for s in L["rt"]]:
+        _note = _ride_pool[_s[12]] if _s[12] != -1 else ""
+        _is_shop = _ride_pool[_s[0]] == "event" and _WK.hands_over_bicycle(_s[2])
+        _bike_stops += _is_shop
+        if _is_shop != (_ride in _note): _ride_wrong.append((_ride_pool[_s[1]], _s[2], _note[:60]))
+check("the Bike Shop stop, and no other, says to ride the Bicycle from there on",
+      not _ride_wrong and _bike_stops == _runs_shown
+      and not _WK.allows_cycling("PokemonTower_1F") and _WK.allows_cycling("Route9"),
+      f"{_bike_stops} of {_runs_shown} runs; {_ride_wrong[:3]}")
 
 print()
 if fails:
