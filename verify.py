@@ -2863,8 +2863,8 @@ check("the TM bill matches the movesets in every run, core options included",
       set(_bills) == set(secs) and not _bill_bad, str(_bill_bad[:4]))
 # The stones, worked out again: the route finds each store stone where the decomp puts
 # it, and a party's stone evolution is billed exactly when no stone is left from an
-# earlier section. What only the Pokédex wants fits in the found stones that remain,
-# so nothing else is bought, and its guide row comes after the pickup it names.
+# earlier section. What only the Pokédex wants waits for the found stones that remain,
+# and buys one only where none does; its guide row comes after the pickup it names.
 _SHOP = {"ITEM_FIRE_STONE": "Fire Stone", "ITEM_WATER_STONE": "Water Stone",
          "ITEM_THUNDER_STONE": "Thunder Stone", "ITEM_LEAF_STONE": "Leaf Stone"}
 _balls = open(f"{E.REPO}/data/scripts/item_ball_scripts.inc").read()
@@ -3058,10 +3058,23 @@ for _k, _per in secs.items():
                                 for r in sec.get("dexEvos", []) if r["to"] in _dex_only)
     _one = collections.Counter(i for (src, i) in _want if src != "SPECIES_EEVEE")
     _eevee = {i for (src, i) in _want if src == "SPECIES_EEVEE"}
-    if (sorted((b["stage"], b["what"], b["teaches"][0]) for b in _stonebuys.get(_k, [])) != sorted(_due)
+    # Where the parties take every stone of a kind the route finds, the Pokédex's own
+    # evolution has none to wait for and buys one too (stones.plan): a run that fields
+    # Vaporeon and Poliwrath leaves no Water Stone for Cloyster. So the rest of the bill is
+    # one stone for each such evolution past the stones left over, bought in the section
+    # that lists its row, and one for a Pokédex Eevee that has none of its three left.
+    _mine = [(b["stage"], b["what"], b["teaches"][0]) for b in _stonebuys.get(_k, [])]
+    _extra = [b for b in _mine if b not in _due]
+    _listed = {(int(s), r["to"]) for s, sec in _per.items() if sec for r in sec.get("dexEvos", [])}
+    _short = collections.Counter({i: n - len(_held[i]) for i, n in _one.items() if n > len(_held[i])})
+    _dex_bought = collections.Counter(_dex_only[to][1] for _, _, to in _extra
+                                      if to in _dex_only and _dex_only[to][0] != "SPECIES_EEVEE")
+    _eevee_buys = [to for _, _, to in _extra if _dex_only.get(to, ("",))[0] == "SPECIES_EEVEE"]
+    if (sorted(b for b in _mine if b in _due) != sorted(_due)
             or any(b["yen"] != 2100 for b in _stonebuys.get(_k, []))
-            or any(n > len(_held[i]) for i, n in _one.items())
-            or (_eevee and not any(len(_held[i]) > _one[i] for i in _eevee))):
+            or any(to not in _dex_only or (st, to) not in _listed for st, _, to in _extra)
+            or _dex_bought != _short
+            or len(_eevee_buys) != (1 if _eevee and not any(len(_held[i]) > _one[i] for i in _eevee) else 0)):
         _stone_bad.append((_k, sorted(_due), _stonebuys.get(_k)))
 check("each run buys the stones its parties need before the route finds them, and no others",
       set(_stonebuys) == set(secs) and not _stone_bad, str(_stone_bad[:3]))
