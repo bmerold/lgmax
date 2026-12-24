@@ -620,7 +620,9 @@ def stage_anchor(stage, nodes):
 # fought Sammy by the exit first, came back to Rick last, and the next section
 # opened with the whole forest again. So an ordinary last fight is the one the walk
 # out passes last: the trainer nearest, in real steps, to anything the next section
-# with stops of its own will visit.
+# with stops of its own will visit. Only while the run is on foot: once HM02 Fly is
+# held the next section opens with a flight, and steps to it mean nothing (pinning
+# Route 21's last swimmer had section 25 swim that route twice).
 PLAIN_FIGHT = "trainer"     # encounters.json kind: not gym/rival/boss/elite4/champion
 
 def exit_anchor(stage, anchor, picked, tiles, later):
@@ -628,6 +630,7 @@ def exit_anchor(stage, anchor, picked, tiles, later):
     kinds = {e["id"]: e["kind"] for e in json.load(open(f"{OUT}/encounters.json"))}
     plain = lambda n: n["kind"] == "trainer" and kinds.get(n.get("enc")) == PLAIN_FIGHT
     if anchor is None or not plain(anchor) or not later: return anchor
+    if stage >= P.HM_STAGE["FLY"]: return anchor
     nxt = min(n["_st"] for n in later)
     goals = {WD.reach_tile((n["map"], n["x"], n["y"]), nxt) for n in later if n["_st"] == nxt}
     def steps_out(i):
