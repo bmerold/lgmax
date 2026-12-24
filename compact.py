@@ -3,7 +3,7 @@
 fetch. Same information, far fewer bytes: repeated object
 keys become positional arrays, and shared strings become indices into pools.
 """
-import base64, functools, json, os, re, sys
+import base64, collections, functools, json, os, re, sys
 import aides, balls, engine, progression, capture, spares, stones, strip
 import constraints as C
 import hms as HM
@@ -121,7 +121,12 @@ def _ball_notes(route):
             mine = [c for c in cs if c["ball"] == ball]
             if ball == "Master": continue
             n = max(1, round(sum(c["throws"] for c in mine)))
-            add(key, f"These catches take about {n} {balls.NAME[ball]}{'s' if n > 1 else ''}; "
+            # which trades need one more caught is the run's own (its `tc` lines); the bag
+            # is the route's, so it counts them all
+            more = collections.Counter(c["species"] for c in mine if c.get("trade"))
+            spare = ", with " + " and ".join(f"{('one', 'two')[k - 1]} more {x}" for x, k in more.items()) \
+                + f" in case {'an in-game trade asks' if sum(more.values()) == 1 else 'in-game trades ask'} for {'it' if sum(more.values()) == 1 else 'them'}" if more else ""
+            add(key, f"These catches take about {n} {balls.NAME[ball]}{'s' if n > 1 else ''}{spare}; "
                      f"about {int(mine[-1]['left'])} left after.")
     for c in plan["short"]:
         add((c["stage"], c["step"]), f"Your {balls.NAME[c['ball']]}s may run out before {c['species']}: "
