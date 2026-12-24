@@ -2617,7 +2617,9 @@ for run, per_stage in secs.items():
                     if _root in _last else HM.can_learn(_names[_who], _mv)):
                 _move_early.append((run, _at, _move, _who or _rows[_move]))
             if _x and _x[3] == 1 and _who == _pool[_x[1]]:
-                _seats = {C.line_root(t["species"]) for t in sec["team"] if _held_by(t["name"], _at)} | {_root}
+                # the member its line says to take out when it goes back is in the PC until then
+                _waits = {C.line_root(_names[_pool[_x[6][2][1]]])} if _x[6] and _x[6][2] != -1 else set()
+                _seats = {C.line_root(t["species"]) for t in sec["team"] if _held_by(t["name"], _at)} - _waits | {_root}
                 # the packed stops hold the route's own plus added heals, so a stop's place is
                 # at least its route step's
                 if len(_seats) > 6 or (_x[6] and 0 <= _x[6][0] < _at[1]): _no_seat.append((run, _at, _who))
@@ -2639,6 +2641,20 @@ check("the walk uses a field move only once its HM and badge are in hand",
       len(_won) == 8 and len(_hm_got) == 6 and not _hm_early, f"{len(_won)} {len(_hm_got)} {_hm_early[:6]}")
 check("a helper brought along for a field move has a seat, and stays until its last use",
       not _no_seat, str(_no_seat[:4]))
+# A party changes at a PC, so the walk has to be able to reach it. A town's Center was
+# counted from the corner the walk comes into the town at, but Celadon's Gym is behind a cut
+# tree (CeladonCity's object_events, EventScript_CutTree): section 17 opens inside the Gym,
+# and its six were "at the PC" before that tree, so a full party left it with nobody named
+# for Cut. Where a tree, rock or boulder of the town is still ahead, the PC is past it.
+_walled = [(st["stage"], i, s["what"], pc) for st in _routej["stages"] for i, s in enumerate(st["steps"])
+           if (pc := _SEC.pc_on_walk(s)) and not s.get("fly") and s["path"][pc[1]][0] == pc[0]
+           and not WORLD.center_on_foot(tuple(s["path"][pc[1]]))
+           and any(c >= pc[1] and (m, x, y) in _FM._obstacles()[0] for c, m, x, y in _FM._tiles(s["path"]) if m == pc[0])]
+_gym_exit = [(pc[1], [c for c, m in _FM.used(s).get("MOVE_CUT", [])]) for st in _routej["stages"] for s in st["steps"]
+             if s["path"] and s["path"][0][0] == "CeladonCity_Gym" and (pc := _SEC.pc_on_walk(s)) and pc[0] == "CeladonCity"]
+check("no walk changes party at a PC behind a tree, rock or boulder it has still to clear",
+      not _walled and _gym_exit and all(cuts and max(cuts) < at for at, cuts in _gym_exit),
+      f"{len(_walled)}: {_walled[:4]}  leaving Celadon Gym: {_gym_exit[:3]}")
 # The field-move notes name each Pokémon as the player has it there: one the route hands over
 # in the same section is still the form its stop names. Section 19 once had a Krabby caught at
 # stop 55 taken out of the PC at Vermilion as "Kingler". A helper from outside the party sits
@@ -2659,7 +2675,10 @@ def _boxed_ok(per_stage, back):
     _sec = per_stage.get(str(back[3])) or {"team": []}
     _as, _now = _pool[back[2][1]], _pool[back[2][0]]
     _r = C.line_root(_names[_as])
-    return _as in {t["name"] for t in _sec["team"]} and _now in (_forms_at(_r, back[3]) or ())
+    # or a member still in the PC from an earlier section, whose seat a helper that walked
+    # in with the last party had until the section's first PC: under its name or an earlier form's
+    _waited = _got_at.get(_r, (99, 0))[0] < back[3] and (_now == _as or C.evolves_into(_names[_now], _names[_as]))
+    return _as in {t["name"] for t in _sec["team"]} and (_now in (_forms_at(_r, back[3]) or ()) or _waited)
 def _pp_role_of(row): return {C.line_root(_names[_pool[p[0]]]): p[1] for p in row.get("pp", [])}
 for run, per_stage in secs.items():
     _part = run.split("/")
