@@ -202,8 +202,8 @@ class Run:
                 shown = {self.line(n): n for n in strip.seats(row, at[max(i, 0)], i < 0, True) if n is not None}
                 free = self.lendable(s, i, max(bring), [r for r in shown if r in party & before], rank, leads.values())[:short]
                 if len(free) < short: return fail
-                for r, _ in free: party.discard(r); lent[r] = shown[r]; lent_in[r] = s
-                due, self.lends[s, i] = max(bring), [shown[r] for r, _ in free]
+                for r, _ in free: party.discard(r); lent[r] = self.in_hand(r, s, i, shown[r], leads); lent_in[r] = s
+                due, self.lends[s, i] = max(bring), [lent[r] for r, _ in free]
                 self.owed = due
                 home = next((w for _, w in free if not w), free[0][1])
             def giveback(i, at_pc):
@@ -335,6 +335,25 @@ class Run:
             if nxt and stays(r, nxt[0]) and free(r, (*nxt, self.pcs[nxt[0]][nxt[1]][1])): out.append((r, nxt))
             elif near and free(r, (ts, ti, standin.NEVER)): out.append((r, None))
         return sorted(out, key=lambda x: (not x[1], rank.get(x[0], (0, 0))[0] != 2, x[0] in leads))
+
+    def in_hand(self, r, s, i, seat, leads):
+        """What the player calls the party's own Pokémon of a line at the PC visit of step `i`
+        in section `s`, where its seat shows `seat`. The seat has the section's form from its
+        first stop, but a level-up evolution comes with the first battle the section trains it
+        for (strip.held): until it has fought a trainer or led a wild battle here it is what it
+        came in as. A core's Rhyhorn was put in the PC for a trade as the section that fields
+        its Rhydon started, and the line said to put "Rhydon" in. `leads`: the section's wild
+        leads, {pool index of a map: line root}."""
+        # one caught here, or whose stone is bought here, changes name at a stop its seat
+        # already follows (strip.held's `was` and `until`)
+        if any(p[6] and p[6][1] != -1 for p in self.rows[s]["pp"] if self.line(p[0]) == r): return seat
+        if i >= 0:
+            pc = (i, self.pcs[s][i][1])
+            mine = {self.pool[m] for m, lead in leads.items() if lead == r}
+            if any(u[1] == standin.NEVER and u < pc for u in self.needs[s].get(r, ())) \
+                    or any(p[0] in mine and (j, c) < pc for j in range(i + 1)
+                           for c, p in enumerate(self.steps[s][j]["path"])): return seat
+        return self.S(self.now(r, s, self.pool[seat]))
 
     def source(self, s, i, name):
         """(section, step, name) of the one more catch a trade stop can ask for."""

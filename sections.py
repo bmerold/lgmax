@@ -2555,6 +2555,14 @@ def run_section(team, battles, badges, heal_after_idx, tm_value=None,
                             rem = hp_after(p, hp_from, hp_to, frac)
                             turns_used = (1.0 if switched else 0.0) + frac * max(
                                 0.0, turns - (1.0 if switched else 0.0))
+                    # A replay books the foe's burn or poison as an average chip on every
+                    # turn (rolls.play), the one the member falls on included, and that
+                    # sliver can carry the foe to the share's target once the member is
+                    # down. It fell first, so the log says the share did not land; the
+                    # plan's next member still takes the foe on at what it has left. (A
+                    # hit that reaches the target ends the segment before the foe replies,
+                    # so nobody falls after landing a share but to its own Explosion.)
+                    landed = bool(done) and not (m.hp <= 0 and rem > 0 and not selfko)
                     if m.hp <= 0:
                         faints += 1; m.fainted += 1
                         m.unboost()
@@ -2589,7 +2597,7 @@ def run_section(team, battles, badges, heal_after_idx, tm_value=None,
                         "faint": 1 if m.hp <= 0 else 0,
                         # did this member's share actually land? (False: it fainted
                         # first, and the foe stayed in at `foeHpLeft`)
-                        "landed": bool(done),
+                        "landed": landed,
                         "foeHpLeft": rem,
                         # League bag/setup use on this foe, e.g. "X Special ×2"
                         "tactics": tactic_label(tinfo),
