@@ -428,14 +428,16 @@ def pack(plan, S):
        -1, move, heal spot, heal round-trip steps, seconds, fights, fights per heal,
        the partner's level as the section starts or 0]],
      base, level the base was got at,
-     1 where the partners are as the section's own training leaves them (do it first)]"""
+     1 where the partners are as the section's own training leaves them (do it first),
+     [other caught forms that do as well: it never attacks, switching all the way]]"""
     return [S(plan["to"]), S(plan["raise"]), plan["from"], plan["target"], 1 if plan["own"] else 0,
             [S(n) for n in plan["not"]], plan["sec"], plan["walk"], plan["soloSec"], plan["switchSec"],
             [[x["from"], x["to"], S(x["area"]), S(x["method"]), x["how"], S(x["partner"]),
               S(x["move"]), S(x["center"]), x["healSteps"], x["sec"], x["fights"], x["sustain"],
               x["partnerLevel"]]
              for x in plan["stretches"]],
-            S(plan["base"]), plan["gotLevel"], 1 if plan["after"] else 0]
+            S(plan["base"]), plan["gotLevel"], 1 if plan["after"] else 0,
+            [S(n) for n in plan.get("either", [])]]
 
 
 def plans(result, evos, route, avail):
@@ -478,12 +480,12 @@ def plans(result, evos, route, avail):
             for base, got_level, start, mine in cands:
                 plan = start < lv and climb(base, got_level, start, lv, starts[stage], gate, party)
                 if not plan: continue
-                # A form that knows an attack comes first: it can do all the other can
-                # (lead and switch) and fight too, and the level between them is the luck
-                # of the catch -- one stop's wild ranges overlap (Caterpie 3-5, Metapod
-                # 4-6 in Viridian Forest, src/data/wild_encounters.json).
+                # The fastest climb wins. An attack breaks a tie: a form that knows one can
+                # do all the other can (lead and switch) and fight too. Where every stretch
+                # is lead-and-switch the raised Pokemon never attacks, so a wild Kakuna
+                # (Harden alone) does as well as the Weedle and starts higher.
                 armed = bool(attacks(grown(base, got_level, start)[1]))
-                key = (not armed, plan["sec"], below.index(base) if base in below else 0)
+                key = (plan["sec"], not armed, below.index(base) if base in below else 0)
                 if best is None or key < best[0]:
                     best = (key, base, got_level, start, mine, plan)
             return best
@@ -496,6 +498,7 @@ def plans(result, evos, route, avail):
         if not best: continue
         _key, base, got_level, start, mine, plan = best
         raised[root] = (base, got_level, lv)
+        fights_alone = any(x["how"] == SOLO for x in plan["stretches"])
         alone = climb(base, got_level, start, lv, starts[stage], gate, party, (SOLO,))
         swapped = climb(base, got_level, start, lv, starts[stage], gate, party, (SWITCH,))
         out.setdefault(stage, []).append({
@@ -503,8 +506,10 @@ def plans(result, evos, route, avail):
             "from": start, "target": lv, "own": mine, "after": after,
             "base": E.SPECIES[base]["name"], "gotLevel": got_level,
             # the other forms of the line the route has caught that know no attack at
-            # their catch: the ones not to raise
+            # their catch: the ones not to raise, where the plan has it fight alone
             "not": [E.SPECIES[f]["name"] for f, gl, _s, _m in cands
-                    if f != base and not attacks(grown(f, gl, gl)[1])],
+                    if fights_alone and f != base and not attacks(grown(f, gl, gl)[1])],
+            # switching all the way, it never attacks: any other caught form does as well
+            "either": [E.SPECIES[f]["name"] for f, _gl, _s, _m in cands if not fights_alone and f != base],
             "soloSec": alone["sec"] if alone else 0, "switchSec": swapped["sec"] if swapped else 0})
     return {st: sorted(ps, key=lambda p: p["to"]) for st, ps in out.items()}

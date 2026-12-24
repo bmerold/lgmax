@@ -2643,7 +2643,11 @@ function evoPlanHtml(p){
   // "your", not "the one you caught": it may be a gift, a fossil or a Game Corner prize
   const who = p[4] ? `Raise the ${esc(raise)} your party already has (Lv ${p[2]})`
     : `Raise your ${esc(raise)} (planned from Lv ${p[2]})`;
-  const why = not.length ? `, not the ${esc(not.join(" or "))}: caught wild, ${not.length > 1 ? "they know" : "it knows"} no attack` : "";
+  /* switching all the way it never attacks, so the reason to pick a form by its moves
+     is gone (p[14]: the other caught forms that do as well) */
+  const allSwitch = legs.every(l => l[4]), either = (p[14] || []).map(str);
+  const why = not.length ? `, not the ${esc(not.join(" or "))}: caught wild, ${not.length > 1 ? "they know" : "it knows"} no attack`
+    : allSwitch ? `${either.length ? `, or your ${esc(either.join(" or "))} if it is the higher level` : ""}: it never has to attack here, the partner does the fighting` : "";
   const line = ([from, to, area, met, how, partner, move, heal, healSteps, secs, fights, perHeal, partnerLv]) =>
     `<span>Lv ${from} → ${to} · <b>${esc(str(area))}</b>${/rod|surf/i.test(str(met) || "") ? ` (${esc(str(met))})` : ""} · ${
       how ? `lead with it, then switch to <b>${esc(str(partner))}</b> (Lv ${partnerLv}, ${esc(str(move))}): half the experience each`
