@@ -25,12 +25,11 @@ sure:
       guide then evolves for the Pokédex, or an in-game trade asks for, is left out:
       the PC may not hold it in that form any more.
     A Pokémon is fetched at the last PC the walk passes before the catch and stays
-    until the next one. In that stretch the party needs a free seat: so at most five
-    lines may be needed there (to fight, lead the wild battles or use a field move,
-    strip.uses), and in a core run, whose levels count every trainer's XP for all six
-    (core.CoreLedger), a stretch with a trainer in it must have that seat without any
-    of the six leaving. It must also outlast
-    the wild Pokémon's hardest hit (OUTLASTS), or it never gets its move off.
+    until the next one. In that stretch the party needs a free seat (`Hand.seat`): at
+    most five lines may be wanted there, to fight, lead the wild battles, use a field
+    move (strip.uses) or be named by a catch line, and the one left in the PC is none
+    of them. What the fetched one can stand in the battle is weaken.py's business: it
+    is planned as frail, every turn it faces the wild Pokémon awake counted.
 
 Others ride along too (an old catch nobody put away, next section's member taken out
 early); the party lines know them and this rule does not, so they are never named.
@@ -41,16 +40,13 @@ solved run: no party, level or battle changes.
 import re
 import constraints as C
 import engine as E
+import field_moves as FM
 import progression as P
 import route_order as R
 import standin
 import strip
 
 SEATS = standin.PARTY_SIZE
-# Hits of the wild Pokémon a fetched one must survive: the wild one may move first, and
-# after its own move the fetched one can be switched for a sturdier member (Yawn works
-# a turn later all the same, STATUS3_YAWN stays on the target)
-OUTLASTS = 1
 _MOVE = {v["name"]: k for k, v in E.MOVES.items()}
 _NAME = {v["name"]: k for k, v in E.SPECIES.items()}
 
@@ -119,17 +115,6 @@ def caught(route):
     return hit[1]
 
 
-def outlasts(member, species, level):
-    """Does `member` survive OUTLASTS of the hardest hit a wild `species` of `level`
-    can roll (its own moves at that level, IVs 31, the top roll, no critical hit)
-    against the frailest it could be (IVs 0)?"""
-    wild = E.make_mon(species, level, ivs_flat=31, moves=E.default_moveset(species, level))
-    me = E.make_mon(member["species"], member["level"], ivs_flat=0, moves=member["moves"])
-    worst = max((max(E.damage_rolls(wild, me, mv)) for mv in wild["moves"] if E.MOVES[mv]["power"] > 0),
-                default=0)
-    return OUTLASTS * worst < me["stats"]["hp"]
-
-
 class Hand:
     """One run's answer. `run`: {stage: solved section}; `handed`: line root -> (stage,
     step) (standin.handed_over); `pc_on_walk`: sections.pc_on_walk."""
@@ -139,6 +124,10 @@ class Hand:
         self.order, self.handed, self.caught = sorted(self.run), handed, caught(route)
         self.pcs = {s: [i for i, x in enumerate(self.steps[s]) if pc_on_walk(x)] for s in self.order}
         self.towns = {s: {i: pc_on_walk(self.steps[s][i])[0] for i in self.pcs[s]} for s in self.order}
+        # the corner of each step's walk its PC is at: what comes before it is the stretch before
+        self._field = {}                # (stage, step) -> field_moves.used
+        self._loose = {}                # stage -> line roots of the fights the route does not place
+        self.corner = {s: {i: pc_on_walk(self.steps[s][i])[1] for i in self.pcs[s]} for s in self.order}
         self._uses = {}
         # names the PC may not hold as caught: evolved for the Pokédex, or traded away
         self.gone = {r["from"] for sec in self.run.values() for r in sec.get("dexEvos") or []}
@@ -202,6 +191,22 @@ class Hand:
             if bird: out.add(C.line_root(bird["species"]))
         return out
 
+    def spare_gone(self, name, asked, trade):
+        """Has the run no spare to hand over at an in-game trade (at `trade`: (stage,
+        step)) that asks for `asked` and would catch a `name` for it? The route catches
+        each species once. That one is no spare where it is the run's own of a line it
+        keeps: the stop that hands the line over is the one that catches it, under that
+        name (standin.caught_as). And a spare is `asked` no longer where a section up to
+        the trade's evolves it on for the Pokédex (`dexEvos`; where the run keeps the
+        line its own makes that evolution, spares.py)."""
+        root = C.line_root(_NAME[name])
+        first = next((at[:2] for at in self.caught.get(name, ())), None)
+        if root in self.kept:
+            return self.handed.get(root) == first and standin.caught_as(
+                self.steps[first[0]][first[1]], root, _NAME) == name
+        return any(e["from"] == asked for s in self.order if s <= trade[0]
+                   for e in self.run[s].get("dexEvos") or [])
+
     def _last_fielded(self, root, stage):
         """A line as the last section before `stage` that fielded it left it, with the
         moves it still has when it is next fielded (one dropped in between may be gone
@@ -225,17 +230,36 @@ class Hand:
         """(step of the last PC the walk passes up to step i, its town map, the step of
         the next PC after i or the section's length), or None with no PC before it in
         this section."""
+        # a stage the run has no section for (verify.py's budget toys solve two): nobody along
+        if stage not in self.pcs: return None
         before = [p for p in self.pcs[stage] if p <= i]
         if not before: return None
         after = next((p for p in self.pcs[stage] if p > i), len(self.steps[stage]))
         return before[-1], self.towns[stage][before[-1]], after
 
     def needed(self, stage, lo, hi):
-        """Line roots the section needs in the party somewhere on steps lo..hi-1."""
+        """Line roots the section needs in the party between the PC on the walk to step
+        `lo` and the one on the walk to step `hi` (or the section's end): to fight, to
+        lead a wild battle or to use a field move. A use is a (step, corner of its walk),
+        a fight after the whole walk (strip.uses), so the walk to `hi` counts up to its
+        PC and the walk to `lo` only from its own."""
         if stage not in self._uses:
             sec = self.run[stage]
             self._uses[stage] = strip.uses(sec, self.steps[stage], _NAME, R.battle_key, wild=True, field=True)
-        out = {r for r, at in self._uses[stage].items() if any(lo <= i < hi for i, _ in at)}
+        first = (lo, self.corner[stage].get(lo, -1))
+        last = (hi, self.corner[stage].get(hi, standin.NEVER))
+        out = {r for r, at in self._uses[stage].items() if any(first <= (i, c) < last for i, c in at)}
+        # a fight the route does not place (the Marowak ghost) could be anywhere in the section
+        if stage not in self._loose:
+            self._loose[stage] = standin.fighters(self.run[stage], self.steps[stage], R.battle_key).get(None, set())
+        out |= self._loose[stage]
+        # strip.uses gives a field move's first corner on each walk, which is all a seat
+        # for the whole walk needs; here the walk is cut at its PC, so every use counts
+        carries = {h["move"]: C.line_root(h["species"]) for h in self.run[stage].get("hms", []) if h.get("species")}
+        for i in range(lo, min(hi + 1, len(self.steps[stage]))):
+            if (stage, i) not in self._field: self._field[stage, i] = FM.used(self.steps[stage][i])
+            out |= {carries[mv] for mv, spots in self._field[stage, i].items()
+                    if mv in carries and any(first <= (i, c) < last for c, *_ in spots)}
         bird = (self.run[stage].get("standIn") or {}).get("bird")
         # a flight lands at its PC: the one to step lo is over before the visit, and the
         # one to step hi leaves with the party as the stretch had it
@@ -243,27 +267,17 @@ class Hand:
             out.add(C.line_root(bird["species"]))
         return out
 
-    def fetch(self, stage, i, species, level):
-        """[(member, kept?, {"step", "town", "leave"})]: who can be fetched from the PC
-        for the catch of a wild `species` (const) of up to `level` at step i. `leave`:
-        the name of one of the section's team the stretch does not need, to put in the
-        PC if the party is full, or None (then whoever isn't needed: the section fields
-        fewer than six)."""
+    def fetch(self, stage, i):
+        """[(member, kept?, {"step", "town", "until"})]: who can be fetched from the PC
+        for a catch at step i: at the PC of step `step`, in `town`, to stay until the PC
+        of step `until`. Whether there is a seat is `seat`'s to say, once the catch lines
+        of the stretch are known."""
         win = self.window(stage, i)
         if not win: return []
         p, town, q = win
-        sec = self.run[stage]
-        need = self.needed(stage, p, q)
-        if len(need) >= SEATS: return []
-        here = {C.line_root(t["species"]): t["name"] for t in sec["team"]}
-        leave = next((n for r, n in here.items() if r not in need and self._since(stage, p, r)), None)
-        # a core section carries its ledger's levels (`approach`, core.py; the maximalist's
-        # has none): with a trainer in the stretch all of its six that it has stay along,
-        # so the seat must be one neither they nor anyone needed takes
-        if sec.get("approach") and any(self.steps[stage][j]["kind"] == "trainer" for j in range(p, q)):
-            if len(need | {r for r in here if self.handed.get(r, (-1, 0)) < (stage, q)}) >= SEATS: return []
-            leave = None
-        how = {"step": p, "town": town, "leave": leave}
+        if len(self.needed(stage, p, q)) >= SEATS: return []
+        here = {C.line_root(t["species"]): t["name"] for t in self.run[stage]["team"]}
+        how = {"step": p, "town": town, "until": q}
         out = []
         for root in sorted(self.kept - set(here)):
             if self.handed.get(root, (-1, 0)) >= (stage, p): continue
@@ -277,4 +291,23 @@ class Hand:
             if len(stops) <= nth or stops[nth][:2] >= (stage, p) or name in here.values(): continue
             m = self._as_caught(name, nth)
             if m and m["moves"]: out.append((m, False, how))
-        return [(m, kept, how) for m, kept, how in out if outlasts(m, species, level)]
+        return out
+
+    def seat(self, stage, p, q, named):
+        """Whose seat a fetched Pokémon takes between the PCs of steps p and q: the name
+        of one of the section's team to leave in the PC, None where nobody need be named
+        (fewer than six lines are wanted there), or False: no seat. Wanted are the lines
+        the stretch needs (`needed`) and the ones its catch lines name (`named`: names).
+        A core section carries its ledger's levels (`approach`, core.py; the
+        maximalist's has none), which count every trainer's XP for its six: none of them
+        is left behind where another seat is free, and never past a trainer."""
+        sec = self.run[stage]
+        want = self.needed(stage, p, q) | {C.line_root(_NAME[n]) for n in named}
+        if len(want) >= SEATS: return False
+        here = {C.line_root(t["species"]): t["name"] for t in sec["team"]}
+        spare = [n for r, n in here.items() if r not in want and self._since(stage, p, r)]
+        if not sec.get("approach"): return spare[0] if spare else None
+        six = {r for r in here if self.handed.get(r, (-1, 0)) < (stage, q)}
+        if len(want | six) < SEATS: return None
+        if any(self.steps[stage][j]["kind"] == "trainer" for j in range(p, q)): return False
+        return spare[0] if spare else False

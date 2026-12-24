@@ -1593,7 +1593,9 @@ const bestBall = sc => !sc ? null
    1 the one more a trade may ask for, balls short, 1 short for money / 0 for no shop yet,
    [who to take out of the PC first, its level, the highest it may be at, 1 one the run
    keeps / 0 the catch helper as caught, the PC's town, who to leave there | -1] | 0,
-   [[lowest level, times, HP % left]] where the weakening goes by its level | 0].
+   [[lowest level, times, HP % left]] where the weakening goes by its level | 0,
+   [times the status move is used at most, wild actions its user stands through, how many
+   it survives, 1 thrown at once, 1 the weakening comes before the status move]].
    The ball is one the bag holds there, and the weakening is what the party in hand (or
    one fetched from the PC) can really do (weaken.py, inhand.py), never an ideal. The
    Master Ball is never one of them: the guide keeps it for Mewtwo. */
@@ -1609,10 +1611,21 @@ function catchLine(d, st, name){
   // by the level it turns up at: a low one may not survive the move
   const band = (b, i) => `Lv ${b[0]}${i + 1 < bands.length ? (bands[i + 1][0] - 1 > b[0] ? `–${bands[i + 1][0] - 1}` : "") : (c[7] > b[0] ? `–${c[7]}` : "")}: ${
     b[1] ? `${timesWord(b[1])}, to about ${b[2]}% HP` : "not at all, throw at full HP"}`;
-  const hit = c[8] === -1 ? "throw at full HP (no move in your party is sure to leave it standing)"
-    : bands ? `${str(c[8])} uses ${str(c[9])} by its level (${bands.map(band).join("; ")})`
+  const plan = c[20] || [0, 0, 0, 0, 0];
+  const hits = c[8] === -1 ? "" : bands ? `${str(c[8])} uses ${str(c[9])} by its level (${bands.map(band).join("; ")})`
     : `${str(c[8])} uses ${str(c[9])} ${timesWord(c[10])}, to about ${c[11]}% HP`;
-  const status = c[12] === -1 ? "" : `, then ${str(c[12])} uses ${str(c[13])}${str(c[14]) === "sleep" ? " (again whenever it wakes)" : ""}`;
+  // a sleep lasts 2-5 turns (STATUS1_SLEEP_TURN) and Yawn works a turn late (Cmd_setyawn):
+  // the line says how often its user can stand to use it (c[20], weaken.py)
+  const asleep = str(c[14]) === "sleep", yawn = c[13] !== -1 && str(c[13]) === "Yawn";
+  const lasts = !asleep ? "" : ` (${yawn ? "it falls asleep at the end of the next turn, and " : "it "}sleeps for a few turns only${plan[0] > 1
+    ? `: use it again when it wakes, ${timesWord(plan[0])} in all at most` : `: use it once, which is all ${str(c[12])} can stand`}; after that throw at it awake)`;
+  const use = c[12] === -1 ? "" : `${str(c[12])} and use ${str(c[13])}${lasts}`;
+  const hit = plan[3] ? "throw at once, at full HP: it can end the battle with its first move"
+    : c[12] === -1 ? hits || "throw at full HP (nothing your party has is sure to leave it standing, or it heals itself)"
+    : !hits ? `lead with ${use}`
+    : plan[4] ? `${hits}; then ${c[8] === c[12] ? `use ${str(c[13])}${lasts}` : `switch to ${use}`}`
+    : `lead with ${use}; ${asleep ? "while it sleeps" : "then"} ${hits}`;
+  const status = "";
   // a scripted battle (Snorlax, the birds) can't be had again, and no move is safe from a critical hit
   const save = st && str(st[0]) === "event" && c[8] !== -1 ? ". Save first: a critical hit can still faint it, and it does not come back" : "";
   return `${lv}: ${fetch}${hit}${status}. ${ball}s: ~${oddsPct(c[3])} a throw, about ${Math.max(1, Math.round(c[4]))}${save}`;
@@ -1629,7 +1642,7 @@ function ballLines(d, st, cards){
       ? `, counting one more ${listOf(spare)} in case an in-game trade asks for ${spare.length > 1 ? "them" : "it"}` : ""}.`] : []),
     ...[1, 0].map(money => [money, rows.filter(c => c[16] && c[17] === money)]).filter(([, cs]) => cs.length)
       .map(([money, cs]) => `Your ${esc(str(cs[0][2]))}s may run out before ${listOf([...new Set(cs.map(c => `<b>${esc(str(c[1]))}</b>`))])}: ${money
-        ? "your money did not reach for more at the last shop" : "no shop is open before here"}, so catch ${
+        ? "the money your TMs and stones leave did not reach for more at the last shop" : "no shop is open before here"}, so catch ${
         new Set(cs.map(c => c[1])).size > 1 ? "them" : "it"} later if they do.`)];
 }
 /* The money model: each run's income by stage vs the run's real purchases. */
@@ -3752,8 +3765,10 @@ function rtRow(s, n, st, d, sid){
           ${trainAfter(s) ? `<div class="rt-fly">${trainAfter(s)}</div>` : ""}
           <div class="rt-fly">${trainWhere(s) ? `Fastest place you have reached: ${trainWhere(s)}` : "Grind in the first wild grass you reach"}</div>`
         : kind === "mart" && s[19] ? `<span class="note">${esc(str(s[19][0]))} · ${yen(s[19][1])}</span>
-          <div class="rt-fly">${s[19][3] ? `All your money buys: the catches up to the next shop are expected to take about ${s[19][3]} more.`
-            : "Enough for the catches up to the next shop that sells them."}</div>`
+          <div class="rt-fly">${s[19][3] ? `All the money your TMs and stones leave buys: the catches up to the next shop are expected to take about ${s[19][3]} more.`
+            : "Enough for the catches up to the next shop that sells them."}${!s[19][4] ? ""
+            : s[19][3] ? ` (The plan wanted a reserve for ${esc(str(s[19][4][0]))} too: enough to catch it ${s[19][4][1]} times in 100, not just on an average day.)`
+            : ` That counts a reserve for ${esc(str(s[19][4][0]))}: enough to catch it ${s[19][4][1]} times in 100, not just on an average day.`}</div>`
         : kind === "hidden" ? `<span class="note" title="hidden items have no sprite — they're there from the start of the game">invisible — face the pinned tile, press A</span>` : ""}
       ${str(s[12] || "") ? `<div class="stop-note">⚠ ${esc(str(s[12]))}</div>` : ""}
       ${flyFrom && !standInHop(d, s) ? `<div class="rt-fly">✈ Fly ${flyerOf(d, s) ? `with ${esc(flyerOf(d, s))} ` : ""}to ${esc(prettyMap(flyFrom))}, then walk</div>` : ""}
@@ -5932,7 +5947,7 @@ function renderCatch(){
       return `<td><b>${oddsPct(p)}</b>${p > 0 && p < 1 ? `<span class="pb-balls">${oddsBalls(p)} balls</span>` : ""}</td>`;
     }).join("") + `</tr>`;
     return `<table class="pb-odds"><thead><tr><th></th><th>Poké</th><th>Great</th><th>Ultra</th></tr></thead>
-      <tbody>${row("Full HP", t.full)}${t.low ? row("Red HP", t.low) : ""}${row("1 HP + asleep", t.opt)}</tbody></table>`;
+      <tbody>${row("Full HP", t.full)}${t.low ? row("Red HP", t.low) : ""}${row("1 HP, while it sleeps (2–5 turns)", t.opt)}</tbody></table>`;
   };
   const cards = PLAYBOOKS.map(p => {
     const spr = SPRITES[p.name];
@@ -6070,18 +6085,18 @@ function buyText(d, st, sid, trip){
       paid.length ? " more" : ""} planned purchase${n > 1 ? "s" : ""} (see the Money tab).` : ""].filter(Boolean).join(" ");
 }
 /* This run's Poké Balls (balls.py: the throws follow what its own party can do to each
-   catch): bought at the marts on the way, before anything in Celadon, so the money above
-   is what is left after them. */
+   catch): bought at the marts on the way with what the plan's TMs and stones leave. Each
+   purchase's money left (economy.py) already has the balls bought by then taken off. */
 const ballBuys = () => runEcon("ballBuys", "coreBallBuys") || [];
 function ballsNote(){
   const b = ballBuys(); if (!b.length) return "";
   const n = b.reduce((a, x) => a + x.count, 0), cost = b.reduce((a, x) => a + x.yen, 0);
-  return `<div class="money-note"><b>Poké Balls come first.</b> The guide buys ${n} balls for ${yen(cost)} at the
+  return `<div class="money-note"><b>Poké Balls come out of what is left.</b> The guide buys ${n} balls for ${yen(cost)} at the
     marts on the way: what each catch is expected to throw after what your party can do to weaken it, as far as
-    the money in hand reaches. Poké Balls are the cheapest way to make any catch (an Ultra Ball costs
-    six times as much for twice the odds), so they are what the guide buys; the Master Ball stays in the bag
-    for Mewtwo. Each purchase is a <b>Buy</b> stop in Step by step. The money
-    for TMs and stones is what's left after them.</div>`;
+    the money reaches once the TMs and stones this plan fights with are paid for, now or later. Where it does not
+    reach, the catch's stop says so, and the catch can wait. Poké Balls are the cheapest way to make any catch
+    (an Ultra Ball costs six times as much for twice the odds), so they are what the guide buys wherever the shop on the way sells them; the Master Ball
+    stays in the bag for Mewtwo. Each purchase is a <b>Buy</b> stop in Step by step.</div>`;
 }
 function ballsTable(){
   const b = ballBuys(); if (!b.length) return "";
