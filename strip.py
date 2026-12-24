@@ -89,6 +89,7 @@ def held(run, route, got, names, battle_key, evolved, stones, picks=None):
         forms[stage] = dict(form)
         used = uses(sec, steps[stage], names, battle_key, wild=True)
         plan = out[stage] = []
+        caught = {}             # line root -> the form this section's stop hands the plan's own over as
         for p in sec.get("partyPlan", []):
             p = {**p, "joins": None, "was": None, "until": None}
             plan.append(p)
@@ -96,6 +97,7 @@ def held(run, route, got, names, battle_key, evolved, stones, picks=None):
             now = form.get(r)
             if here[0] == stage:
                 p["joins"], now = here[1], _caught_as(r, here, steps, names, picks, p["name"])
+                caught[r] = now
             if p["role"] == "next":
                 if now and _older(now, p["species"]):
                     p.update(species=now, name=E.SPECIES[now]["name"], becomes=p.get("becomes") or p["name"])
@@ -115,6 +117,17 @@ def held(run, route, got, names, battle_key, evolved, stones, picks=None):
         idle = {C.line_root(p["species"]) for p in plan if p["joins"] is not None and p["was"] and p["until"] is None}
         for m in sec["team"]:
             if C.line_root(m["species"]) not in idle: form[C.line_root(m["species"])] = m["species"]
+        # A Pokédex evolution the section lists for a Pokémon it hands over is made once that
+        # one is in hand, so the next section has it evolved, in the party or in the PC. A
+        # core's Psyduck caught at the end of section 19 for its Golduck went into the PC a
+        # stop later, and section 20 took a "Psyduck" out where the PC held the trade's too.
+        for r, at in got.items():
+            if at[0] != stage or r in form: continue
+            was = caught.get(r) or _caught_as(r, at, steps, names, picks)
+            while (row := next((x for x in rows if x[0] == was), None)):
+                rows.remove(row); was = form[r] = row[1]
+            # and of two forms a stop lists (Diglett's Cave), its own is the one its seat named
+            if r in caught: form[r] = was
     return out, forms, boxed
 
 

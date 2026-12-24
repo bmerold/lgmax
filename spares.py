@@ -138,6 +138,7 @@ class Run:
         # until the trade `due` is made; holding: the PC visit that Pokémon came out at
         # (`home`: the PC visit they come out again at, None for a walk back after the trade)
         lent, due, home, holding, self.lends, self.back, self.owed = {}, None, None, None, {}, {}, None
+        lent_in = {}        # line root -> the section it was put in the PC in
         for s in self.order:
             row, at = self.rows[s], self.at[s]
             for frm, to, *_ in row["de"]:
@@ -186,7 +187,7 @@ class Run:
                 shown = {self.line(n): n for n in strip.seats(row, at[max(i, 0)], i < 0, True) if n is not None}
                 free = self.lendable(s, i, max(bring), [r for r in shown if r in party & before], rank, leads.values())[:short]
                 if len(free) < short: return fail
-                for r, _ in free: party.discard(r); lent[r] = shown[r]
+                for r, _ in free: party.discard(r); lent[r] = shown[r]; lent_in[r] = s
                 due, self.lends[s, i] = max(bring), [shown[r] for r, _ in free]
                 self.owed = due
                 home = next((w for _, w in free if not w), free[0][1])
@@ -202,8 +203,11 @@ class Run:
                     (stored if x.first else away).append(x); spare.remove(x)
                 shown = {self.line(n): n for n in strip.seats(row, k, not at_pc, True) if n is not None}
                 for r in lent: self.twins[s, k, r] = {x.name for x in away if x.root == r}
+                # one that waited into a later section is in the PC as that section has it:
+                # a Pokédex evolution listed where it was caught is made by then (strip.held)
+                as_stored = lambda r, n: n if lent_in[r] == s else self.S(self.stored(r, s, self.pool[n]))
                 self.back[s, i, at_pc] = (self.visits[-1], [self.S(self.called(x, s)) for x in gone],
-                                          [[n, shown.get(r, n)] for r, n in lent.items()])
+                                          [[as_stored(r, n), shown.get(r, n)] for r, n in lent.items()])
                 party.update(lent); lent.clear(); due = None
             def seat(roots, i, got):
                 nonlocal party
