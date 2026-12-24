@@ -3791,6 +3791,27 @@ check("every in-game trade names the ROM's give-away species to catch",
 # A traded Pokemon is gone, held item included, so each step has to ask for a spare.
 _no_spare = [s["what"] for s in _rt_trades if "spare" not in (s.get("note") or "")]
 check("every in-game trade asks for a spare, not the team's own", not _no_spare, str(_no_spare[:4]))
+# Where the spare comes from is the run's to say: spares.py names the real catch, the
+# evolution and the PC visit, stop by stop. A place or a third Pokemon in the stop's own
+# note is a second, unchecked plan ("catch a spare Spearow back on Route 22", which the
+# run never did). So the note is tour.trade_note's and nothing else leads it, and what
+# it adds names neither a Pokemon outside the trade nor a place the route catches at.
+_trade_fact = {f"Trade for {got} (give {give})": (got, give, fact)
+               for got, give, _s3, _m3, fact in TOUR.INGAME_TRADE_STOPS}
+_species_names = {sp["name"] for sp in E.SPECIES.values()}
+_catch_places = {_BG.pretty_location(s["map"]) for st in _routej["stages"] for s in st["steps"]
+                 if s.get("kind") == "catch"}
+def _names_in(text, words):
+    return sorted(w for w in words if re.search(rf"(?<![\w]){re.escape(w)}(?![\w])", text))
+_stale_note = [(s["what"], s.get("note")) for s in _rt_trades
+               if s["what"] not in _trade_fact
+               or not (s.get("note") or "").startswith(TOUR.trade_note(*_trade_fact[s["what"]]))]
+_plans = [(w, _names_in(fact, _species_names - {got, give}) + _names_in(fact, _catch_places))
+          for w, (got, give, fact) in _trade_fact.items()]
+check("no in-game trade's note says where its spare comes from (the run does)",
+      len(_rt_trades) == len(_trade_fact) and bool(_catch_places) and not _stale_note
+      and not any(found for _w, found in _plans),
+      str(_stale_note[:2] or [p for p in _plans if p[1]][:4]))
 
 # ------------------------------------------------------------------ catch odds
 # Catch odds are the ROM's capture math (capture.py). The shipped table must be
