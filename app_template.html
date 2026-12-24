@@ -1952,8 +1952,9 @@ function renderRunProgress(){
    real play; the three constants are the obvious knobs. Grinding is priced by the
    grind simulator itself (training.py: finding each wild battle, fighting it, the
    Center round-trips), shipped as seconds on each training row (tr[5]) and each
-   Pokedex evolution row (de[4]); a row with a grind plan (gp, evo_grind.py) counts the
-   plan's time instead, which has the walk to the grind spot in it. */
+   Pokedex evolution row (de[4]) and each spare evolved for an in-game trade (te[6]); a
+   row with a grind plan (gp, evo_grind.py) counts the plan's time instead, which has the
+   walk to the grind spot in it. */
 const SEC_PER_STEP = 0.28, SEC_PER_TURN = 5, SEC_PER_FIGHT = 10;
 const estSeconds = (steps, turns, fights) =>
   steps * SEC_PER_STEP + turns * SEC_PER_TURN + fights * SEC_PER_FIGHT;
@@ -1969,15 +1970,18 @@ function legSeconds(L){ return L ? estSeconds(L.st || 0, L.t || 0, L.b || 0) : 0
    starters you didn't pick are already dropped by sectionEvos) */
 const trainSeconds = d => ((d && d.tr) || []).reduce((a, t) => a + (t[5] || 0), 0);
 const dexEvoSeconds = d => sectionEvos(d).reduce((a, it) =>
-  a + Math.max(0, ...it.options.map(r => evoGrindSeconds(d, r))), 0);
+  a + Math.max(0, ...it.options.map(r => evoGrindSeconds(d, r))), 0)
+  + ((d && d.te) || []).reduce((a, t) => a + t[6], 0);
 function runTime(){
-  let turns = 0, fights = 0, train = 0, dex = 0;
+  let turns = 0, fights = 0, train = 0, dex = 0, back = 0;
   for (const s of STAGES){
     const d = secData(s.id);
+    back += pcWalkSeconds(d);
     legsOf(d).forEach(L => { if (L){ turns += L.t || 0; fights += L.b || 0; } });
     train += trainSeconds(d); dex += dexEvoSeconds(d);
   }
-  const walk = estSeconds(ROUTE.total || 0, turns, fights);
+  // ROUTE.total is the route's own steps; a walk back to a PC (d.pw) is on top of it
+  const walk = estSeconds(ROUTE.total || 0, turns, fights) + back;
   return {walk, train, dex, total: walk + train + dex};
 }
 function runSeconds(){ return runTime().total; }
@@ -1992,7 +1996,7 @@ function renderMast(){
     [totalSections(), "sections"],
     [(ROUTE.total || 0).toLocaleString(), "steps to 100%"],
     (() => { const rt = runTime(); return [fmtDur(rt.total), "est. playtime",
-     `Rough estimate with battle scene OFF and fast text. Walkthrough ${fmtDur(rt.walk)} (${SEC_PER_STEP}s per step running, ${SEC_PER_TURN}s per battle turn, ${SEC_PER_FIGHT}s fixed per fight) + training the team ${fmtDur(rt.train)} + levelling Pokédex evolutions ${fmtDur(rt.dex)} (grind time from the best wild spot at each level, including finding battles and Center trips).`]; })()
+     `Rough estimate with battle scene OFF and fast text. Walkthrough ${fmtDur(rt.walk)} (${SEC_PER_STEP}s per step running, ${SEC_PER_TURN}s per battle turn, ${SEC_PER_FIGHT}s fixed per fight) + training the team ${fmtDur(rt.train)} + levelling Pokédex evolutions and the Pokémon in-game trades ask for ${fmtDur(rt.dex)} (grind time from the best wild spot at each level, including finding battles and Center trips).`]; })()
   ];
   document.getElementById("mastStats").innerHTML = rows
     .map(([v, l, t]) => `<div class="mstat"${t ? ` title="${esc(t)}"` : ""}><b>${v}</b><span>${l}</span></div>`).join("");
@@ -2903,8 +2907,8 @@ function renderSecPanel(id, leg){
           <td class="dim">${at ? `on the way, just before ${esc(str(atName))}` : coreOn() ? (back ? "catch-up grind" : "new to the party") : (back ? "back from the bench" : "new to the party")}</td></tr>`).join("")}
       </tbody></table></div>
       <p class="note kitnote">The rest of the party either fought through the last section and kept
-      pace, or joins already at this level. "Fastest places to grind" below shows where each
-      of these levels quickest.</p></section>`;
+      pace, or joins already at this level. Each grind is a <b>Train</b> stop in Step by step, where
+      the walk needs it; "Fastest places to grind" below shows where each of these levels quickest.</p></section>`;
   }
 
   if (d.keep && d.keep.length){
@@ -2972,11 +2976,12 @@ function renderSecPanel(id, leg){
        underfoot: s[9], renew: str(s[10]), hunt: s[11] || 0, huntHi: s[13] || 0,
        key: keys[i], done: stopDone(s),
        allkeys: str(s[0]) === "catch" ? allSpeciesKeys(s) : "",
-       next: i === nextIdx, plan: planByStop[i + 1]});
+       next: i === nextIdx, plan: planByStop[i + 1],
+       train: trainRow(d, s) ? `Lv ${trainRow(d, s)[1]} → ${trainRow(d, s)[2]} · ${trainTime(trainRow(d, s))}` : ""});
   });
   const sideRow = p => {
     const k = RKIND[p.kind] || RKIND.event;
-    const bits = [k.label, p.walk + " steps"];
+    const bits = [k.label, p.train || p.walk + " steps"];
     if (p.fly) bits.push((p.walkFly ? "walk to " : "✈ fly to ") + prettyMap(p.fly));
     if (p.teleport) bits.push("⤢ teleport to " + prettyMap(p.teleport));
     if (p.dig) bits.push("⛏ dig out to " + prettyMap(p.dig));
@@ -3285,6 +3290,11 @@ function partyCard(t){
    those out where that differs] */
 const isFlyStop = st => !!st[6];
 const secStops = d => legsOf(d).flatMap(L => (L && L.rt) || []);
+/* The stop that carries what is done as a section starts (the PC swap, who is along, the
+   field-move helpers, the coin's first holder). A Train stop ahead of it is a grind made with
+   the party as it comes in, so those lines stay on the stop they were written for; one that
+   waits for a PC (slot 18's town) comes after them. */
+const firstStop = d => { const xs = secStops(d); return xs.find(s => !(s[18] && !s[18][2])) || xs[0]; };
 /* the stand-in's hop for a ✈ stop, or null when one of the six flies it */
 function standInHop(d, st){
   if (!d || !d.si || !isFlyStop(st)) return null;
@@ -3358,7 +3368,7 @@ const earlyNote = (d, h) => {
 /* the same for one stop: what to do at the section's first one, and where a helper goes back */
 const helpLines = (d, st, back) => helperRows(d).flatMap(e => {
   const at = secStops(d).indexOf(st);
-  return back ? (e[6] && helpBackStop(d, e) === at ? [helpBackText(d, e, false)] : []) : at === 0 ? [helpText(d, e)] : [];
+  return back ? (e[6] && helpBackStop(d, e) === at ? [helpBackText(d, e, false)] : []) : st === firstStop(d) ? [helpText(d, e)] : [];
 }).filter(Boolean);
 const listOf = xs => xs.length < 2 ? xs.join("") : xs.slice(0, -1).join(", ") + " and " + xs[xs.length - 1];
 const partyMoves = (d, st) => d && d.si ? d.si[11].filter(e => e[0] === secStops(d).indexOf(st)) : [];
@@ -3437,12 +3447,17 @@ const swapTodo = (outs, take) => [outs.length ? `put ${listOf(outs)} in the PC` 
 /* d.al = names the section seats that were handed over with the party open (spares.py) */
 const alongText = d => (d.al || []).length ? `${listOf(d.al.map(x => `<b>${esc(str(x))}</b>`))} ${
   d.al.length > 1 ? "are" : "is"} in your party already.` : "";
+/* d.pw = [turns, steps, town]: the walk back to a PC that d.sw's "go back" costs, as the
+   solver billed it (pc_walk.py); the steps are the ones made on foot */
+const pcWalkSeconds = d => d && d.pw ? d.pw[1] * SEC_PER_STEP : 0;
+const pcWalkText = d => d.pw && d.sw[0] === 1
+  ? ` The detour is about <b>${d.pw[1]}</b> steps on foot (${fmtDur(pcWalkSeconds(d))}), counted in the playtime.` : "";
 const takeName = ([x, as, two]) => `${two ? "your raised " : ""}${asNamed(x, as)}`;
 function swapText(d){
   const [how, at, town, outs, ins] = d.sw, mon = x => `<b>${esc(str(x))}</b>`, where = `<b>${esc(prettyMap(town))}</b>`;
   const on = /^Route/.test(town) ? "on" : "in", todo = swapTodo(outs.map(x => boxName(d, x, 0, "before")), ins.map(takeName));
   return how === 2 ? `Walk to ${where} instead of flying there, because your flyer is still in the PC. At the Pokémon Center, ${todo}.`
-    : how ? `Before you set off, go back to the Pokémon Center ${on} ${where} and ${todo}. The route passes no PC before ${ins.length ? `you need ${ins.length > 1 ? "them" : "it"}` : "that seat is taken"}.`
+    : how ? `Before you set off, go back to the Pokémon Center ${on} ${where} and ${todo}. The route passes no PC before ${ins.length ? `you need ${ins.length > 1 ? "them" : "it"}` : "that seat is taken"}.` + pcWalkText(d)
     : `At the Pokémon Center ${on} ${where}${at ? `, on the way to ${stopNo(d, at)}` : ""}, ${todo}.`;
 }
 /* what the Pokémon caught for the Pokédex alone mean for the party (spares.py).
@@ -3462,10 +3477,29 @@ const boxText = (d, [at, town, outs, ins, who, trades, lent]) => {
   const todo = swapTodo([...each(outs.map(x => boxName(d, x, at, "pc"))), ...(lent || []).map(mon)], ins.map(takeName));
   const says = [todo && `${todo}${outs.length && who.length ? ` to make room for ${listOf(who.map(mon))}` : ""}.`,
     ...(trades || []).map(([x, give, ...deal]) => `take your spare ${mon(x)} out of the PC${
-      x === give ? "" : ` and evolve it into ${mon(give)}`}: ${tradeFor(d, x === give ? "it" : "that", ...deal)}.`)].filter(Boolean);
+      x === give ? "" : ` and evolve it into ${mon(give)}`}: ${tradeFor(d, x === give ? "it" : "that", ...deal)}.${
+      tradeEvoText(false, deal[1], deal[2])}`)].filter(Boolean);
   return `At the Pokémon Center ${/^Route/.test(town) ? "on" : "in"} <b>${esc(prettyMap(town))}</b>, ${
     says.map((x, i) => i ? x[0].toUpperCase() + x.slice(1) : x).join(" ")}`;
 };
+/* d.te = [[trade stop, name of the spare caught for it, form the trade asks for, level caught
+   at, level it evolves at or 0, grind turns, grind seconds, [areas to grind in], stone or 0,
+   where the route finds that stone or 0 for one more bought at Celadon]], on the trade's own
+   section: what evolving that spare takes (trade_evos.py). `caught` words it where the spare
+   is caught, else where it comes out of the PC, when the levels may already be done. */
+function tradeEvoText(caught, sec, at){
+  const t = ((secData(sec) || {}).te || []).find(t => t[0] === at);
+  if (!t) return "";
+  const [, , form, , to, turns, secs, areas, stone, found] = t, b = x => `<b>${esc(str(x))}</b>`;
+  const grind = `~${turns} turns of wild battles, ${fmtDur(secs)}`;
+  const level = !to ? "" : caught
+    ? ` Raise it to <b>Lv ${to}</b> before then (${grind}${areas.length ? `; fastest: ${areas.map(b).join(", then ")}` : ""}). It only gains levels while it is in your party.`
+    : ` If it is not ${b(form)} yet, raise it to <b>Lv ${to}</b> first (${grind}).`;
+  const item = !stone ? "" : caught
+    ? ` It needs a ${b(stone)} of its own: ${found ? `one the route finds at ${b(found)}` : "one more from the Celadon Dept. Store, listed with your purchases"}.`
+    : ` Use ${found ? `a ${b(stone)} found at ${b(found)}` : `the ${b(stone)} bought for it`} on it.`;
+  return level + item;
+}
 /* "you trade it for Farfetch'd at stop 1": an in-game trade takes a Pokémon from the party,
    so the one it asks for has to be along (spares.py) */
 const tradeFor = (d, it, got, sec, at) => `you trade ${it} for <b>${esc(str(got))}</b> ${
@@ -3480,7 +3514,8 @@ function catchLines(d, st){
   const late = d.si && d.si[9] ? [] : (d.pp || []).filter(p => p[6] && p[6][3] === at);
   return [...(d.fc || []).filter(f => f[0] === at).map(f => `Catch ${listOf(f[1].map(mon))} first here, while your party has room.`),
     ...(d.tc || []).filter(c => c[0] === at).map(([, x, give, ...deal]) => `Catch one more ${mon(x)} here${
-      x === give ? "" : ` and evolve it into ${mon(give)}`}: ${tradeFor(d, x === give ? "it" : "that", ...deal)}.`),
+      x === give ? "" : ` and evolve it into ${mon(give)}`}: ${tradeFor(d, x === give ? "it" : "that", ...deal)}.${
+      tradeEvoText(true, deal[1], deal[2])}`),
     ...late.map(p => `${mon(p[6][1] === -1 ? p[0] : p[6][1])} goes to the PC, because your party is full. The guide says when to take it out.`),
     ...(d.tb || []).filter(t => t[0] === at).map(([, town, outs, ins]) => `After the trade, go back to the Pokémon Center ${
       /^Route/.test(town) ? "on" : "in"} <b>${esc(prettyMap(town))}</b> and ${swapTodo(outs.map(mon), ins.map(takeName))}.`)];
@@ -3590,7 +3625,7 @@ const coinList = d => `<ul class="movelist">${coinNote(d).map(x => `<li>${x}</li
    Where the next holder comes out at that same PC, the coin waits in the bag between. */
 function coinMoves(d, st, leaves){
   const at = d && d.ac ? secStops(d).indexOf(st) : -1;
-  return at < 0 ? [] : d.ac[1].filter(m => m[0] === at || (at === 0 && m[0] === -1))
+  return at < 0 ? [] : d.ac[1].filter(m => m[0] === at || (st === firstStop(d) && m[0] === -1))
     .flatMap(m => m[3] && m[0] >= 0 && takenOut(d, st, m[1]) ? [[at, -1, m[2], 1], [at, m[1], -1, 0]] : [m])
     .filter(m => !!m[3] === leaves);
 }
@@ -3609,16 +3644,32 @@ function stopLines(d, st, sid){
   const coin = leaves => coinMoves(d, st, leaves).map(m => `<div class="rt-fly">¥ ${coinMoveText(d, m, false)}</div>`).join("");
   const buy = trip => { const x = buyText(d, st, sid, trip); return x && `<div class="rt-fly">¥ ${x}</div>`; };
   const help = back => helpLines(d, st, back).map(x => `<div class="rt-fly">${x}</div>`).join("");
-  const swap = [d.sw && swapText(d), alongText(d)].filter(x => x && secStops(d)[0] === st).map(x => `<div class="rt-fly">${x}</div>`).join("");
+  const swap = [d.sw && swapText(d), alongText(d)].filter(x => x && firstStop(d) === st).map(x => `<div class="rt-fly">${x}</div>`).join("");
   const lines = xs => xs.map(x => `<div class="rt-fly">${x}</div>`).join("");
   return lines(boxRows(d, st).map(b => boxText(d, b))) + help(false) + buy(true) + coin(true) + swap + standInLines(d, st, sid) + help(true)
     + coin(false) + buy(false) + lines(catchLines(d, st));
 }
 
+/* A Train stop (train_stops.py; stop slot 18 = [index of its row in the section's tr,
+   [[area, method, fromLevel, toLevel], ...]]): the grind a section bills, as a step of
+   the walk. It stands where you already are; the areas are the grind itinerary's, kept
+   to those you have reached by then, and empty when there is none yet. */
+const trainRow = (d, s) => (s[18] && d && d.tr && d.tr[s[18][0]]) || null;
+function trainWhere(s){
+  const areas = (s[18] || [0, []])[1] || [];
+  const how = m => { m = str(m) || ""; return !m || m.startsWith("Grass") ? "" : m === "Surfing" ? " (surfing)" : ` (${m})`; };
+  return areas.map(([a, m, , hi], i) =>
+    `<b>${esc(str(a))}</b>${esc(how(m))}${i < areas.length - 1 ? ` to Lv ${hi}` : ""}`).join(", then ");
+}
+/* the PC a Train stop's Pokémon comes out of on the walk to the next stop (slot 18's town):
+   it is not in the party before that, so the grind is made from there */
+const trainAfter = s => s[18] && s[18][2] ? `<b>${esc(str(s[1]).replace(/^Train (.+) to Lv \d+$/, "$1"))}</b> is in the PC until the Pokémon Center in <b>${esc(prettyMap(s[18][2]))}</b>, which the walk to the next stop passes: take it out there, then train.` : "";
+const trainTime = t => `~${Math.round(t[3])} turns of wild battles${t[5] ? ` · ${fmtDur(t[5])}` : ""}`;
+
 function rtRow(s, n, st, d, sid){
   const kind = str(s[0]), what = stopName(s), mp = s[2], walk = s[5],
         flyFrom = s[6], teleFrom = s[14], digFrom = s[15], species = s[8] || [], underfoot = s[9],
-        renew = str(s[10]), hunt = s[11] || 0, huntHi = s[13] || 0;
+        renew = str(s[10]), hunt = s[11] || 0, huntHi = s[13] || 0, tr = trainRow(d, s);
   st = st || {};
   // a species-only stop (catch, static-mon catch) has no single box -- each
   // species carries its own, below; other stops show their own action box
@@ -3630,6 +3681,9 @@ function rtRow(s, n, st, d, sid){
       ${underfoot ? `<span class="tmtag" title="buried — only the Itemfinder digs it up">Itemfinder</span>`
         : renew ? `<span class="note" title="the game re-rolls its renewable hidden items every ~1500 steps you take on this map; only one rarity tier exists at a time">renewable — there ${RENEW_ODDS[renew] || "?"} of the time, regrows as you walk; skip and re-check on later passes</span>`
         : kind === "heal" ? `<span class="note">HP and PP fully restored — the next section budgets from full bars</span>`
+        : kind === "train" && tr ? `<span class="note">Lv ${tr[1]} → ${tr[2]} · ${trainTime(tr)}</span>
+          ${trainAfter(s) ? `<div class="rt-fly">${trainAfter(s)}</div>` : ""}
+          <div class="rt-fly">${trainWhere(s) ? `Fastest place you have reached: ${trainWhere(s)}` : "Grind in the first wild grass you reach"}</div>`
         : kind === "hidden" ? `<span class="note" title="hidden items have no sprite — they're there from the start of the game">invisible — face the pinned tile, press A</span>` : ""}
       ${str(s[12] || "") ? `<div class="stop-note">⚠ ${esc(str(s[12]))}</div>` : ""}
       ${flyFrom && !standInHop(d, s) ? `<div class="rt-fly">✈ Fly ${flyerOf(d, s) ? `with ${esc(flyerOf(d, s))} ` : ""}to ${esc(prettyMap(flyFrom))}, then walk</div>` : ""}
@@ -3643,7 +3697,8 @@ function rtRow(s, n, st, d, sid){
       }).join("")}${
         hunt > 3 ? `<span class="note">~${hunt} encounters on average for the rarest${huntHi > hunt ? `, up to ~${huntHi} on an unlucky run` : ""}</span>` : ""}</div>` : ""}
     </span>
-    <span class="rt-where">${esc(prettyMap(mp))}<br><span class="num">${walk} steps</span></span>
+    <span class="rt-where">${kind === "train" && tr && s[18][1].length ? esc(str(s[18][1][0][0])) : esc(prettyMap(mp))}<br><span class="num">${
+      kind === "train" && tr ? (tr[5] ? fmtDur(tr[5]) : `~${Math.round(tr[3])} turns`) : `${walk} steps`}</span></span>
   </div>`;
 }
 
@@ -3859,6 +3914,7 @@ function secNotes(d, L, multi){
 const RENEW_ODDS = {common: "60%", uncommon: "30%", rare: "10%"};
 const RKIND = {
   heal:   {color:"#2E7D46", label:"full heal"},
+  train:  {color:"#B4631A", label:"train"},
   item:   {color:"#9A7A00", label:"item ball"},
   hidden: {color:"#3E8E96", label:"hidden item"},
   trainer:{color:"#8A4A3A", label:"fight"},
@@ -4359,6 +4415,15 @@ function playDesc(ctx, row){
          ${species.join(", ") || "them"}${huntBit}. The party plan already budgets
          the wild damage.`;
   }
+  if (kind === "train"){
+    const tr = trainRow(ctx.d, st), where = trainWhere(st);
+    if (!tr) return "";
+    return `Before you go on, level <b>${esc(str(tr[0]))}</b> from Lv ${tr[1]} to Lv ${tr[2]}:
+      ${trainTime(tr)}. ${trainAfter(st)} ${where ? `The fastest place you have reached: ${where}.`
+        : "Use the first wild grass you reach."} ${tr[6]
+        ? `${esc(str(tr[7]))} is planned at that level.`
+        : "The plan sends it into its next battle at that level."}${nextBit}`;
+  }
   if (kind === "heal")
     return `Step inside and heal at the counter — HP and PP fully restore, and
       every fight plan after this point budgets from full bars.${nextBit}`;
@@ -4418,7 +4483,7 @@ function renderPlay(){
       // an in-game trade shows GIVE→GET; a static-mon catch shows the mon + odds
       railHtml += railSection(hasOwnAction(node.stop) ? "The trade" : "Catch it",
                               hasOwnAction(node.stop) ? tradeBand(node.stop) : wildBand(node.stop));
-    else if (node && node.stop && str(node.stop[0]) === "heal"){
+    else if (node && node.stop && ["heal", "train"].includes(str(node.stop[0]))){
       // a heal stop: the evolve call-outs are shown at the section's end below
     }
     else if (node){
