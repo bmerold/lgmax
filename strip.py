@@ -59,6 +59,15 @@ def uses(sec, steps, names, battle_key, wild=False, field=False):
     return out
 
 
+def _sat_out(sec, names):
+    """Line roots of the section's members that are in the PC all through it, a stand-in bird
+    having their seat: standin.plan's `away`, less whoever one of its events takes out."""
+    fly = sec.get("standIn") or {}
+    line = lambda n: C.line_root(names[n])
+    return {line(n) for n in fly.get("away") or []} \
+        - {line(x["as"]) for e in fly.get("events") or [] for x in e["in"]}
+
+
 def held(run, route, got, names, battle_key, evolved, stones, picks=None):
     """({stage: its party plan as the player has it}, {stage: {line root: the species the
     player has as it starts}}, {stage: the same before the section's Pokédex evolutions, which
@@ -115,6 +124,11 @@ def held(run, route, got, names, battle_key, evolved, stones, picks=None):
                 p.update(was=E.SPECIES[now]["name"], until=until)
         # one that goes straight to the PC for the rest of the section has trained for nothing yet
         idle = {C.line_root(p["species"]) for p in plan if p["joins"] is not None and p["was"] and p["until"] is None}
+        # nor has one that a stand-in bird's seat kept in the PC from the section's start to its
+        # end: a core's level is its share of the pooled experience (core.CoreLedger), which
+        # can pass an evolution level while it is away. A Rhyhorn boxed for Doduo was listed
+        # as a Rhydon a section later, and the line that took it out named a Rhydon nobody had
+        idle |= _sat_out(sec, names)
         for m in sec["team"]:
             if C.line_root(m["species"]) not in idle: form[C.line_root(m["species"])] = m["species"]
         # A Pokédex evolution the section lists for a Pokémon it hands over is made once that
