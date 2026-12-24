@@ -4,7 +4,8 @@ fetch. Same information, far fewer bytes: repeated object
 keys become positional arrays, and shared strings become indices into pools.
 """
 import base64, collections, functools, json, os, re, sys
-import aides, balls, engine, progression, capture, spares, stones, strip
+import aides, balls, engine, playthrough, progression, capture, spares, stones, strip
+import train_stops
 import constraints as C
 import walking as W
 import hms as HM
@@ -504,7 +505,13 @@ def main():
     def pack_stop(s):
         # [kind, what, map, x, y, walk, flyLanding, pathRuns, species, buried,
         #  renewable, hunt, note, huntHi, teleportLanding, digLanding, boulderPaths,
-        #  presses]
+        #  presses, train]
+        # train (slot 18): 0, or on a Train stop (train_stops.py) [index of its row in
+        # the section's "tr", [[area, method, fromLevel, toLevel], ...], town] -- where
+        # to make the grind, in order; the list is empty where the itinerary names no
+        # area the player has reached. town: 0, or the map of the PC the Pokemon comes
+        # out of on the walk to the next stop, where it is not along before that: the
+        # grind is made after that PC.
         # boulderPaths (slot 16): flat [x0,y0,...] polylines for a Strength-boulder
         # push, drawn on this stop's own map; empty for every other stop.
         # presses (slot 17): [[x,y],...] secret-switch statue tiles this leg flips
@@ -526,11 +533,51 @@ def main():
                 s["teleport"] if isinstance(s.get("teleport"), str) else 0,
                 s["dig"] if isinstance(s.get("dig"), str) else 0,
                 s.get("boulderPaths") or [],
-                s.get("presses") or []]
+                s.get("presses") or [],
+                [s["train"][0], [[S(a), S(m), lo, hi] for a, m, lo, hi in s["train"][1]],
+                 s["train"][2] or 0]
+                if s.get("train") else 0]
 
-    def leg_rows(sec, stage):
+    # ---- Train stops (train_stops.py): the grind a section bills, as a step of the walk
+    _itin = (json.load(open(f"{OUT}/training.json"))["itineraries"]
+             if os.path.exists(f"{OUT}/training.json") else {})
+    # (area, method) as training.py names a grind spot -> (the stage that opens it, its map)
+    _folder_of = _W._const_to_folder()
+    _wild_area = {(n.get("location") or n.get("name"), n.get("method")):
+                  (n.get("stage", 99), _folder_of.get((n.get("id") or "").split(":")[1]))
+                  for n in graph if n.get("kind") == "wild" and (n.get("id") or "").count(":") >= 1}
+
+    def train_stop(stage, i, entry, before, after, town):
+        """The Train stop for a section's i-th training row. It stands where the player
+        already is (where the walk to the next stop sets off, else the stop before it): the
+        walk is not re-routed to the grind, the stop only names it.
+
+        An area is named if an earlier section opened it (encounters.json's stage, the
+        gate the grind simulator uses), or this section did and the walk has been on
+        its map by now. Route 22's grass opens in the Route 22 section, but a stop
+        made in Viridian before the walk gets there does not send the player to it."""
+        # the walk to the next stop counts too, unless that stop is a fight: a
+        # trainer's sight line may stand between the player and the grass
+        ahead = [after] if after and after["kind"] not in ("trainer", "scripted") else []
+        walked = {m for s in before + ahead for m in [s["map"]] + [p[0] for p in s["path"]]}
+        def behind(area, method):
+            opened, folder = _wild_area.get((area, method), (99, None))
+            return opened < stage or (opened == stage and folder in walked)
+        # where the walk to the next stop sets off from, which is on this leg's maps;
+        # a Fly, Teleport or Dig there starts at its landing, so then the stop before
+        hop = after and any(isinstance(after.get(k), str) for k in ("fly", "teleport", "dig"))
+        if after and after["path"] and not hop: mp, at = after["path"][0][0], after["path"][0][1:3]
+        elif before: mp, at = before[-1]["map"], before[-1]["at"]
+        else: mp, at = (after["map"], after["at"]) if after else (None, [0, 0])
+        return {"kind": train_stops.KIND, "what": train_stops.what(entry), "map": mp,
+                "at": list(at), "walk": 0, "path": [],
+                "train": [i, train_stops.areas(entry, _itin, behind), town]}
+
+    def leg_rows(sec, stage, held):
         """A section split at its full heals. Each leg carries its own roster
-        ledger and log slice, so no PP bar shown ever spans a heal."""
+        ledger and log slice, so no PP bar shown ever spans a heal. `held`: who is in
+        the party at each step of the section (playthrough.Player.held), or None on
+        the pass that finds it out."""
         legs = sec.get("legs") or [{
             # a section with no battles at all still renders as one (empty) leg
             "title": None, "endsAt": None, "rows": len(sec["log"]),
@@ -540,6 +587,7 @@ def main():
             "unanswered": sec["unanswered"], "team": sec["team"]}]
         steps = route_steps_by_stage.get(stage, [])
         out, i0, cursor = [], 0, 0
+        cut = []
         for li, leg in enumerate(legs):
             chunk = sec["log"][i0:i0 + leg["rows"]]; i0 += leg["rows"]
             merged = merge_walks(chunk)
@@ -557,6 +605,10 @@ def main():
             if hs and not any(str(x.get("kind")) == "heal"
                               and x.get("map") == hs.get("map") for x in stops):
                 stops = stops + [hs]
+            cut.append((leg, merged, list(stops)))
+        train_stops.insert([stops for _, _, stops in cut], sec,
+                           lambda *a: train_stop(stage, *a), steps, held)
+        for leg, merged, stops in cut:
             # this leg's maps in the order the walk meets them, with the
             # walk itself as polyline runs per map
             seq, segs = [], _c.defaultdict(list)
@@ -633,8 +685,10 @@ def main():
     from sections import pc_on_walk
     def line(i): return C.line_root(_species[pool[i]])
 
-    def pack_run(per_stage, purchases, starter, picks, idle=()):
-        """`picks`: the run's one-time choices by display name. `idle`: (section, line root) of each fill-in that stays in the PC (spares.py)."""
+    def pack_run(per_stage, purchases, starter, picks, idle=(), held=None):
+        """`picks`: the run's one-time choices by display name. `idle`: (section, line root) of each fill-in that stays in the PC (spares.py).
+        `held`: section -> who is in the party at each of its steps, from the pass before
+        (below); the Train stops are placed by it."""
         solved, rows = per_stage, {}
         # a stone evolution waits until its stone is bought or found (stones.py)
         evos = stones.dex_rows(per_stage, *stones.plan(per_stage, route), route)
@@ -707,7 +761,7 @@ def main():
                        for p in sec.get("partyPlan", [])],
                 "bench": [bench_row(b) for b in sec["bench"]
                           if suggestible(b["species"], stage)],
-                "legs": leg_rows(sec, int(stage)),
+                "legs": leg_rows(sec, int(stage), held and held.get(int(stage))),
                 # least-training objective: who has to be ground up to field this
                 # party -- [name, fromLevel, toLevel, grindTurns, returning 0/1,
                 #           grindSeconds, beforeFight, beforeFightName]
@@ -841,6 +895,19 @@ def main():
                                           _species, _R.battle_key, field=True) for s in order},
                            got, forms, in_pc, _species, pool, S, pc_on_walk, picks).settle()
         if again: return pack_run(solved, purchases, starter, picks, (*idle, again))
+        # A Train stop has to stand where its Pokemon is in the party, and who is in the
+        # party when is only known from the lines just written (the PC visits, the spare
+        # catches, the swap as a section starts). So a player who follows those lines
+        # (playthrough.py) says who is along at each step, and the run is packed again
+        # with the stops placed by that. The stops are no route steps, so they move no
+        # party line: the second pass must find the same party at every step.
+        player = playthrough.Player(rows, per_stage, route_steps_by_stage,
+                                    lambda s, row: stop_places(row, s), pc_on_walk, _species, pool,
+                                    _R.battle_key)
+        player.play("", starter, picks)
+        if player.held != held:
+            if held is not None: sys.exit("compact: the Train stops changed who is in the party")
+            return pack_run(solved, purchases, starter, picks, idle, player.held)
         # pw = [turns, steps, town]: the walk back to a PC the solver billed this party
         # (sections.pc_walk_bill, maximalist approach only), where the page words it --
         # sw sends the player back to that town (strip.GO_BACK). steps are on foot: after

@@ -47,8 +47,13 @@ class Player:
         self.rows, self.solved, self.steps, self.places = rows, solved, steps, places
         self.pc_on_walk, self.names, self.pool, self.battle_key = pc_on_walk, names, pool, battle_key
         self.party, self.box, self.bad, self.met = [], [], collections.defaultdict(list), 0
+        # section -> one (line roots along as the walk to a step sets off, {root: town} of
+        # those taken out of a PC before that step) per step, and a last one for the party
+        # at the section's end. train_stops.py places a grind by it, and verify.py checks it.
+        self.held = {}
 
     def line(self, name): return C.line_root(self.names[name])
+    def roots(self): return frozenset(self.line(m.name) for m in self.party)
     def say(self, kind, *what): self.bad[kind].append((self.run, self.s, *what))
     def along(self, root):
         return min((m for m in self.party if self.line(m.name) == root), key=lambda m: m.n, default=None)
@@ -165,14 +170,21 @@ class Player:
         if sw and sw[0]: outs += map(n, sw[3]); ins += named(sw[4])
         home = [b for b in bx if b[0] == at[0] and (not pcs[0] or pcs[0][0] != b[1])]
         for b in home: outs += map(n, b[2] + (b[6:] and b[6])); ins += named(b[3])
+        had = self.roots()
         self.visit(outs, ins, "as it starts", told)
         for x in row.get("al", []):         # said to be along since it was handed over
             if not self.along(self.line(n(x))): self.say("taken", "as it starts", n(x), "said to be in the party")
         self.bring([t for b in home for t in b[5:] and b[5]], "as it starts")
+        # a change made as the section starts is made at a PC off the walk, or (sw 2) in the
+        # town its first flight would land in: nobody it brings out is along before that
+        off = sw[2] if sw and sw[0] else home[0][1] if home else next((e[5] for e in helpers if e[5]), 0)
+        held = self.held[self.s] = []
+        out_of = {r: off for r in self.roots() - had}
 
         seen = None
         for i, step in enumerate(steps):
             k, pc, needs = at[i], pcs[i], walk_needs[i]
+            sets_off = self.roots() - set(out_of)
             if pc: seen = pc[0]             # the town of the last PC the walk passed
             turn = pc[1] if pc else END
             def present(lo, hi):
@@ -200,6 +212,8 @@ class Player:
             if any(not pc or t != pc[0] for t in town): self.say("no PC", k, town, pc)
             self.visit(outs, ins, k, told)
             self.bring([t for b in here for t in b[5:] and b[5]], k)
+            held.append((sets_off, {**out_of, **{r: (town or [pc and pc[0]])[0] for r in self.roots() - sets_off - set(out_of)}}))
+            out_of = {}
             present(turn, END + 1)
             for root in sent.get(i, ()):
                 if m := self.along(root): m.name = fields.get(root, m.name)
@@ -215,6 +229,7 @@ class Player:
         # stone) is done once it is in hand: a six seated its Vaporeon for six sections before
         # its first fight, and was told to box a "Vaporeon" this player still had as Eevee
         self.evolve(late)
+        held.append((self.roots(), {}))
 
     def evolve(self, rows):
         """Do a section's Pokédex evolutions; -> the rows whose Pokémon isn't owned yet. Of
