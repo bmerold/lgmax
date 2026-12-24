@@ -612,6 +612,12 @@ def main():
         per_stage = {k: {**sec, "partyPlan": [p for p in plans[int(k)]
                                               if (int(k), C.line_root(p["species"])) not in idle]} if sec else sec for k, sec in per_stage.items()}
         order = sorted(int(k) for k, v in per_stage.items() if v)
+        def in_the_pc(x, stage):
+            """A helper's `boxed` pair. One who walks in with the last party (field_moves'
+            `untilPc`) holds the seat of a member still in the PC, which is there in the form
+            the player last had it in, not the one this section trains it to."""
+            was = in_pc[stage].get(C.line_root(_species[x["boxed"][1]])) if x.get("untilPc") else None
+            return [engine.SPECIES[was]["name"] if was else x["boxed"][0], x["boxed"][1]]
         def before(stage):
             """The section the player comes into this one from, and its number."""
             k = order.index(int(stage))
@@ -732,7 +738,7 @@ def main():
                     [S(engine.MOVES[mv]["name"]), S(x["by"]), x["caught"] or 0, {"known": 0, "holds": 2}.get(x["how"], 1),
                      at[x["at"][-1][0]], 0 if told else x["take"] or 0,
                      [at[x["back"][0]] if x["back"][2] == int(stage) else -1, x["back"][1],
-                      [S(n) for n in x["boxed"]] if x["boxed"] else -1, x["back"][2]] if x["back"] and not told else 0,
+                      [S(n) for n in in_the_pc(x, int(stage))] if x["boxed"] else -1, x["back"][2]] if x["back"] and not told else 0,
                      1 if x["keep"] and not told else 0, S(x["now"]),
                      0 if told or x["how"] in ("known", "holds") else helper_seat(sec, x, at, S, here),
                      S(x.get("ours"))]

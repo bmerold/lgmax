@@ -110,6 +110,9 @@ def plan(result, route, avail, names, pc_on_walk):
               later), so it isn't put back at all
       boxed   [as the player has it, as the section calls it] of the member a full party
               sent to the PC meanwhile, to take out then, or None
+      untilPc set where the helper walks in with the last section's party and this one has
+              six of its own: it has the seat of `boxed`, a member still in the PC, until
+              `back`, the PC on the section's first walk
 
     `carried` is {stage: [{by, species, move, from, back, boxed, joins}]}: a helper whose
     `back` falls in a later section, which that section (and any between) starts with in the
@@ -123,9 +126,11 @@ def plan(result, route, avail, names, pc_on_walk):
     name_at = held_as(got, {st["stage"]: st["steps"] for st in route["stages"]}, names)
     def held(sp, at): return got.get(C.line_root(sp), (-1, 0)) < at
     out, shown = {}, {}             # shown: line root -> how the run last fielded it
+    came_with = set()               # line roots the section before fielded or kept a seat for
     for st in route["stages"]:
         stage, sec = st["stage"], run.get(st["stage"])
         if not sec: continue
+        pc0 = pc_on_walk(st["steps"][0]) if st["steps"] and came_with else None
         steps = collections.defaultdict(list)
         for i, step in enumerate(st["steps"]):
             for mv, uses in used(step).items(): steps[mv].append((i, uses))
@@ -141,6 +146,22 @@ def plan(result, route, avail, names, pc_on_walk):
             able = [m for m in [*sec["team"], *reversed(shown.values())]
                     if knows(m) and held(m["species"], first)
                     and len(seated | {C.line_root(m["species"])}) <= PARTY_SIZE]
+            # The party changes at the section's first PC (strip.swap_at's ON_THE_WAY), so a
+            # move the first walk uses before it is done by the party that walks in: FireRed's
+            # section 17 opens inside Erika's Gym, behind her trees, and its own six are in
+            # the Celadon PC until that walk reaches it.
+            before_pc = bool(pc0) and all(i == 0 and us[-1][0] < pc0[1] for i, us in at)
+            along = [m for m in [*sec["team"], *reversed(shown.values())]
+                     if before_pc and knows(m) and C.line_root(m["species"]) in came_with]
+            swap = None
+            if along and (not able or C.line_root(able[0]["species"]) not in came_with):
+                able, root = along[:1], C.line_root(along[0]["species"])
+                if len(seated | {root}) > PARTY_SIZE:
+                    # six of its own: until that PC it has the seat of one who comes out there
+                    new = [m for m in sec["team"] if C.line_root(m["species"]) not in came_with
+                           and m["species"] not in own.values()]
+                    if not new: continue
+                    swap = {"back": [0, pc0[0], stage], "boxed": [new[-1]["name"]] * 2, "untilPc": True}
             if able:
                 # a member is called what this section calls it
                 root = C.line_root(able[0]["species"])
@@ -159,6 +180,7 @@ def plan(result, route, avail, names, pc_on_walk):
             out.setdefault(stage, {})[mv] = {
                 **rec, "now": None, "at": [[i, us[0][0], us[-1][0]] for i, us in at], "take": None, "back": None, "keep": False, "boxed": None,
                 "maps": list(dict.fromkeys(m for _, us in at for _, m in us)), "listed": mv in own}
+            if swap: out[stage][mv].update(swap)
             now = name_at(C.line_root(rec["species"]), stage, rec["by"])
             if now != rec["by"]: out[stage][mv]["now"] = now
             if own.get(mv):
@@ -167,6 +189,7 @@ def plan(result, route, avail, names, pc_on_walk):
         for m in sec["team"]:
             shown.pop(C.line_root(m["species"]), None)      # the latest goes last
             shown[C.line_root(m["species"])] = m
+        came_with = {C.line_root(m["species"]) for m in [*sec["team"], *sec.get("partyPlan", [])]}
     def along(stage):
         """Line roots in the player's party as the section starts, helpers included, and the
         fill-ins its six-slot plan (sections.build_party_plans) keeps there for later."""
@@ -187,7 +210,7 @@ def plan(result, route, avail, names, pc_on_walk):
     mv_of = {id(x): mv for moves in out.values() for mv, x in moves.items()}
     for k, stage in enumerate(order):
         for x in out.get(stage, {}).values():
-            if x["how"] in ("known", "holds"): continue
+            if x["how"] in ("known", "holds") or x.get("untilPc"): continue
             root = C.line_root(x["species"])
             (i, corner, _), (j, _, last) = x["at"][0], x["at"][-1]
             if not k or root not in along(order[k - 1]) | {C.line_root(m["species"]) for m in run[order[k - 1]]["team"]}:
