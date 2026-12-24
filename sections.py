@@ -2559,7 +2559,9 @@ def run_section(team, battles, badges, heal_after_idx, tm_value=None,
                     # turn (rolls.play), the one the member falls on included, and that
                     # sliver can carry the foe to the share's target once the member is
                     # down. It fell first, so the log says the share did not land; the
-                    # plan's next member still takes the foe on at what it has left
+                    # plan's next member still takes the foe on at what it has left. (A
+                    # hit that reaches the target ends the segment before the foe replies,
+                    # so nobody falls after landing a share but to its own Explosion.)
                     landed = bool(done) and not (m.hp <= 0 and rem > 0 and not selfko)
                     if m.hp <= 0:
                         faints += 1; m.fainted += 1
