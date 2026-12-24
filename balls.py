@@ -7,44 +7,52 @@ The route is walked stop by stop with a bag of balls:
     (PalletTown_ProfessorOaksLab scripts.inc, giveitem ITEM_POKE_BALL, 5);
   - ball item balls and hidden items the route picks up add one each;
   - each catch stop throws, per species it catches, the expected number of balls
-    (capture.expected_balls) under the guide's own catch line. Every catch is weakened
-    first: from catch rate CATCH_LINE_RATE up into the red, below it to 1 HP and asleep.
-    Thrown at full HP the catches before Pewter cost more than the money in hand;
+    (capture.expected_balls) at the state the run's own party can leave it in
+    (weaken.advise: the member and move that bring it lowest without fainting it, and
+    a sleep or paralysis move if somebody in hand knows one). Every catch is weakened
+    first where the party safely can; where it can't, the throws are at full HP;
   - an in-game trade takes a Pokémon out of the party (ChoosePartyMon,
     data/event_scripts.s), and a run with no spare of that name catches one more at the
     last stop that has it (spares.trade_source, the guide's "Catch one more" line). Which
-    trades need it depends on the run's parties, and the plan is the route's, the same for
-    every run: so it throws for every trade's, and no run is short.
+    trades need it is only known once the page's party lines are written (spares.py, in
+    compact.py), after the money is settled: so the plan throws for every trade's, and no
+    run is short.
 
-Poké Balls are the cheapest per catch at every catch rate under those odds, so they are
-the plan's ball. A catch that would throw more than MAX_THROWS of them (the legendary
-birds, catch rate 3) uses the best ball in reach instead, since every throw is a battle
-turn: the Master Ball from Silph Co.'s president on the first such catch, then Ultra or
-Great Balls.
+The plan is one run's: parties differ by starter, trades, approach and six, so the odds,
+the buys and the money do too.
+
+Poké Balls are the cheapest per catch at every catch rate, so they are the plan's ball.
+A catch that would throw more than MAX_THROWS of them takes the cheapest ball in reach
+that keeps it to MAX_THROWS instead, since every throw is a battle turn. Where no ball
+does (a legendary bird, catch rate 3, that nobody in the party can put to sleep: about
+60 Ultra Balls, ¥75,000), a dearer ball buys no short catch, so it is Poké Balls again.
+The Master Ball from Silph Co.'s president goes to the hardest catch left once it is in
+the bag.
 
 Buying: each Poké Mart's stock is its `pokemart` list (data/maps/*/scripts.inc). The walk
 passes a mart when a stop's path enters the mart's town (the map its door leads out to).
-At each such pass the plan buys what the catches up to the next pass that sells the same
-ball will throw, minus what the bag holds, rounded up. A catch reached with the bag short
-and no mart passed since (Route 1, before Viridian's shop opens) is a shortfall.
+At each such pass the plan buys what the catches will throw up to the next pass, in a
+later section, that sells the same ball, minus what the bag holds, rounded up: one trip
+to the counter a section, not one a stop. No buy takes more than the money in hand: before
+Brock's prize the catches cost more at their real odds than the run has been paid, so a
+buy the money cuts is listed (`broke`). A catch reached with the bag short is a
+shortfall: no mart was passed since, or the last one took the run's last yen.
 
-Pure planning over route.json; economy.py charges the buys (they come out of the money
-before any TM), compact.py writes the notes, verify.py checks the bag.
+Pure planning over route.json and one run's solved sections; economy.py charges the
+buys (they come out of the money before any TM), compact.py makes each a Mart stop of
+the walk and packs each catch's line, verify.py checks the bag.
 """
 import json, math, os, re, functools
 import engine as E
 import capture as CAP
+import weaken
 
 REPO = E.REPO
 BALLS = ("Poke", "Great", "Ultra")
 ITEM = {"Poke": "ITEM_POKE_BALL", "Great": "ITEM_GREAT_BALL", "Ultra": "ITEM_ULTRA_BALL"}
 NAME = {"Poke": "Poké Ball", "Great": "Great Ball", "Ultra": "Ultra Ball", "Master": "Master Ball"}
 BETTER = {"Poke": ("Poke", "Great", "Ultra"), "Great": ("Great", "Ultra"), "Ultra": ("Ultra",)}
-CATCH_LINE_RATE = 150        # app_template.html catchLine: red HP from here, else 1 HP + asleep
-# The HP bar turns red at a fifth (GetHPBarLevel, src/battle_interface.c: above 20% of the
-# bar's pixels is yellow), which is what a player can see without counting damage
-RED_HP = 0.2
-MAX_THROWS = 10              # past this many expected throws a better ball saves turns
+MAX_THROWS = 10              # a better ball is worth its price if it keeps a catch to this many
 OAK_BALLS = 5
 OAK_STOP = "Deliver the Parcel — Pokédex from Oak"
 MASTER_STOP = "Master Ball from the President"
@@ -55,18 +63,6 @@ SHOP_AFTER = {"ViridianCity_Mart": OAK_STOP}
 # add Ultra Balls once Lostelle is home (TwoIsland_EventScript_SetShopStateAfterLostelleRescue)
 STOCK_UNTIL = {"TwoIsland": ("Rescue Lostelle in the Berry Forest", frozenset({"Great"}))}
 FOUND = {"Poke Ball": "Poke", "Great Ball": "Great", "Ultra Ball": "Ultra"}
-
-
-def odds(catch_rate):
-    """(hp fraction, status) the guide's catch line assumes for this catch rate."""
-    return (RED_HP, "none") if catch_rate >= CATCH_LINE_RATE else (0.01, "sleep")
-
-
-def throws(species_name, ball):
-    """Expected throws of `ball` to catch one, under the catch line's odds."""
-    sp = next(k for k, v in E.SPECIES.items() if v["name"] == species_name)
-    cr = E.SPECIES[sp]["catchRate"]
-    return CAP.expected_balls(cr, ball, *odds(cr))
 
 
 def price(ball):
@@ -138,6 +134,34 @@ def shop_name(mart):
     return SHOP_NAMES.get(mart) or f"{G.pretty_location(marts()[mart][0])} Poké Mart"
 
 
+MART = "mart"                # the kind of a Mart stop (compact.py makes one per buy)
+
+@functools.lru_cache(maxsize=None)
+def door(mart):
+    """(town map, [x, y]) of the door a shop is entered by from its town: the town's
+    warp (data/maps/<town>/map.json warp_events) that leads to the shop's map, or to
+    the building it is a floor of (Celadon's Dept. Store). A shop that stands outdoors
+    (Two Island's stalls) is where its clerk is."""
+    town = marts()[mart][0]
+    if town == mart:
+        # TwoIsland_EventScript_Clerk branches to one pokemart list per shop state, so
+        # the clerk is found by its graphic: the map has one
+        o = next((o for o in _map_json(mart).get("object_events", [])
+                  if o.get("graphics_id") == "OBJ_EVENT_GFX_CLERK"), None)
+        return town, [o["x"], o["y"]] if o else [0, 0]
+    def leads(m, depth=2):
+        return m == mart or (depth and _map_json(m).get("map_type") not in OUTDOOR and any(
+            leads(_folder(w["dest_map"]), depth - 1) for w in _map_json(m).get("warp_events", [])
+            if os.path.exists(f"{REPO}/data/maps/{_folder(w['dest_map'])}/map.json")))
+    w = next((w for w in _map_json(town).get("warp_events", []) if leads(_folder(w["dest_map"]))), None)
+    return town, [w["x"], w["y"]] if w else [0, 0]
+
+
+def what(buys):
+    """A Mart stop's name: with where it stands, its tick's identity on the page."""
+    return "Buy " + " and ".join(f"{b['count']} {NAME[b['ball']]}{'s' if b['count'] > 1 else ''}" for b in buys)
+
+
 def _passes(step):
     """The maps a stop's walk enters."""
     return {p[0] for p in step.get("path") or []} | {step["map"]}
@@ -169,11 +193,20 @@ def trade_catches(route):
     return out
 
 
+def _rate(name):
+    return E.SPECIES[next(k for k, v in E.SPECIES.items() if v["name"] == name)]["catchRate"]
+
+
+def throws(name, ball, state):
+    """Expected throws of `ball` to catch one, in the state the party leaves it in
+    (`state`: weaken.advise's HP fraction and status)."""
+    return CAP.expected_balls(_rate(name), ball, state["hp"], state["status"])
+
+
 def _plan_balls(stops, thrown):
-    """{(stage, i, species): ball} the plan throws, before any buying. `thrown`: the
-    species each stop throws at, by its place in `stops`."""
+    """One ball per catch, before any buying, in the order of `thrown`: {stop k: [(species,
+    its state)]}."""
     out, master, ultra_by, great_by = {}, None, None, None
-    sells = {}
     for k, (stage, i, s) in enumerate(stops):
         if s["what"] == MASTER_STOP and master is None: master = k
         for mart, (town, sold) in marts().items():
@@ -181,36 +214,69 @@ def _plan_balls(stops, thrown):
                 sold = STOCK_UNTIL[mart][1] if mart in STOCK_UNTIL else sold
                 if "Ultra" in sold and ultra_by is None: ultra_by = k
                 if "Great" in sold and great_by is None: great_by = k
-        for name in thrown[k]:
-            if throws(name, "Poke") <= MAX_THROWS: ball = "Poke"
-            elif master is not None and "Master" not in out.values(): ball = "Master"
-            elif ultra_by is not None: ball = "Ultra"
-            elif great_by is not None: ball = "Great"
-            else: ball = "Poke"
-            out[(stage, i, name)] = ball
+        reach = [b for b, by in (("Poke", 0), ("Great", great_by), ("Ultra", ultra_by)) if by is not None]
+        for j, (name, state) in enumerate(thrown[k]):
+            # cheapest first: the first that keeps the catch short, else Poké Balls
+            out[(k, j)] = next((b for b in reach if throws(name, b, state) <= MAX_THROWS), "Poke")
+    # the one Master Ball goes to the hardest catch still ahead when it is handed over
+    later = [(k, j) for k, j in out if master is not None and k > master]
+    if later:
+        out[max(later, key=lambda kj: (throws(thrown[kj[0]][kj[1]][0], "Poke", thrown[kj[0]][kj[1]][1]), -kj[0]))] = "Master"
     return out
 
 
-_PLANS = {}
-def plan(route):
-    """plan_route, once per route object (economy asks for it per run and per budget round)."""
-    hit = _PLANS.get(id(route))
+_HANDED, _PLANS = {}, {}
+KEPT_PLANS = 4               # plans cached: each holds its run, so the cache must stay small
+def _handed(route):
+    """line root -> (stage, step) of the stop that hands it over, once per route object."""
+    hit = _HANDED.get(id(route))
     if hit is None or hit[0] is not route:
-        hit = _PLANS[id(route)] = (route, plan_route(route))
+        import progression, standin
+        hit = _HANDED[id(route)] = (route, standin.handed_over(
+            route, progression.full_availability(), {v["name"]: k for k, v in E.SPECIES.items()}))
     return hit[1]
 
 
-def plan_route(route):
-    """{"buys": [...], "catches": [...], "short": [...]} for one version's route.
-    buys: {stage, step, mart, ball, count, yen}; catches: {stage, step, species, ball,
-    throws, left(, trade: 1 on the one more caught for an in-game trade)}; short: catches
-    the bag can't cover with no mart passed before."""
+def plan(route, run, cash):
+    """plan_run, once per route and run (economy asks for it per budget round). `run`:
+    one run's solved sections, {stage: section}; `cash`: what it is paid and where
+    (economy.cash), which is the run's own too."""
+    hit = _PLANS.get((id(route), id(run)))
+    if hit is None or hit[0] is not route or hit[1] is not run:
+        # the budget solves on a fresh copy of the run each round: keep the last few only
+        while len(_PLANS) >= KEPT_PLANS: del _PLANS[next(iter(_PLANS))]
+        hit = _PLANS[(id(route), id(run))] = (
+            route, run, plan_run(route, weaken.party_at(run, route, _handed(route)), cash))
+    return hit[2]
+
+
+def plan_run(route, party_at, cash):
+    """{"buys": [...], "catches": [...], "short": [...]} for one run of one version's route.
+    `party_at(stage, step)`: the fighters in hand at a stop (weaken.party_at). `cash`:
+    [(stage, step, yen)] the run is paid; a buy never takes more than is in hand before
+    its step.
+    buys: {stage, step, mart, ball, count, yen}, made on the walk to that step; broke:
+    {stage, step, mart, ball, missing}, the balls a pass wanted and the money did not
+    reach (it may have bought none);
+    catches: {stage, step, species, ball, throws, left: of that ball in the bag after,
+    missing: throws the bag could not cover,
+    level: [lowest, highest] the wild one is found at, by, move, hits, hp, statusBy,
+    statusMove, status: the weakening (weaken.advise)(, trade: 1 on the one more caught
+    for an in-game trade)}; short: {stage, step, species, ball, missing}, catches the
+    bag can't cover."""
     stops = [(st["stage"], i, s) for st in route["stages"] for i, s in enumerate(st["steps"])]
     more = trade_catches(route)
+    names = {v["name"]: k for k, v in E.SPECIES.items()}
     # (species, caught for a trade) per stop: the stop's own catches, then the trades'
     thrown = [[(n, False) for n in _catches(s)] + [(n, True) for n in more.get((stage, i), [])]
               for stage, i, s in stops]
-    chosen = _plan_balls(stops, [[n for n, _ in t] for t in thrown])
+    def state(stage, i, s, name):
+        lo, hi = weaken.wild_levels(s, name)
+        # a scripted battle (Snorlax, the birds) can't be had again if it faints
+        return {**weaken.advise(names[name], lo, hi, party_at(stage, i), once=s["kind"] != "catch"),
+                "level": [lo, hi]}
+    states = [[(n, state(stage, i, s, n)) for n, _ in thrown[k]] for k, (stage, i, s) in enumerate(stops)]
+    chosen = _plan_balls(stops, states)
     opened, done = set(), set()
     def open_marts(k):
         """{mart: balls it sells now} for the marts this stop passes, shop open."""
@@ -227,43 +293,57 @@ def plan_route(route):
         return out
     passes = [open_marts(k) for k in range(len(stops))]
     def need(ball, k0):
-        """Expected throws of `ball` from stop k0 to the next pass that sells it."""
+        """Expected throws of `ball` from stop k0 to the next pass, in a later section,
+        that sells it."""
         tot = 0.0
         for k in range(k0, len(stops)):
-            if k > k0 and any(ball in sold for sold in passes[k].values()): break
-            stage, i, s = stops[k]
-            tot += sum(throws(n, ball) for n, _ in thrown[k] if chosen[(stage, i, n)] == ball)
+            if stops[k][0] > stops[k0][0] and any(ball in sold for sold in passes[k].values()): break
+            tot += sum(throws(n, ball, st) for j, (n, st) in enumerate(states[k]) if chosen[(k, j)] == ball)
         return tot
     bag = {b: 0.0 for b in (*BALLS, "Master")}
-    buys, catches, short = [], [], []
+    buys, catches, short, broke, spent = [], [], [], [], 0
     for k, (stage, i, s) in enumerate(stops):
         if s["what"] == OAK_STOP: bag["Poke"] += OAK_BALLS
         if s["what"] == MASTER_STOP: bag["Master"] += 1
         if s["kind"] in ("item", "hidden") and s["what"] in FOUND: bag[FOUND[s["what"]]] += 1
         for mart, sold in passes[k].items():
             for ball in sorted(sold):
-                n = math.ceil(need(ball, k) - bag[ball] - 1e-9)
+                want = math.ceil(need(ball, k) - bag[ball] - 1e-9)
+                # the money in hand before this step (celadon.in_hand's rule), less the balls so far
+                in_hand = sum(yen for st, at, yen in cash if (st, at) < (stage, i)) - spent
+                n = min(want, max(0, in_hand) // price(ball))
                 if n > 0:
-                    bag[ball] += n
+                    bag[ball] += n; spent += n * price(ball)
                     buys.append({"stage": stage, "step": i, "mart": mart, "ball": ball,
                                  "count": n, "yen": n * price(ball)})
-        for name, trade in thrown[k]:
-            ball = chosen[(stage, i, name)]
-            t = 1.0 if ball == "Master" else throws(name, ball)
-            for b in ((ball,) if ball == "Master" else BETTER[ball]):
+                if want > n:
+                    broke.append({"stage": stage, "step": i, "mart": mart, "ball": ball, "missing": want - n})
+        for j, ((name, st), (_, trade)) in enumerate(zip(states[k], thrown[k])):
+            ball = chosen[(k, j)]
+            # a ball the bag holds: the plan's, else a better one a pickup put there
+            held = ball if ball == "Master" or bag[ball] > 1e-9 else \
+                next((b for b in BETTER[ball] if bag[b] > 1e-9), ball)
+            total = t = 1.0 if ball == "Master" else throws(name, held, st)
+            for b in ((held,) if held == "Master" else BETTER[held]):
                 use = min(t, bag[b]); bag[b] -= use; t -= use
                 if t <= 1e-9: break
-            if t > 1e-9: short.append({"stage": stage, "step": i, "species": name, "ball": ball,
+            if t > 1e-9: short.append({"stage": stage, "step": i, "species": name, "ball": held,
                                        "missing": round(t, 2)})
-            catches.append({"stage": stage, "step": i, "species": name, "ball": ball,
-                            "throws": round(1.0 if ball == "Master" else throws(name, ball), 2),
-                            "left": round(bag[ball], 1), **({"trade": 1} if trade else {})})
-    return {"buys": buys, "catches": catches, "short": short}
+            catches.append({"stage": stage, "step": i, "species": name, "ball": held,
+                            "throws": total, "left": bag[held],
+                            "missing": round(t, 2) if t > 1e-9 else 0, **st,
+                            **({"trade": 1} if trade else {})})
+    return {"buys": buys, "catches": catches, "short": short, "broke": broke}
 
 
 if __name__ == "__main__":
-    route = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "route.json")))
-    p = plan(route)
-    for b in p["buys"]: print("buy", b)
-    print(len(p["catches"]), "catches;", sum(b["yen"] for b in p["buys"]), "yen on balls")
-    for s in p["short"]: print("short", s)
+    here = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
+    route = json.load(open(os.path.join(here, "route.json")))
+    import economy
+    graph = json.load(open(os.path.join(here, "encounters.json")))
+    for mode, by in json.load(open(os.path.join(here, "sections.json")))["sections"].items():
+        for starter, run in by.items():
+            p = economy.ball_plan(graph, route, starter, run)
+            print(mode, starter, len(p["catches"]), "catches;", sum(b["yen"] for b in p["buys"]),
+                  "yen on", sum(b["count"] for b in p["buys"]), "balls in", len(p["buys"]), "buys;",
+                  len(p["short"]), "short")

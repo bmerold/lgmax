@@ -13,8 +13,8 @@ Income is what the route brings in, per run, up to the last routed section:
 
 Spend is the run's real purchases:
   - Poké Balls for the route's catches (balls.py), bought at the marts the walk passes.
-    They are the same for every run and are paid first: the TM and stone placement only
-    sees the money after them.
+    They are the run's own (what its party can do to each catch sets the throws) and
+    are paid first: the TM and stone placement only sees the money after them.
   - Celadon Dept. Store evolution stones, ¥2100 each (ITEM price in items.json), only
     for the stone evolutions a run fields before the route finds that stone (stones.py;
     Moon Stones are field items, not sold).
@@ -161,18 +161,29 @@ def route_income(graph, route, starter, run):
     return [(st, kind, src, yen) for st, _, kind, src, yen in payments(graph, route, starter, run)]
 
 
-def ball_buys(route):
-    """The route's Poké Ball purchases (balls.plan), the same for every run: they come out
-    of the money where they are made, before any TM or stone is placed."""
-    return BALLS.plan(route)["buys"]
+def cash(graph, route, starter, run):
+    """[(stage, step, yen)] one run is paid: the starting money, then each payment."""
+    return [(0, 0, _starting_money())] + [
+        (st, i, yen) for st, i, kind, _, yen in payments(graph, route, starter, run) if kind != "missed"]
+
+
+def ball_plan(graph, route, starter, run):
+    """One run's Poké Ball plan (balls.plan): the throws follow what its own party can do to
+    each catch, and no buy takes more than the run has been paid by then."""
+    return BALLS.plan(route, run, cash(graph, route, starter, run))
+
+
+def ball_buys(graph, route, starter, run):
+    """One run's Poké Ball purchases: they come out of the money where they are made, before
+    any TM or stone is placed."""
+    return ball_plan(graph, route, starter, run)["buys"]
 
 
 def earned(graph, route, starter, run):
-    """[(stage, step, yen)] for celadon.in_hand: the starting money, then each payment,
-    less each Poké Ball purchase where it is made."""
-    return [(0, 0, _starting_money())] + [
-        (st, i, yen) for st, i, kind, _, yen in payments(graph, route, starter, run) if kind != "missed"
-    ] + [(b["stage"], b["step"], -b["yen"]) for b in ball_buys(route)]
+    """[(stage, step, yen)] for celadon.in_hand: the run's cash, less each Poké Ball
+    purchase where it is made."""
+    return cash(graph, route, starter, run) + [
+        (b["stage"], b["step"], -b["yen"]) for b in ball_buys(graph, route, starter, run)]
 
 
 def income(graph, route, starter, run):
@@ -180,7 +191,7 @@ def income(graph, route, starter, run):
     what each kind of payment adds over the whole route."""
     start = _starting_money()
     paid = route_income(graph, route, starter, run)
-    buys = ball_buys(route)
+    buys = ball_buys(graph, route, starter, run)
     cum, total = {}, start
     for st in route["stages"]:
         total += sum(yen for stage, kind, _, yen in paid if stage == st["stage"] and kind != "missed")
@@ -395,15 +406,16 @@ def build(graph, route, avail, sections, core, tm_supply):
               for m, per in sections.items()}
     core_bought = {m: {s: [bills(graph, route, supply, s, o["result"], o["team"]) for o in opts]
                        for s, opts in per.items()} for m, per in core.items()}
-    balls = BALLS.plan(route)
+    def ball_rows(starter, run):
+        return [{"what": BALLS.NAME[b["ball"]], "kind": "Poké Balls", "ball": b["ball"],
+                 "where": BALLS.shop_name(b["mart"]), "stage": b["stage"], "stop": b["step"],
+                 "count": b["count"], "yen": b["yen"]} for b in ball_buys(graph, route, starter, run)]
     return {
-        # the route's Poké Balls, the same for every run (balls.py): each buy at its route
-        # point, each catch's ball, and any catch the bag can't cover before a shop opens
-        "ballBuys": [{"what": BALLS.NAME[b["ball"]], "kind": "Poké Balls", "ball": b["ball"],
-                      "where": BALLS.shop_name(b["mart"]), "stage": b["stage"], "stop": b["step"],
-                      "count": b["count"], "yen": b["yen"]} for b in balls["buys"]],
-        "ballFor": {c["species"]: BALLS.NAME[c["ball"]] for c in balls["catches"]},
-        "ballShort": balls["short"],
+        # each run's Poké Balls (balls.py), bought at the route step whose walk passes the
+        # shop: `ballBuys` per (mode, starter), `coreBallBuys` per core option
+        "ballBuys": {m: {s: ball_rows(s, run) for s, run in per.items()} for m, per in sections.items()},
+        "coreBallBuys": {m: {s: [ball_rows(s, o["result"]) for o in opts] for s, opts in per.items()}
+                         for m, per in core.items()},
         "coinYen": COIN_YEN,
         "visits": sorted({st for st, _ in celadon.visits(route)}),
         "income": {m: {s: income(graph, route, s, run) for s, run in per.items()}
