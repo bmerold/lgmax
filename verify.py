@@ -3207,7 +3207,7 @@ def _gp_partner_ok(run, stage, to, name, level, move, trained):
     shown = {m["name"] for st in fought if st < stage for t in run[str(st)]["team"]
              if C.line_root(t["species"]) == root for m in t["moves"]}
     return move in by_level or E.MOVES[move]["name"] in shown
-_gp_missing, _gp_unarmed, _gp_partner, _gp_shape = [], [], [], []
+_gp_missing, _gp_unarmed, _gp_partner, _gp_shape, _gp_reason = [], [], [], [], []
 for _k, _run in _packed.items():
     _teams = {int(st): [t for t in sec["team"]] for st, sec in secs[_k].items() if sec and sec["team"]}
     for _st, _sec in _run.items():
@@ -3224,6 +3224,12 @@ for _k, _run in _packed.items():
                                    or _p[6] < sum(l[9] for l in _legs) - len(_legs)
                                    or any(l[1] <= l[0] or l[9] <= 0 for l in _legs)))):
                 _gp_shape.append((_k, int(_st), _to))
+            # the reason to pick a form is the plan's own: "it knows no attack" (slot 5) only
+            # where a stretch has it fight alone, "any caught form does" (slot 14) only where
+            # it leads and switches all the way. The Beedrill plan once said to raise the
+            # Weedle for its Poison Sting and then had Squirtle win every fight.
+            if (_p[5] and all(l[4] for l in _legs)) or (_p[14] and not all(l[4] for l in _legs)):
+                _gp_reason.append((_k, int(_st), _to))
             for _l in _legs:
                 _mv = _gp_mv.get(_pool[_l[6]])
                 if _l[4] == 0 and not (_mv and E.MOVES[_mv]["power"] > 0 and _l[5] == -1
@@ -3236,6 +3242,8 @@ check("every level-up evolution step has a grind plan, and only those",
       not _gp_missing, str(_gp_missing[:4]))
 check("a grind plan climbs level by level from its start to the evolution, where one is billed",
       not _gp_shape, str(_gp_shape[:4]))
+check("a grind plan picks a form for its attack only where it has it fight alone",
+      not _gp_reason, str(_gp_reason[:4]))
 check("no grind plan has a Pokemon fight alone with no attack it can know by then",
       not _gp_unarmed, str(_gp_unarmed[:4]))
 check("the partner a grind plan switches to is in hand then, at that level, knowing that move",
