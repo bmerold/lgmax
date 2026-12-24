@@ -1142,6 +1142,21 @@ def center_nodes():
     return out
 
 # ------------------------------------------------------------------ search
+@functools.lru_cache(maxsize=None)
+def center_on_foot(node):
+    """Can the player walk from this tile to its town's Pokémon Center door without
+    leaving the map or clearing a cut tree, rock or boulder? Celadon's Gym stands behind
+    a cut tree (CeladonCity's object_events, EventScript_CutTree), so the walk out of it
+    is in Celadon City, and has Cut still to use, before it can reach the PC."""
+    g, seen, todo = grid(node[0]), {node}, [node]
+    while todo:
+        at = todo.pop()
+        for nxt, _ in neighbours(at, P.ROUTE_MAX_STAGE):
+            if "PokemonCenter" in nxt[0]: return True
+            if nxt[0] != node[0] or nxt in seen or nxt[1:] in g.obstacle_hm: continue
+            seen.add(nxt); todo.append(nxt)
+    return False
+
 def bfs(start, stage, targets=None, want_paths=False):
     """Dijkstra (ledges cost 2, slides more) from one tile over the whole
     stage-gated world. Returns {node: dist}; with want_paths, also parents."""

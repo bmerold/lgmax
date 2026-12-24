@@ -1275,6 +1275,17 @@ routej = json.load(open(f"{OUT}/route.json"))
 import tour as TOUR
 route_nodes = TOUR.harvest()
 
+# A section that ends on an ordinary trainer ends on the one the walk out passes
+# last (tour.exit_anchor). Viridian Forest once ended on Bug Catcher Rick, the first
+# trainer inside the south door (data/maps/ViridianForest/map.json: Rick 47,45 by the
+# way in, Sammy 7,22 by the north gate at 5,9): the walk fought Sammy first, came back
+# for Rick, and the next section crossed the whole forest again, 201 steps to Pewter.
+_forest = [s["what"] for s in routej["stages"][3]["steps"]
+           if s["kind"] == "trainer" and s["map"] == "ViridianForest"]
+_out = sum(1 for p in routej["stages"][4]["steps"][0]["path"] if p[0] == "ViridianForest")
+check("Viridian Forest is walked once: Rick by the way in first, Sammy by the way out last",
+      _forest and (_forest[0], _forest[-1]) == ("Bug Catcher Rick", "Bug Catcher Sammy") and _out <= 4,
+      f"{_forest}, {_out} forest corners on the way to Pewter")
 check("the route leaves nothing uncollected", not routej.get("left"),
       str(routej.get("left", [])[:4]))
 
@@ -2617,7 +2628,9 @@ for run, per_stage in secs.items():
                     if _root in _last else HM.can_learn(_names[_who], _mv)):
                 _move_early.append((run, _at, _move, _who or _rows[_move]))
             if _x and _x[3] == 1 and _who == _pool[_x[1]]:
-                _seats = {C.line_root(t["species"]) for t in sec["team"] if _held_by(t["name"], _at)} | {_root}
+                # the member its line says to take out when it goes back is in the PC until then
+                _waits = {C.line_root(_names[_pool[_x[6][2][1]]])} if _x[6] and _x[6][2] != -1 else set()
+                _seats = {C.line_root(t["species"]) for t in sec["team"] if _held_by(t["name"], _at)} - _waits | {_root}
                 # the packed stops hold the route's own plus added heals, so a stop's place is
                 # at least its route step's
                 if len(_seats) > 6 or (_x[6] and 0 <= _x[6][0] < _at[1]): _no_seat.append((run, _at, _who))
@@ -2639,6 +2652,20 @@ check("the walk uses a field move only once its HM and badge are in hand",
       len(_won) == 8 and len(_hm_got) == 6 and not _hm_early, f"{len(_won)} {len(_hm_got)} {_hm_early[:6]}")
 check("a helper brought along for a field move has a seat, and stays until its last use",
       not _no_seat, str(_no_seat[:4]))
+# A party changes at a PC, so the walk has to be able to reach it. A town's Center was
+# counted from the corner the walk comes into the town at, but Celadon's Gym is behind a cut
+# tree (CeladonCity's object_events, EventScript_CutTree): section 17 opens inside the Gym,
+# and its six were "at the PC" before that tree, so a full party left it with nobody named
+# for Cut. Where a tree, rock or boulder of the town is still ahead, the PC is past it.
+_walled = [(st["stage"], i, s["what"], pc) for st in _routej["stages"] for i, s in enumerate(st["steps"])
+           if (pc := _SEC.pc_on_walk(s)) and not s.get("fly") and s["path"][pc[1]][0] == pc[0]
+           and not WORLD.center_on_foot(tuple(s["path"][pc[1]]))
+           and any(c >= pc[1] and (m, x, y) in _FM._obstacles()[0] for c, m, x, y in _FM._tiles(s["path"]) if m == pc[0])]
+_gym_exit = [(pc[1], [c for c, m in _FM.used(s).get("MOVE_CUT", [])]) for st in _routej["stages"] for s in st["steps"]
+             if s["path"] and s["path"][0][0] == "CeladonCity_Gym" and (pc := _SEC.pc_on_walk(s)) and pc[0] == "CeladonCity"]
+check("no walk changes party at a PC behind a tree, rock or boulder it has still to clear",
+      not _walled and _gym_exit and all(cuts and max(cuts) < at for at, cuts in _gym_exit),
+      f"{len(_walled)}: {_walled[:4]}  leaving Celadon Gym: {_gym_exit[:3]}")
 # The field-move notes name each Pokémon as the player has it there: one the route hands over
 # in the same section is still the form its stop names. Section 19 once had a Krabby caught at
 # stop 55 taken out of the PC at Vermilion as "Kingler". A helper from outside the party sits
@@ -2659,7 +2686,10 @@ def _boxed_ok(per_stage, back):
     _sec = per_stage.get(str(back[3])) or {"team": []}
     _as, _now = _pool[back[2][1]], _pool[back[2][0]]
     _r = C.line_root(_names[_as])
-    return _as in {t["name"] for t in _sec["team"]} and _now in (_forms_at(_r, back[3]) or ())
+    # or a member still in the PC from an earlier section, whose seat a helper that walked
+    # in with the last party had until the section's first PC: under its name or an earlier form's
+    _waited = _got_at.get(_r, (99, 0))[0] < back[3] and (_now == _as or C.evolves_into(_names[_now], _names[_as]))
+    return _as in {t["name"] for t in _sec["team"]} and (_now in (_forms_at(_r, back[3]) or ()) or _waited)
 def _pp_role_of(row): return {C.line_root(_names[_pool[p[0]]]): p[1] for p in row.get("pp", [])}
 for run, per_stage in secs.items():
     _part = run.split("/")
@@ -2863,8 +2893,8 @@ check("the TM bill matches the movesets in every run, core options included",
       set(_bills) == set(secs) and not _bill_bad, str(_bill_bad[:4]))
 # The stones, worked out again: the route finds each store stone where the decomp puts
 # it, and a party's stone evolution is billed exactly when no stone is left from an
-# earlier section. What only the Pokédex wants fits in the found stones that remain,
-# so nothing else is bought, and its guide row comes after the pickup it names.
+# earlier section. What only the Pokédex wants waits for the found stones that remain,
+# and buys one only where none does; its guide row comes after the pickup it names.
 _SHOP = {"ITEM_FIRE_STONE": "Fire Stone", "ITEM_WATER_STONE": "Water Stone",
          "ITEM_THUNDER_STONE": "Thunder Stone", "ITEM_LEAF_STONE": "Leaf Stone"}
 _balls = open(f"{E.REPO}/data/scripts/item_ball_scripts.inc").read()
@@ -3058,10 +3088,23 @@ for _k, _per in secs.items():
                                 for r in sec.get("dexEvos", []) if r["to"] in _dex_only)
     _one = collections.Counter(i for (src, i) in _want if src != "SPECIES_EEVEE")
     _eevee = {i for (src, i) in _want if src == "SPECIES_EEVEE"}
-    if (sorted((b["stage"], b["what"], b["teaches"][0]) for b in _stonebuys.get(_k, [])) != sorted(_due)
+    # Where the parties take every stone of a kind the route finds, the Pokédex's own
+    # evolution has none to wait for and buys one too (stones.plan): a run that fields
+    # Vaporeon and Poliwrath leaves no Water Stone for Cloyster. So the rest of the bill is
+    # one stone for each such evolution past the stones left over, bought in the section
+    # that lists its row, and one for a Pokédex Eevee that has none of its three left.
+    _mine = [(b["stage"], b["what"], b["teaches"][0]) for b in _stonebuys.get(_k, [])]
+    _extra = [b for b in _mine if b not in _due]
+    _listed = {(int(s), r["to"]) for s, sec in _per.items() if sec for r in sec.get("dexEvos", [])}
+    _short = collections.Counter({i: n - len(_held[i]) for i, n in _one.items() if n > len(_held[i])})
+    _dex_bought = collections.Counter(_dex_only[to][1] for _, _, to in _extra
+                                      if to in _dex_only and _dex_only[to][0] != "SPECIES_EEVEE")
+    _eevee_buys = [to for _, _, to in _extra if _dex_only.get(to, ("",))[0] == "SPECIES_EEVEE"]
+    if (sorted(b for b in _mine if b in _due) != sorted(_due)
             or any(b["yen"] != 2100 for b in _stonebuys.get(_k, []))
-            or any(n > len(_held[i]) for i, n in _one.items())
-            or (_eevee and not any(len(_held[i]) > _one[i] for i in _eevee))):
+            or any(to not in _dex_only or (st, to) not in _listed for st, _, to in _extra)
+            or _dex_bought != _short
+            or len(_eevee_buys) != (1 if _eevee and not any(len(_held[i]) > _one[i] for i in _eevee) else 0)):
         _stone_bad.append((_k, sorted(_due), _stonebuys.get(_k)))
 check("each run buys the stones its parties need before the route finds them, and no others",
       set(_stonebuys) == set(secs) and not _stone_bad, str(_stone_bad[:3]))
@@ -3296,17 +3339,48 @@ for run, per_stage in secs.items():
                 _train_bad.append((run, stg, e["name"], "levels", _areas))
 check("every grind a section bills is a Train stop, with its Pokémon in the party, before the first trainer it is sent into",
       not _train_bad, f"{len(_train_bad)}: {_train_bad[:4]}")
+# The one more a run catches for an in-game trade (`tc`, spares.py) is thrown at like any
+# other catch. balls.py plans one for every trade, since which trades need it is the
+# run's own: so each `tc` line has a catch of its own in the plan, with balls in the bag.
+_trade_balls = collections.Counter((c["stage"], c["step"], c["species"]) for c in _bp["catches"] if c.get("trade"))
+_short_at = {(c["stage"], c["step"], c["species"]) for c in _bp["short"]}
+_tc_seen, _tc_bad = 0, []
+for run, rows in _packed.items():
+    for stg, row in rows.items():
+        _mine = collections.Counter()
+        for _stop, _name, *_ in row.get("tc", []):
+            _i = _stops_of(int(stg), row).index(_stop)
+            _tc_seen += 1
+            if _steps_of[int(stg)][_i]["map"].startswith("SafariZone"): continue    # Safari Balls
+            _key = (int(stg), _i, _pool[_name])
+            _mine[_key] += 1
+            if _mine[_key] > _trade_balls[_key] or _key in _short_at: _tc_bad.append((run, *_key))
+check("every catch made for an in-game trade has its Poké Balls in the plan",
+      _tc_seen > 0 and not _tc_bad, f"{len(_tc_bad)}: {_tc_bad[:4]}")
+_gives = [(st, i, _SP.GIVE.search(x["what"])[1]) for st, xs in _steps_of.items() for i, x in enumerate(xs)
+          if _SP.GIVE.search(x["what"])]
+_srcs = collections.Counter(a for st, i, n in _gives if (a := _SP.trade_source(_steps_of, _names, st, i, n))
+                            and not _steps_of[a[0]][a[1]]["map"].startswith("SafariZone"))
+check("the ball plan throws once more for each in-game trade, at the last stop that has what it asks for",
+      _gives and _srcs == _trade_balls and all(a[:2] < (st, i) for st, i, n in _gives
+                                              if (a := _SP.trade_source(_steps_of, _names, st, i, n))),
+      f"{dict(_srcs)} != {dict(_trade_balls)}")
 # Nothing is bought to fill a slot: a section that teaches a shop TM throws the move. At
 # the League a backup that the real-roll replays throw counts, since they set its level.
 _idle_buys = []
 for run, per in secs.items():
     _bought, _had = _bill_of(per), {}
     for st in sorted(int(k) for k, sec in per.items() if sec):
+        # a move the battle log has the Pokemon pick is one the guide shows it throwing, even
+        # where it faints before it acts and spends no PP (sections.logged_moves): a Fearow
+        # sent in against Giovanni's Kangaskhan picked Hyper Beam and went down first
+        _picks = {(s.get("bySpecies"), s.get("move")) for e in per[str(st)]["log"] for s in e["steps"]}
         for t in per[str(st)]["team"]:
             root = C.line_root(t["species"])
             _idle_buys += [(run, st, t["name"], mv["name"]) for mv in t["moves"]
                            if mv["name"] not in _had.get(root, ()) and mv["src"].startswith("TM")
                            and _bought[(st, mv["name"])] and not mv["used"]
+                           and (t["species"], mv["name"]) not in _picks
                            and not (st == _SEC.TAC.LEAGUE_STAGE
                                     and mv.get("replayUse"))]
             _had[root] = {mv["name"] for mv in t["moves"]}
@@ -3844,6 +3918,27 @@ check("every in-game trade names the ROM's give-away species to catch",
 # A traded Pokemon is gone, held item included, so each step has to ask for a spare.
 _no_spare = [s["what"] for s in _rt_trades if "spare" not in (s.get("note") or "")]
 check("every in-game trade asks for a spare, not the team's own", not _no_spare, str(_no_spare[:4]))
+# Where the spare comes from is the run's to say: spares.py names the real catch, the
+# evolution and the PC visit, stop by stop. A place or a third Pokemon in the stop's own
+# note is a second, unchecked plan ("catch a spare Spearow back on Route 22", which the
+# run never did). So the note is tour.trade_note's and nothing else leads it, and what
+# it adds names neither a Pokemon outside the trade nor a place the route catches at.
+_trade_fact = {f"Trade for {got} (give {give})": (got, give, fact)
+               for got, give, _s3, _m3, fact in TOUR.INGAME_TRADE_STOPS}
+_species_names = {sp["name"] for sp in E.SPECIES.values()}
+_catch_places = {_BG.pretty_location(s["map"]) for st in _routej["stages"] for s in st["steps"]
+                 if s.get("kind") == "catch"}
+def _names_in(text, words):
+    return sorted(w for w in words if re.search(rf"(?<![\w]){re.escape(w)}(?![\w])", text))
+_stale_note = [(s["what"], s.get("note")) for s in _rt_trades
+               if s["what"] not in _trade_fact
+               or not (s.get("note") or "").startswith(TOUR.trade_note(*_trade_fact[s["what"]]))]
+_plans = [(w, _names_in(fact, _species_names - {got, give}) + _names_in(fact, _catch_places))
+          for w, (got, give, fact) in _trade_fact.items()]
+check("no in-game trade's note says where its spare comes from (the run does)",
+      len(_rt_trades) == len(_trade_fact) and bool(_catch_places) and not _stale_note
+      and not any(found for _w, found in _plans),
+      str(_stale_note[:2] or [p for p in _plans if p[1]][:4]))
 
 # ------------------------------------------------------------------ catch odds
 # Catch odds are the ROM's capture math (capture.py). The shipped table must be
@@ -4058,6 +4153,39 @@ for run, per in secs.items():
             _bad_walk.append((run, stg, w))
 check("a section billed a walk back to a PC is billed the route's own walk, maximalist only",
       not _bad_walk, str(_bad_walk[:5]))
+# The page words that walk where it sends the player back (payload `pw` beside a `sw`
+# that goes back to the same town), so every billed walk is shown and no shown detour is
+# one the solver didn't bill. The core approach is never billed one.
+_shown_walk = {f"{m}/{st}/{stg}": (row["pw"], (row.get("sw") or [None] * 3)[:3])
+               for m, by in _pl["sections"].items() for st, per in by.items()
+               for stg, row in per.items() if "pw" in row}
+_billed_walk = {f"{run}/{stg}": [w["turns"], w["steps"], w["town"]]
+                for run, per in secs.items() if not run.startswith("core")
+                for stg, sec in per.items() for w in [(sec or {}).get("pcWalk")] if w}
+_core_walk = [(m, st, i, stg) for m, by in _pl["coreOptions"].items() for st, opts in by.items()
+              for i, o in enumerate(opts) for stg, row in o["s"].items() if "pw" in row]
+check("the guide shows each billed walk back to a PC, and only those, where it sends the player back",
+      {k: v[0] for k, v in _shown_walk.items()} == _billed_walk and not _core_walk
+      and all(sw[0] == 1 and sw[2] == pw[2] for pw, sw in _shown_walk.values()),
+      f"shown {_shown_walk} billed {_billed_walk} core {_core_walk[:3]}")
+# The stop that hands the Bicycle over (`additem ITEM_BICYCLE`, the Bike Shop clerk's
+# voucher exchange) tells the player to ride from there: the walk model rolls every later
+# walk on a map that allows cycling at the Bicycle's rate (sections._stage_walk_encounters),
+# so the wild-battle counts are wrong for a player on foot. The places it says to walk
+# are the map header's (`allow_cycling` false: data/maps/PokemonTower_1F/map.json).
+_ride, _bike_stops = "Ride the Bicycle from here on", 0
+_ride_wrong, _ride_pool = [], _pl["pool"]
+for _run in [r for per in _pl["sections"].values() for r in per.values()] + [
+        o["s"] for per in _pl["coreOptions"].values() for opts in per.values() for o in opts]:
+    for _s in [s for k in _run if str(k).isdigit() for L in _run[k]["legs"] for s in L["rt"]]:
+        _note = _ride_pool[_s[12]] if _s[12] != -1 else ""
+        _is_shop = _ride_pool[_s[0]] == "event" and _WK.hands_over_bicycle(_s[2])
+        _bike_stops += _is_shop
+        if _is_shop != (_ride in _note): _ride_wrong.append((_ride_pool[_s[1]], _s[2], _note[:60]))
+check("the Bike Shop stop, and no other, says to ride the Bicycle from there on",
+      not _ride_wrong and _bike_stops == _runs_shown
+      and not _WK.allows_cycling("PokemonTower_1F") and _WK.allows_cycling("Route9"),
+      f"{_bike_stops} of {_runs_shown} runs; {_ride_wrong[:3]}")
 
 print()
 if fails:

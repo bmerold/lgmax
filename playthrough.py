@@ -116,6 +116,10 @@ class Player:
         n, out = lambda x: self.pool[x], []
         need = [(c[0], mv) for mv, at in field_moves.used(steps[i]).items() for c in at if mv != "MOVE_FLY"]
         if steps[i].get("fly"): need.append((-1, "MOVE_FLY"))
+        pc = self.pc_on_walk(steps[i])
+        # a helper put back in the PC on this walk has done its last by then: the tree past
+        # that PC is the section's own carrier's, which may have come out there
+        gone = lambda e, c: bool(e[6]) and e[6][0] == k and pc is not None and c >= pc[1]
         for c, mv in need:
             move, who = E.MOVES[mv]["name"], None
             helper = next((e for e in row.get("em", []) if n(e[0]) == move), None)
@@ -125,7 +129,7 @@ class Player:
                 who = row["si"][0]
             elif mv == "MOVE_FLY" and row.get("ef") and flight < row["ef"][1]: who = row["ef"][0]
             elif mv == "MOVE_FLY" and flight == 0 and (row.get("sw") or [0])[0] == 2: continue
-            elif helper and k <= helper[4]: who = helper[1]
+            elif helper and k <= helper[4] and not (own and gone(helper, c)): who = helper[1]
             elif own: who = own[2]
             if who in (None, -1): self.say("absent", k, move, "nobody named"); continue
             out.append((c, self.line(n(who)), move))
