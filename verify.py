@@ -2985,9 +2985,13 @@ for _k, _run in secs.items():
                 _place_bad.append((_k, _b["what"], "stop", _s, _stop))
     def _purse(pt): return sum(y for s, i, y in _earned if (s, i) < pt)
     _bought = [(pt, yen) for pt, _, yen, can, _ in _lines if can == 1]
-    _left_at = {pt: _purse(pt) - sum(y for q, y in _bought if q <= pt) for pt in {l[0] for l in _lines}}
-    # the money left is what following the list really leaves: never below zero, and a
-    # copy that isn't bought takes nothing
+    # the Poké Balls the Money tab has the run buy by then are out of the same purse
+    _balls_by = lambda pt: sum(b["yen"] for b in _pick(_econ_raw, "ballBuys", "coreBallBuys") if (b["stage"], b["stop"]) <= pt)
+    _paid_in = EC.cash(graph, _routej, _k.split("/")[-1], _run)
+    _left_at = {pt: sum(y for s, i, y in _paid_in if (s, i) < pt) - sum(y for q, y in _bought if q <= pt) - _balls_by(pt)
+                for pt in {l[0] for l in _lines}}
+    # the money left is what following the list really leaves, Poké Balls and all: never
+    # below zero, and a copy that isn't bought takes nothing
     for _pt, _end in _left_at.items():
         _now = _end + sum(y for q, y in _bought if q == _pt)
         for _neg, _yen in sorted((l[1], l[2]) for l in _lines if l[0] == _pt and l[3] == 1):
@@ -3000,8 +3004,12 @@ for _k, _run in secs.items():
     _ahead = []
     for _, _, _, _unit, _pt, _can, _opts, _what in sorted(_queue, key=lambda q: q[:3]):
         if _can == 1: _ahead.append((_pt, _unit))
-        elif _can == 0 and any(min(_purse(q) - sum(y for a, y in _ahead if a <= q)
-                                   for q in [p, *(a for a, _ in _ahead if a > p)]) >= _unit for p in _opts):
+        elif _can == 0 and any(min([_purse(q) - sum(y for a, y in _ahead if a <= q)
+                                    for q in [p, *(a for a, _ in _ahead if a > p)]]
+                                   # and the money held for a trade's catch at or after it stays there
+                                   + [sum(y for s, i, y in _earned if (s, i) < h or (s, i) == h and y < 0)
+                                      - sum(y for a, y in _ahead if a <= h)
+                                      for h in {(s, i) for s, i, y in _earned if y < 0} if h >= p]) >= _unit for p in _opts):
             _order_bad.append((_k, _what, _pt, "skipped for a copy worth less"))
 check("every Celadon purchase is listed at the route's last visit before it is needed, or on a marked trip",
       len(_in_city) > 0 and not _place_bad, str(_place_bad[:4]))
@@ -3010,49 +3018,147 @@ check("no purchase is skipped while the money goes to one worth less",
 check("the Money tab names every section the route is in Celadon",
       _econ["visits"] == sorted({s for s, _ in _in_city}), str(_econ["visits"]))
 
-# Poké Balls (balls.py). Each buy is at a shop the stop's walk passes, selling that ball
+# Poké Balls (balls.py), per run: the throws follow what the run's own party can do to
+# each catch (weaken.py). Each buy is at a shop the stop's walk passes, selling that ball
 # by then (its pokemart list; Viridian only after the Parcel, Two Island's Ultra Balls
-# only after Lostelle). A catch only runs the bag short where no shop selling its ball
-# has opened since the game began. And the balls are paid out of every run's money
-# where they are bought, without taking it below zero.
+# only after Lostelle). The money is one purse: every stone and TM copy the Money tab has
+# the run buy (economy.json, each at its own route point) and every ball buy, replayed in
+# route order against what the run is paid, never take it below zero. The TMs and stones
+# come first (the solve relies on them), so a ball buy may be cut (`broke`), but only
+# where one ball more would take the purse below zero, there or at a purchase still
+# ahead. A catch runs the bag short only where no shop selling its ball has opened since
+# the game began, or the last pass of one was cut that way.
 import balls as _BALLS
 import celadon as _CEL
-_bp = _BALLS.plan(_routej)
+_ball_plans = {_k: EC.ball_plan(graph, _routej, _k.split("/")[-1], _run, CORE_TEAMS.get(_k, ()))
+               for _k, _run in secs.items()}
+_bp = next(iter(_ball_plans.values()))       # for what is the route's alone: the trades' catches
 _stops = {(st["stage"], i): x for st in _routej["stages"] for i, x in enumerate(st["steps"])}
 _order = sorted(_stops)
-_bad_buy = []
-for _b in _bp["buys"]:
-    _town, _sold = _BALLS.marts()[_b["mart"]]
-    _s = _stops[(_b["stage"], _b["step"])]
-    _here = _BALLS._passes(_s)
-    _seen_stops = {_stops[k]["what"] for k in _order if k < (_b["stage"], _b["step"])}
-    _sold = (_BALLS.STOCK_UNTIL[_b["mart"]][1]
-             if _b["mart"] in _BALLS.STOCK_UNTIL and _BALLS.STOCK_UNTIL[_b["mart"]][0] not in _seen_stops else _sold)
-    if (not (_b["mart"] in _here or _town in _here) or _b["ball"] not in _sold
-            or (_b["mart"] in _BALLS.SHOP_AFTER and _BALLS.SHOP_AFTER[_b["mart"]] not in _seen_stops)
-            or _b["yen"] != _b["count"] * _BALLS.price(_b["ball"])):
-        _bad_buy.append((_b["stage"], _b["step"], _b["mart"], _b["ball"]))
+_bad_buy, _late_short, _ball_debt, _bag_bad, _master_bad, _dominated = [], [], [], [], [], []
+_ballbuys = _per_run("ballBuys", "coreBallBuys")
+# economy.json itself: the page's copy has each purchase at a stop of the walk, not a route step
+def _raw_run(runs, core):
+    out = {f"{m}/{s}": x for m, per in _econ_raw.get(runs, {}).items() for s, x in per.items()}
+    out.update({f"core{i}/{m}/{s}": x for m, per in _econ_raw.get(core, {}).items()
+                for s, opts in per.items() for i, x in enumerate(opts)})
+    return out
+_shop_rows = {keys: _raw_run(*keys) for keys in (("tmBuys", "coreBuys"), ("stoneBuys", "coreStoneBuys"), ("ballBuys", "coreBallBuys"))}
+def _purse_low(cash, spends):
+    """The lowest the money gets: `cash` and `spends` are [(stage, step, yen)]; what is
+    spent at a point is paid from what was earned before it (celadon.in_hand)."""
+    low, have = 0, 0
+    for _st, _i, _out, _yen in sorted([(st, i, 1, y) for st, i, y in cash] + [(st, i, 0, y) for st, i, y in spends]):
+        have += -_yen if _out == 0 else _yen
+        low = min(low, have)
+    return low
+for _k, _plan in _ball_plans.items():
+    for _b in _plan["buys"]:
+        _town, _sold = _BALLS.marts()[_b["mart"]]
+        _s = _stops[(_b["stage"], _b["step"])]
+        _here = _BALLS._passes(_s)
+        _seen_stops = {_stops[k]["what"] for k in _order if k < (_b["stage"], _b["step"])}
+        _sold = (_BALLS.STOCK_UNTIL[_b["mart"]][1]
+                 if _b["mart"] in _BALLS.STOCK_UNTIL and _BALLS.STOCK_UNTIL[_b["mart"]][0] not in _seen_stops else _sold)
+        if (not (_b["mart"] in _here or _town in _here) or _b["ball"] not in _sold
+                or (_b["mart"] in _BALLS.SHOP_AFTER and _BALLS.SHOP_AFTER[_b["mart"]] not in _seen_stops)
+                or _b["yen"] != _b["count"] * _BALLS.price(_b["ball"])):
+            _bad_buy.append((_k, _b["stage"], _b["step"], _b["mart"], _b["ball"]))
+    if [(b["stage"], b["stop"], b["ball"], b["count"], b["yen"]) for b in _ballbuys.get(_k, [])] != \
+            [(b["stage"], b["step"], b["ball"], b["count"], b["yen"]) for b in _plan["buys"]]:
+        _bad_buy.append((_k, "the Money tab's buys are not the plan's"))
+    _cash = EC.cash(graph, _routej, _k.split("/")[-1], secs[_k])
+    # every purchase the Money tab bills the run, where it says it is made
+    _spends = [(x[0], x[1], x[2] * b.get("unitYen", b["yen"])) for keys, rows in _shop_rows.items() if keys[0] != "ballBuys"
+               for b in rows.get(_k, []) for x in b["at"] if x[-1] == EC.BUY]
+    _spends += [(b["stage"], b["stop"], b["yen"]) for b in _shop_rows[("ballBuys", "coreBallBuys")].get(_k, [])]
+    if _purse_low(_cash, _spends) < 0: _ball_debt.append((_k, _purse_low(_cash, _spends)))
+    for _x in _plan["broke"]:
+        if _purse_low(_cash, _spends + [(_x["stage"], _x["step"], _BALLS.price(_x["ball"]))]) >= 0:
+            _bad_buy.append((_k, _x["stage"], _x["step"], _x["ball"], "cut with money in hand"))
+    for _c in _plan["short"]:
+        # the last pass of a shop selling this ball (or a better one the bag would throw)
+        _last = max(((x["stage"], x["step"], kind) for kind, xs in (("buy", _plan["buys"]), ("cut", _plan["broke"]))
+                     for x in xs if x["ball"] in _BALLS.BETTER[_c["ball"]]
+                     and (x["stage"], x["step"]) <= (_c["stage"], _c["step"])), default=None)
+        if _last and _last[2] != "cut": _late_short.append((_k, _c["stage"], _c["step"], _c["species"]))
+    # and the bag is short by no more than the money cut: after each pass that was cut,
+    # the throws the catches miss up to the next pass that sells that ball are within what
+    # the pass could not pay for (a buy is rounded up, so a ball's worth of slack per ball)
+    for _x in _plan["broke"]:
+        _pt = (_x["stage"], _x["step"])
+        if any((b["stage"], b["step"]) == _pt and (b["mart"], b["ball"]) > (_x["mart"], _x["ball"]) for b in _plan["broke"]): continue
+        # (the next pass, bought at or cut in its turn: with the money gone, the one after
+        # a cut pass is often cut to nothing, and what is missed after it is its own)
+        _next = min(((b["stage"], b["step"]) for bs in (_plan["buys"], _plan["broke"]) for b in bs
+                     if (b["stage"], b["step"]) > _pt and b["ball"] in _BALLS.BETTER[_x["ball"]]), default=(10 ** 6, 0))
+        _missed = sum(c["missing"] for c in _plan["short"] if _pt <= (c["stage"], c["step"]) < _next and c["ball"] == _x["ball"])
+        _cut = sum(b["missing"] for b in _plan["broke"] if (b["stage"], b["step"]) == _pt and b["ball"] == _x["ball"])
+        if _missed > _cut + 1e-6: _late_short.append((_k, *_pt, _x["ball"], f"short {_missed:.2f}, cut {_cut}"))
+    # The Master Ball is Mewtwo's (balls.RESERVED): nothing on the route is planned with it.
+    _master_bad += [(_k, c["stage"], c["step"], c["species"]) for c in _plan["catches"]
+                    if c["ball"] == "Master" and c["species"] != _BALLS.RESERVED]
+    # Money plus time: no catch throws a ball when another it could have had there (sold
+    # by a shop passed, or picked up) is both cheaper for the catch and fewer throws.
+    for _c in _plan["catches"]:
+        _mine_yen = _c["throws"] * _BALLS.price(_c["ball"])
+        for _b in _c["reach"]:
+            _n = _c["odds"][_b]
+            if _b != _c["ball"] and _n < _c["throws"] - 1e-9 and _n * _BALLS.price(_b) < _mine_yen - 1e-9:
+                _dominated.append((_k, _c["stage"], _c["step"], _c["species"], _c["ball"], _b))
+    # The bag, walked again from the route and the plan's own records: Oak's five, the
+    # Master Ball, each ball the route picks up, each buy on the walk to its step, less
+    # the throws each catch takes (`used`: the ball its line names, then a better one).
+    # It never goes below zero, the throws taken are the catch's less the ones it is short,
+    # the count each catch reports is the bag's, and a catch that goes on to a better ball
+    # or is short leaves in the bag no more of a ball than the catches for in-game trades
+    # still ahead take of it: those are kept back (the trade needs its Pokémon).
+    _bag = collections.Counter()
+    _short = {(c["stage"], c["step"], c["species"]) for c in _plan["short"]}
+    for _pt in _order:
+        _s = _stops[_pt]
+        if _s["what"] == _BALLS.OAK_STOP: _bag["Poke"] += _BALLS.OAK_BALLS
+        if _s["what"] == _BALLS.MASTER_STOP: _bag["Master"] += 1
+        if _s["kind"] in ("item", "hidden") and _s["what"] in _BALLS.FOUND: _bag[_BALLS.FOUND[_s["what"]]] += 1
+        for _b in _plan["buys"]:
+            if (_b["stage"], _b["step"]) == _pt: _bag[_b["ball"]] += _b["count"]
+        for _n_c, _c in enumerate(_plan["catches"]):
+            if (_c["stage"], _c["step"]) != _pt: continue
+            _key = (*_pt, _c["species"])
+            if _bag[_c["ball"]] < 1e-9 and _key not in _short: _bag_bad.append((_k, *_key, "names a ball not in the bag"))
+            _chain = list(_BALLS.BETTER.get(_c["ball"], ()))
+            if set(_c["used"]) - set(_chain): _bag_bad.append((_k, *_key, "throws a ball worse than its line names"))
+            if abs(sum(_c["used"].values()) - (_c["throws"] - _c["missing"])) > 1e-6:
+                _bag_bad.append((_k, *_key, "the throws taken from the bag are not the catch's"))
+            for _x, _use in _c["used"].items():
+                if _use > _bag[_x] + 1e-6: _bag_bad.append((_k, *_key, f"throws {_use - _bag[_x]:.2f} {_x} the bag does not hold"))
+                _bag[_x] -= _use
+            for _n_x, _x in enumerate(_chain):
+                _went_on = _c["missing"] or any(_c["used"].get(_y) for _y in _chain[_n_x + 1:])
+                _for_trades = sum(x["used"].get(_x, 0) for x in _plan["catches"][_n_c + 1:] if x.get("trade"))
+                if _went_on and _bag[_x] > _for_trades + 0.01:
+                    _bag_bad.append((_k, *_key, f"leaves {_x} in the bag that no trade's catch is waiting for"))
+            if abs(_bag[_c["ball"]] - _c["left"]) > 1e-6: _bag_bad.append((_k, *_key, f"reports {_c['left']}, holds {_bag[_c['ball']]:.1f}"))
+    if _bag["Master"] != 1: _master_bad.append((_k, "the bag ends with", _bag["Master"]))
+    if collections.Counter((c["stage"], c["step"], c["species"]) for c in _plan["catches"] if c["missing"]) != \
+            collections.Counter((c["stage"], c["step"], c["species"]) for c in _plan["short"]):
+        _bag_bad.append((_k, "the short catches are not the ones that miss throws"))
 check("every Poké Ball buy is at a shop the walk passes, selling that ball then, at its price",
-      _bp["buys"] and not _bad_buy, str(_bad_buy[:4]))
-_first_shop = {}
-for _b in _bp["buys"]: _first_shop.setdefault(_b["ball"], (_b["stage"], _b["step"]))
-_late_short = [(_c["stage"], _c["step"], _c["species"]) for _c in _bp["short"]
-               if (_c["stage"], _c["step"]) > _first_shop.get(_c["ball"], (99, 0))]
-check("no catch runs short of balls once a shop selling them has been passed",
+      all(_p["buys"] for _p in _ball_plans.values()) and not _bad_buy, str(_bad_buy[:4]))
+check("no catch runs short of balls once a shop selling them has been passed with money for them, nor by more than the money cut",
       not _late_short, str(_late_short[:4]))
-_ball_debt = []
-for _k, _run in secs.items():
-    _earned = EC.earned(graph, _routej, _k.split("/")[-1], _run)
-    if sum(y for *_, y in _earned if y < 0) != -sum(_b["yen"] for _b in _bp["buys"]):
-        _ball_debt.append((_k, "not billed")); continue
-    for _b in _bp["buys"]:
-        _pt = (_b["stage"], _b["step"])
-        if _CEL.in_hand(_earned, (_pt[0], _pt[1] + 1)) < 0: _ball_debt.append((_k, _pt)); break
-check("every run pays for the Poké Balls where it buys them, without going below zero",
+check("no catch but Mewtwo is planned with the Master Ball, and the bag still holds it at the end",
+      not _master_bad, str(_master_bad[:4]))
+check("no catch throws a ball that another in reach beats on both money and throws",
+      not _dominated, f"{len(_dominated)}: {_dominated[:4]}")
+check("every run pays for its Poké Balls, TMs and stones out of one purse, in route order, without going below zero",
       not _ball_debt, str(_ball_debt[:4]))
-_shown = {name: _econ.get("ballFor", {}).get(name) for name in {c["species"] for c in _bp["catches"]}}
-check("the guide's catch lines use the ball the plan throws",
-      all(_shown[c["species"]] == _BALLS.NAME[c["ball"]] for c in _bp["catches"]), str(list(_shown.items())[:4]))
+# the replay on its own: a buy the money before it does not cover is seen, whatever comes after
+check("the purse replay sees a purchase made before the money for it is earned",
+      _purse_low([(0, 0, 3000), (2, 5, 500)], [(2, 5, 3200)]) == -200
+      and _purse_low([(0, 0, 3000), (2, 5, 500)], [(2, 6, 3200), (1, 0, 300)]) == 0)
+check("the bag never goes below zero, and every catch names a ball it holds",
+      not _bag_bad, f"{len(_bag_bad)}: {_bag_bad[:4]}")
 # The rule on its own: what the visit can't pay for waits for a flight that can, unless
 # the battle comes first or the run walks that stretch; and the money goes to the copy
 # used most, even one needed later, with the chosen six before a helper.
@@ -3434,15 +3540,385 @@ for run, per_stage in secs.items():
                 _train_bad.append((run, stg, e["name"], "levels", _areas))
 check("every grind a section bills is a Train stop, with its Pokémon in the party, before the first trainer it is sent into",
       not _train_bad, f"{len(_train_bad)}: {_train_bad[:4]}")
-# The one more a run catches for an in-game trade (`tc`, spares.py) is thrown at like any
-# other catch. balls.py plans one for every trade, since which trades need it is the
-# run's own: so each `tc` line has a catch of its own in the plan, with balls in the bag.
-_trade_balls = collections.Counter((c["stage"], c["step"], c["species"]) for c in _bp["catches"] if c.get("trade"))
-_short_at = {(c["stage"], c["step"], c["species"]) for c in _bp["short"]}
-_tc_seen, _tc_bad = 0, []
+# A Poké Ball buy is a stop of the walk (stop slot 19, kind "mart"), not a sentence on
+# another stop: one per shop and route step the plan buys at, placed between the step
+# before and the step whose walk passes the shop, standing at the shop's door in a town
+# that walk is on, and saying what the plan buys there. Read from the payload.
+_mart_bad = []
 for run, rows in _packed.items():
+    _want = collections.defaultdict(list)
+    for _b in _ball_plans[run]["buys"]: _want[(_b["stage"], _b["step"], _b["mart"])].append(_b)
+    _seen = set()
     for stg, row in rows.items():
-        _mine = collections.Counter()
+        _rt = [x for L in row["legs"] for x in L["rt"]]
+        _at = _stops_of(int(stg), row)
+        for j, x in enumerate(_rt):
+            if _pool[x[0]] != _BALLS.MART: continue
+            _i = next((i for i, k in enumerate(_at) if k > j), None)
+            _hit = next((k for k in _want if k[:2] == (int(stg), _i) and _BALLS.door(k[2]) == (x[2], [x[3], x[4]])
+                         and k not in _seen), None)
+            if _hit is None or (_i and _at[_i - 1] > j): _mart_bad.append((run, stg, j, "no buy here")); continue
+            _seen.add(_hit)
+            _bs = _want[_hit]
+            if (x[2] not in _BALLS._passes(_steps_of[int(stg)][_i])
+                    or [_pool[x[19][0]], x[19][1]] != [_BALLS.shop_name(_hit[2]), sum(b["yen"] for b in _bs)]
+                    or x[19][3] != sum(b["missing"] for b in _ball_plans[run]["broke"] if (b["stage"], b["step"], b["mart"]) == _hit)
+                    or [[_pool[b], n, y] for b, n, y in x[19][2]] != [[_BALLS.NAME[b["ball"]], b["count"], b["yen"]] for b in _bs]
+                    or _pool[x[1]] != _BALLS.what(_bs)):
+                _mart_bad.append((run, stg, j, _pool[x[1]]))
+    _mart_bad += [(run, *k, "not a stop") for k in _want if k not in _seen]
+check("every Poké Ball buy is a Mart stop of the walk, at the shop the walk passes, saying what is bought",
+      any(_p["buys"] for _p in _ball_plans.values()) and not _mart_bad, f"{len(_mart_bad)}: {_mart_bad[:4]}")
+# A catch line (`cb`) is the plan's catch, word for word, and names nothing the player lacks
+# there. Whoever weakens it, or adds a status, is one of three: a member of the section's
+# team, in the party at that stop by the page's own party lines (Player.held, as the player
+# above follows them) and knowing that move in the solved section; the Fly stand-in, in the
+# party by the same lines, with a move a wild one of every level it is caught at knows; or
+# the one the line says to fetch from the PC (the guard after this one). A status is only
+# named with a move that inflicts it (the move's effect in data/moves.json); and for each
+# level band the line gives, the hits named cannot faint the weakest wild one of the band's
+# lowest level on top rolls, worked out here from the engine (weaken.py adds the strongest
+# possible attacker).
+# inhand.py only says who is surely along, from the solved sections, because the money is
+# settled before the party lines exist: this is where that rule meets the lines.
+import weaken as _WEAKEN
+import capture as _CAPTURE
+def _wanted_between(run, stg, p, q):
+    """Line roots a section wants in the party between the PC on the walk to step p and
+    the one on the walk to step q, read here from the solved section and the page's own
+    rows (not strip.uses, which chose the seat): whoever its log sends into a trainer on
+    steps p..q-1 (a fight the route does not place counts everywhere), whoever leads the
+    wild battles of a map those walks cross or carries a field move they use
+    (field_moves.used), the Fly carrier or stand-in where one of them is a flight, and
+    whoever a catch line there names."""
+    sec, steps = secs[run][str(stg)], _steps_of[int(stg)]
+    pc = lambda j: _SEC.pc_on_walk(steps[j])[1] if j < len(steps) and _SEC.pc_on_walk(steps[j]) else None
+    first, last = (p, pc(p) if pc(p) is not None else -1), (q, pc(q) if pc(q) is not None else float("inf"))
+    between = lambda j, c: first <= (j, c) < last
+    # the rival's and the Dojo's fights are one stop under several trainer ids (battle_key)
+    key = lambda enc: _SEC.R.battle_key(enc.split(":")[-1])
+    at = {key(s["enc"]): i for i, s in enumerate(steps) if s.get("enc")}
+    want = set()
+    for e in sec.get("log", []):
+        if key(e["id"]) not in at or p <= at[key(e["id"])] < q:
+            want |= {C.line_root(x["bySpecies"]) for x in e["steps"] if x.get("bySpecies")}
+    walks = [(j, steps[j]) for j in range(p, min(q + 1, len(steps)))]
+    maps = {c[0] for j, s in walks for n, c in enumerate(s["path"]) if between(j, n)}
+    want |= {C.line_root(_names[w["lead"]]) for w in sec.get("wildPlan", []) if w["map"] in maps}
+    flies = any(s.get("fly") and between(j, -1) for j, s in walks)
+    used = {mv for j, s in walks for mv, spots in _FM.used(s).items() if any(between(j, c) for c, *_ in spots)}
+    for h in sec.get("hms", []):
+        if h.get("species") and (h["move"] in used or (h["move"] == "MOVE_FLY" and flies)):
+            want.add(C.line_root(h["species"]))
+    bird = (sec.get("standIn") or {}).get("bird")
+    if bird and flies: want.add(C.line_root(bird["species"]))
+    row = _packed[run][str(stg)]
+    stops = _stops_of(int(stg), row)
+    for l in row.get("cb", []):
+        if p <= stops.index(l[0]) < q:
+            want |= {C.line_root(_names[_pool[x]]) for x in (l[8], l[12]) if x != -1}
+    return want
+_move_of = {v["name"]: k for k, v in E.MOVES.items()}
+_cb_bad, _cb_seen, _fetch_bad, _fetch_seen, _wild_bad, _stand_bad, _sleep_bad = [], 0, [], 0, [], [], []
+# What a wild Pokémon can do, by the moves themselves (src/data/battle_moves.h): end the
+# battle or itself (EFFECT_TELEPORT, EFFECT_ROAR, EFFECT_EXPLOSION, EFFECT_MEMENTO,
+# EFFECT_PERISH_SONG), heal (EFFECT_RESTORE_HP, EFFECT_SOFTBOILED, EFFECT_REST and the
+# weather three, EFFECT_WISH), or keep its foe in (EFFECT_TRAP, EFFECT_MEAN_LOOK; Arena
+# Trap, Shadow Tag, Magnet Pull). A wild one knows the last four moves of its level.
+_ENDS = {"MOVE_TELEPORT", "MOVE_ROAR", "MOVE_WHIRLWIND", "MOVE_SELF_DESTRUCT", "MOVE_EXPLOSION", "MOVE_MEMENTO", "MOVE_PERISH_SONG"}
+_MENDS = {"MOVE_RECOVER", "MOVE_SOFT_BOILED", "MOVE_MILK_DRINK", "MOVE_SLACK_OFF", "MOVE_REST", "MOVE_MORNING_SUN",
+          "MOVE_SYNTHESIS", "MOVE_MOONLIGHT", "MOVE_WISH", "MOVE_SWALLOW"}
+_HOLDS = {"MOVE_WRAP", "MOVE_BIND", "MOVE_FIRE_SPIN", "MOVE_CLAMP", "MOVE_WHIRLPOOL", "MOVE_SAND_TOMB", "MOVE_MEAN_LOOK",
+          "MOVE_SPIDER_WEB", "MOVE_BLOCK"}
+assert (_ENDS | _MENDS | _HOLDS) <= set(E.MOVES), sorted((_ENDS | _MENDS | _HOLDS) - set(E.MOVES))
+_HOLD_ABILITIES = {"ARENA_TRAP", "SHADOW_TAG", "MAGNET_PULL"}
+# a damaging move that can leave a status of its own: a sleep move after it can fail
+_LEAVES_STATUS = {k for k, m in E.MOVES.items() if m["power"] > 0 and re.search(r"PARALY|BURN|FREEZE|POISON|TRI_ATTACK|SECRET_POWER|TWINEEDLE|THUNDER$|BLAZE_KICK", m["effect"])}
+_NAT = E.NATURE_NAMES.index
+def _cannot_faint(sp, top, moves, move, wild, level):
+    """Hits of `move` sure to leave a wild one of `level` standing: the strongest attacker
+    (IVs 31, the nature that raises the move's attacking stat, both badge boosts) on its
+    top roll against the weakest specimen (IVs 0, the nature that lowers the defense it
+    hits, either ability)."""
+    phys = E.move_type_for(E.make_mon(sp, top, moves=moves), move) in E.PHYSICAL_TYPES
+    me = E.make_mon(sp, top, ivs_flat=31, nature=_NAT("Adamant" if phys else "Modest"), moves=moves)
+    n = 99
+    for ab in [a for a in E.SPECIES[wild]["abilities"] if a and a != "NONE"] or [None]:
+        w = E.make_mon(wild, level, ivs_flat=0, nature=_NAT("Lonely" if phys else "Naughty"), moves=[], ability=ab)
+        top_hit = max(E.damage_rolls(me, w, move, badges={"atk": True, "spatk": True}))
+        n = min(n, (w["stats"]["hp"] - 1) // top_hit if top_hit > 0 else 0)
+    return n
+def _outlasts(sp, level, moves, wild, level_w):
+    """Hits of the wild one's own moves (the last four of its level) a member survives:
+    the member at IVs 0, the wild one at IVs 31 with either attack-raising nature, top rolls."""
+    me = E.make_mon(sp, level, ivs_flat=0, moves=moves)
+    worst = max((max(E.damage_rolls(E.make_mon(wild, level_w, ivs_flat=31, nature=_NAT(nat), moves=[mv]), me, mv))
+                 for mv in E.default_moveset(wild, level_w) if E.MOVES[mv]["power"] > 0
+                 for nat in ("Adamant", "Modest")), default=0)
+    return 99 if worst <= 0 else (me["stats"]["hp"] - 1) // worst
+def _knows(run, stg, member, level):
+    """Move consts a section's member is sure to know at `level`: what it starts with or
+    learns by then, and what its line was shown with the section before. A TM or HM the
+    section teaches may not be taught yet."""
+    before = [int(x) for x, sec in secs[run].items() if sec and int(x) < int(stg)]
+    prev = {m["name"] for t in (secs[run][str(max(before))]["team"] if before else [])
+            if C.line_root(t["species"]) == C.line_root(member["species"]) for m in t["moves"]}
+    return [_move_of[m["name"]] for m in member["moves"]
+            if m["name"] in prev or m.get("src") == "start"
+            or ((lv := re.match(r"Lv (\d+)", m.get("src") or "")) and int(lv[1]) <= level)]
+# every catch stop that lists a name, in route order: what a run owns "as caught"
+_caught_at = collections.defaultdict(list)
+for (_stg, _i), _x in sorted(_stops.items()):
+    if _x["kind"] == "catch" or _BALLS._catches(_x):
+        for _n in _x.get("species", []): _caught_at[re.sub(r" \(\d+%\)$", "", _n)].append((_stg, _i))
+for run, rows in _packed.items():
+    _mine = collections.defaultdict(list)
+    for _c in _ball_plans[run]["catches"]: _mine[_c["stage"]].append(_c)
+    _raised = {C.line_root(t["species"]) for sec in secs[run].values() if sec for t in sec["team"]}
+    _order_s = sorted(int(x) for x, sec in secs[run].items() if sec)
+    for stg, row in rows.items():
+        _at = _stops_of(int(stg), row)
+        _cb = row.get("cb", [])
+        if len(_cb) != len(_mine[int(stg)]): _cb_bad.append((run, stg, "lines != catches")); continue
+        _sec = secs[run][stg]
+        _team = {t["name"]: t for t in _sec["team"]}
+        _bird = (_sec.get("standIn") or {}).get("bird") or {}
+        for _l, _c in zip(_cb, _mine[int(stg)]):
+            _cb_seen += 1
+            _i, _held = _c["step"], _held_by[run][int(stg)]
+            _in_hand = lambda r: all(r in h[0] or r in h[1] for h in _held[_i:_i + 2])
+            _f = _c.get("fetch")
+            _lf = _l[18] and [_pool[_l[18][0]], *_l[18][1:5], _pool[_l[18][5]] if _l[18][5] != -1 else None]
+            _pf = [_f["name"], _f["level"], _f["top"], int(_f["kept"]), _f["town"], _f["leave"]] if _f else 0
+            if [_l[0], _pool[_l[1]], _pool[_l[2]], _l[6], _l[7], _l[10], _l[15]] != \
+                    [_at[_i], _c["species"], _BALLS.NAME[_c["ball"]], *_c["level"], _c["hits"], _c.get("trade", 0)] \
+                    or abs(_l[4] - _c["throws"]) > 0.06 or _l[5] != round(_c["left"]) \
+                    or _lf != _pf \
+                    or _l[20] != [_c["tries"], _c["stand"], _c["survives"], int(_c["now"]), int(_c["hitsFirst"])] \
+                    or (_l[19] or [[_l[6], _l[10], _l[11]]]) != [[lo, n, round(hp * 100)] for lo, n, hp in _c["bands"]]:
+                _cb_bad.append((run, stg, _c["species"], "not the plan's")); continue
+            if "Master" in _pool[_l[2]] and _c["species"] != _BALLS.RESERVED:
+                _cb_bad.append((run, stg, _c["species"], "throws the Master Ball"))
+            # ---- the Pokémon fetched from the PC: owned by then, knowing its moves at the
+            # level given, with a PC to fetch it at and a seat that costs the section nothing
+            _got = None            # its species, strongest level and moves, worked out here
+            if _f:
+                _fetch_seen += 1
+                _p, _n = _f["step"], _f["name"]
+                _q = next((j for j in range(_i + 1, len(_steps_of[int(stg)])) if _SEC.pc_on_walk(_steps_of[int(stg)][j])),
+                          len(_steps_of[int(stg)]))
+                _pc = _SEC.pc_on_walk(_steps_of[int(stg)][_p])
+                if not (_p <= _i and _pc and _pc[0] == _f["town"]) or any(
+                        _SEC.pc_on_walk(_steps_of[int(stg)][j]) for j in range(_p + 1, _i + 1)):
+                    _fetch_bad.append((run, stg, _c["species"], _n, "not at the last PC before the catch"))
+                _root = C.line_root(_names[_n])
+                if _f["kept"]:
+                    # one the run raises: as the last section before this one fielded it
+                    _was = next((t for x in reversed(_order_s) if x < int(stg)
+                                 for t in secs[run][str(x)]["team"] if C.line_root(t["species"]) == _root), None)
+                    if not _was or _was["name"] != _n or _was["level"] != _f["level"] or _root in {C.line_root(t["species"]) for t in _sec["team"]}:
+                        _fetch_bad.append((run, stg, _c["species"], _n, "not as its last section left it"))
+                    else: _got = (_was["species"], _f["top"], [_move_of[m["name"]] for m in _was["moves"]])
+                else:
+                    # as caught: the route has caught one by the PC (a second one, of a line
+                    # the run raises), and a wild one of any level it is caught at knows the moves
+                    _nth = 1 if _root in _raised or _root in {C.line_root(p["species"]) for sec in secs[run].values() if sec
+                                                               for p in sec.get("partyPlan") or []} else 0
+                    _stopsn = _caught_at.get(_n, [])
+                    if len(_stopsn) <= _nth or _stopsn[_nth] >= (int(stg), _p):
+                        _fetch_bad.append((run, stg, _c["species"], _n, "not caught by then"))
+                    else:
+                        _lv = [l for l, _ in _WEAKEN.wild_levels(_stops[_stopsn[_nth]], _n)]
+                        if (_lv[0], _lv[-1]) != (_f["level"], _f["top"]):
+                            _fetch_bad.append((run, stg, _c["species"], _n, "not the levels it is caught at"))
+                        _got = (_names[_n], _f["top"], [m for m in E.default_moveset(_names[_n], _lv[0])
+                                                        if all(m in E.default_moveset(_names[_n], l) for l in range(_lv[0], _lv[-1] + 1))])
+                # the seat: at most five lines are needed between the two PCs, the one to leave
+                # behind is none of them and is in the party, and a core run meets no trainer
+                _need = _wanted_between(run, stg, _p, _q) - {C.line_root(_names[_n])}
+                if len(_need) >= 6: _fetch_bad.append((run, stg, _c["species"], _n, "no seat: six are needed"))
+                if _f["leave"]:
+                    _lr = C.line_root(_names[_f["leave"]])
+                    if _lr in _need or not (_lr in _held[_p][0] or _lr in _held[_p][1]):
+                        _fetch_bad.append((run, stg, _c["species"], _n, "leaves behind", _f["leave"]))
+                # a core run's levels count each trainer's XP for its six: with a trainer between
+                # the PCs, the six it has and whoever else is needed leave a seat, and none is named to leave
+                if run.startswith("core") and any(_steps_of[int(stg)][j]["kind"] == "trainer" for j in range(_p, _q)):
+                    _six = {C.line_root(t["species"]) for t in _sec["team"]
+                            if _BALLS._handed(_routej).get(C.line_root(t["species"]), (-1, 0)) < (int(stg), _q)}
+                    if len(_need | _six) >= 6 or _f["leave"]:
+                        _fetch_bad.append((run, stg, _c["species"], _n, "a core run's trainer fights without its six"))
+                if _n not in (_c["by"], _c["statusBy"]): _fetch_bad.append((run, stg, _c["species"], _n, "fetched for nothing"))
+            # ---- what the wild one does: the moves of every level it turns up at
+            _wlv = [l for l, _ in _WEAKEN.wild_levels(_steps_of[int(stg)][_i], _c["species"])]
+            _wsp = _names[_c["species"]]
+            _wset = {m for l in _wlv for m in E.default_moveset(_wsp, l)}
+            _holds = bool(_wset & _HOLDS) or bool(set(E.SPECIES[_wsp]["abilities"]) & _HOLD_ABILITIES)
+            if bool(_wset & _ENDS) != bool(_l[20][3]) or (_l[20][3] and (_l[8] != -1 or _l[12] != -1 or _f)):
+                _wild_bad.append((run, stg, _c["species"], "can end the battle: thrown at once, and only then"))
+            if _wset & _MENDS and _l[8] != -1: _wild_bad.append((run, stg, _c["species"], "weakened though it heals"))
+            if _holds and (_f or (_l[8] != -1 and _l[12] != -1 and _l[8] != _l[12])):
+                _wild_bad.append((run, stg, _c["species"], "a switch against one that traps"))
+            for _who, _mv, _status in ((_l[8], _l[9], None), (_l[12], _l[13], _l[14])):
+                if _who == -1:
+                    if _mv != -1 or _status not in (None, -1): _cb_bad.append((run, stg, _c["species"], "a move or status with nobody to use it"))
+                    continue
+                _move = _move_of[_pool[_mv]]
+                if _f and _pool[_who] == _f["name"]:
+                    if not _got: continue
+                    _sp, _top, _moves = _got
+                elif _pool[_who] in _team:
+                    _m = _team[_pool[_who]]
+                    # the level the line was planned at: one the member has in this section (a
+                    # core run's levels rise fight by fight, and each log row says what they were)
+                    _lvl_at = _c["byLevel"] if _status is None else _c["statusLevel"]
+                    _reached = max([_m["level"]] + [e["levels"][_m["name"]] for e in _sec["log"]
+                                                    if _m["name"] in (e.get("levels") or {})])
+                    if not 1 <= _lvl_at <= _reached:
+                        _cb_bad.append((run, stg, _c["species"], _pool[_who], _lvl_at, "is no level it has here")); continue
+                    _sp, _top, _moves = _m["species"], _lvl_at, _knows(run, stg, _m, _lvl_at)
+                    if not _in_hand(C.line_root(_sp)):
+                        _cb_bad.append((run, stg, _c["species"], _pool[_who], "not in the party")); continue
+                elif _pool[_who] == _bird.get("name"):
+                    # the Fly stand-in, as caught: in the party by the page's own lines
+                    _sp = _bird["species"]
+                    _lv = [l for l, _ in _WEAKEN.wild_levels(_stops[_caught_at[_bird["name"]][0]], _bird["name"])] \
+                        if _caught_at.get(_bird["name"]) else [0]
+                    _top, _moves = _lv[-1], [m for m in E.default_moveset(_sp, _lv[0])
+                                             if all(m in E.default_moveset(_sp, l) for l in range(_lv[0], _lv[-1] + 1))]
+                    if not _in_hand(C.line_root(_sp)):
+                        _cb_bad.append((run, stg, _c["species"], _pool[_who], "not in the party")); continue
+                else:
+                    _cb_bad.append((run, stg, _c["species"], _pool[_who], "is nobody the run has there")); continue
+                if _move not in _moves:
+                    _cb_bad.append((run, stg, _c["species"], _pool[_who], _pool[_mv], "not a move it has")); continue
+                _eff = E.MOVES[_move]["effect"]
+                if _status is not None and _WEAKEN.STATUS.get(_eff) != _pool[_status]:
+                    _cb_bad.append((run, stg, _c["species"], _pool[_mv], "does not inflict", _pool[_status]))
+                if _status is None and _eff != "FALSE_SWIPE":
+                    # per level band: the hits named cannot faint the weakest one of any level in it
+                    _bands = _l[19] or [[_l[6], _l[10], _l[11]]]
+                    for _lw in _wlv:
+                        _n_hits = next(b[1] for b in reversed(_bands) if b[0] <= _lw)
+                        if _n_hits > _cannot_faint(_sp, _top, _moves, _move, _names[_c["species"]], _lw):
+                            _cb_bad.append((run, stg, _c["species"], _pool[_who], _pool[_mv], _lw, _n_hits, "can faint it"))
+                if _status is not None:
+                    # ---- the status move's user stands through everything the line asks of it
+                    _tries, _stand, _, _, _first = _l[20]
+                    _same, _free = _l[8] == _l[12], {"SLEEP": 1, "YAWN": 2}.get(_eff, 0)
+                    _use = {"SLEEP": (1, 2), "YAWN": (2, 3) if _holds else (1, 2)}.get(_eff, (1, 1))
+                    _asked = _use[0] + (_tries - 1) * _use[1] + (
+                        (_l[10] if _same else 1) if _first else max(0, _l[10] - _free) if _same else 0)
+                    _lvl = _top if _pool[_who] in _team else (_f or {}).get("level", _top)
+                    _lasts = _outlasts(_sp, _lvl, _moves, _names[_c["species"]], _wlv[-1])
+                    if _tries < 1 or _stand < _asked or _stand > _lasts:
+                        _stand_bad.append((run, stg, _c["species"], _pool[_who], f"asked {_asked}, says {_stand}, survives {_lasts}"))
+                    # ---- and no sleep is counted on for longer than it lasts: STATUS1_SLEEP_TURN
+                    # is (Random() & 3) + 2, five turns at most a use (src/battle_util.c), so at
+                    # best 5 throws a use are at the doubled odds and the rest at the awake ones,
+                    # even at 1 HP
+                    if _pool[_status] == "sleep":
+                        _ball = next(b for b, n in _BALLS.NAME.items() if n == _pool[_l[2]])
+                        _rate = E.SPECIES[_names[_c["species"]]]["catchRate"]
+                        _ps, _pa = (_CAPTURE.catch_chance(_rate, _ball, 0.0, s) for s in ("sleep", "none"))
+                        _least = (1 - (1 - _ps) ** (5 * _tries)) / _ps + (1 - _ps) ** (5 * _tries) / _pa
+                        if _l[4] < _least - 0.06: _sleep_bad.append((run, stg, _c["species"], _l[4], round(_least, 1)))
+                    if _first and _l[9] != -1 and _move_of[_pool[_l[9]]] in _LEAVES_STATUS:
+                        _stand_bad.append((run, stg, _c["species"], _pool[_l[9]], "can leave a status that blocks", _pool[_mv]))
+            if _l[8] == -1 and (_l[10] or _l[11] != 100): _cb_bad.append((run, stg, _c["species"], "weakened by nobody"))
+check("every catch line is the plan's, and names only moves of Pokémon the run has in hand there that cannot faint the catch at any level it turns up at",
+      _cb_seen > 0 and not _cb_bad, f"{len(_cb_bad)}: {_cb_bad[:4]}")
+check("a Pokémon fetched from the PC for a catch is one the route has handed over by that PC, knows its move at the level given, and has a seat the section does not need",
+      not _fetch_bad, f"{len(_fetch_bad)}: {_fetch_bad[:4]}")
+# The catch planner on its own, with made-up parties (no run's own party has a status move
+# that pays at these odds, so the rules are tried here): a sleep is worth a few throws, not
+# the catch; a status user is asked no more than it survives, and one that survives nothing
+# is not used; a Pokémon that can Teleport is thrown at at once.
+_mk = lambda sp, lv, mv, **k: {"species": sp, "name": E.SPECIES[sp]["name"], "level": lv, "moves": mv, **k}
+_lax = _WEAKEN.advise("SPECIES_SNORLAX", ((30, 1.0),), [_mk("SPECIES_BUTTERFREE", 31, ["MOVE_SLEEP_POWDER"])])
+_lax_p = [_CAPTURE.catch_chance(E.SPECIES["SPECIES_SNORLAX"]["catchRate"], "Poke", 1.0, s) for s in ("sleep", "none")]
+check("the catch planner prices a sleep as the few turns it lasts, between always asleep and never",
+      _lax["status"] == "sleep" and _lax["tries"] >= 1 and _lax["stand"] <= _lax["survives"]
+      and 1 / _lax_p[0] + 5 < _lax["throws"]["Poke"] < 1 / _lax_p[1],
+      f"{_lax['throws']['Poke']:.1f} throws, asleep {1 / _lax_p[0]:.1f}, awake {1 / _lax_p[1]:.1f}")
+_cuno = lambda *more: _WEAKEN.advise("SPECIES_ARTICUNO", ((50, 1.0),), [_mk("SPECIES_RAICHU", 38, ["MOVE_SLAM"]), *more])
+_frail, _sturdy = (_cuno(_mk("SPECIES_POLIWAG", 15, ["MOVE_HYPNOSIS"], frail=True)),
+                   _cuno(_mk("SPECIES_SNORLAX", 60, ["MOVE_YAWN"], frail=True)))
+check("the catch planner asks a status move only of a Pokémon that survives using it",
+      _frail["statusBy"] is None and _outlasts("SPECIES_POLIWAG", 15, ["MOVE_HYPNOSIS"], "SPECIES_ARTICUNO", 50) == 0
+      and _sturdy["statusBy"] == "Snorlax" and 1 <= _sturdy["stand"] <= _sturdy["survives"]
+      == _WEAKEN.stands(_mk("SPECIES_SNORLAX", 60, ["MOVE_YAWN"]), "SPECIES_ARTICUNO", 50)
+      and _sturdy["throws"]["Poke"] < _frail["throws"]["Poke"],
+      f"{_frail['statusBy']} {_sturdy['statusBy']} {_sturdy['stand']} {_sturdy['survives']}")
+_abra = _WEAKEN.advise("SPECIES_ABRA", ((10, 1.0),), [_mk("SPECIES_BUTTERFREE", 31, ["MOVE_SLEEP_POWDER", "MOVE_CONFUSION"])])
+check("the catch planner throws at once at a Pokémon that can Teleport",
+      _abra["now"] and not _abra["hits"] and _abra["statusBy"] is None, str(_abra))
+# The ROM's odds are integers (`odds = (catchRate * ballMult / 10) * (maxHP * 3 - hp * 2) /
+# (3 * maxHP)`, Cmd_handleballthrow, src/battle_script_commands.c): at catch rate 3 they are
+# 2 at half HP or less and 1 above it, so a bird a hair over half is no easier than at full.
+_half = [_CAPTURE.chance_at(3, "Poke", hp, 200) for hp in (200, 101, 100, 1)]
+check("the catch odds are the ROM's integers: at catch rate 3 they double only at half HP or less",
+      _half[0] == _half[1] < _half[2] == _half[3] and abs(1 / _half[0] - 2 / _half[2]) < 1
+      and abs(_half[0] - _CAPTURE.catch_chance(3, "Poke", 1.0)) < 1e-9, str(_half))
+# A PC on the walk is a Pokémon Center's: every map sections.pc_on_walk takes one on has a
+# door into a Center in the decompilation (a warp to a *_POKEMON_CENTER_1F in its map.json;
+# Lorelei's room is reached through Indigo Plateau's). Pallet Town has none: the PC in the player's bedroom is the
+# item one (`special BedroomPC`, PalletTown_PlayersHouse_2F/scripts.inc), and a flight there
+# was once taken for a stop at one.
+_maps_dir = os.path.join(os.environ.get("LGMAX_POKEFIRERED", os.path.expanduser("~/pokefirered")), "data/maps")
+def _has_center(town):
+    """Is `town` a Pokémon Center, or a map with a door into one (its map.json warps)?"""
+    path = os.path.join(_maps_dir, town.split("_PokemonCenter")[0] if "PokemonCenter" in town else town, "map.json")
+    if "PokemonCenter" in town: return os.path.isdir(os.path.join(_maps_dir, town.split("_PokemonCenter")[0] + "_PokemonCenter_1F"))
+    return os.path.exists(path) and any(w.get("dest_map", "").endswith("POKEMON_CENTER_1F")
+                                        for w in json.load(open(path)).get("warp_events", []))
+_pc_towns = {(_SEC.pc_on_walk(s) or [None])[0] for xs in _steps_of.values() for s in xs} - {None}
+_no_center = sorted(t for t in _pc_towns if not _has_center(t))
+check("every town the walk is given a PC in has a Pokémon Center in the decompilation",
+      len(_pc_towns) >= 8 and not _no_center and _has_center("ViridianCity") and not _has_center("PalletTown")
+      and not _SEC.pc_on_walk({"fly": "PalletTown", "path": [["PalletTown", 0, 0]], "map": "PalletTown"}),
+      f"{_no_center} of {sorted(_pc_towns)}")
+# The seat rule on every stretch between two PCs of every run, whether or not a catch
+# there fetches anyone (at honest odds few do): the one inhand.Hand.seat would leave in
+# the PC is nobody the stretch wants, and in a core run nobody at all where a trainer is met.
+_seat_bad, _seat_seen = [], 0
+for run, rows in _packed.items():
+    _inhand = _BALLS.hand(_routej, secs[run])
+    for stg, row in rows.items():
+        _pcs = [j for j, s in enumerate(_steps_of[int(stg)]) if _SEC.pc_on_walk(s)]
+        _stops_here = _stops_of(int(stg), row)
+        for _p, _q in zip(_pcs, _pcs[1:] + [len(_steps_of[int(stg)])]):
+            _named = {_pool[x] for l in row.get("cb", []) if _p <= _stops_here.index(l[0]) < _q
+                      for x in (l[8], l[12]) if x != -1}
+            _left = _inhand.seat(int(stg), _p, _q, _named)
+            if not _left: continue
+            _seat_seen += 1
+            if (C.line_root(_names[_left]) in _wanted_between(run, stg, _p, _q)
+                    or (run.startswith("core") and any(s["kind"] == "trainer" for s in _steps_of[int(stg)][_p:_q]))):
+                _seat_bad.append((run, stg, _p, _q, _left))
+check("the Pokémon a fetch would leave in the PC is one no fight, wild lead, field move or catch line wants before the next PC",
+      _seat_seen > 0 and not _seat_bad, f"{len(_seat_bad)}: {_seat_bad[:4]}")
+check("a wild Pokémon that can end the battle is thrown at at once, one that heals is not weakened, and one that traps is met by one Pokémon",
+      _cb_seen > 0 and not _wild_bad, f"{len(_wild_bad)}: {_wild_bad[:4]}")
+check("the user of a status move survives every turn its catch line asks of it, on the wild Pokémon's top rolls",
+      not _stand_bad, f"{len(_stand_bad)}: {_stand_bad[:4]}")
+check("no catch line counts on a sleep lasting longer than the five turns a use can give",
+      not _sleep_bad, f"{len(_sleep_bad)}: {_sleep_bad[:4]}")
+# The one more a run catches for an in-game trade (`tc`, spares.py) is thrown at like any
+# other catch: each `tc` line has a catch of its own in that run's plan, with balls in the
+# bag for it. Only a run that keeps the line the trade asks for catches one more, so the
+# plan throws for it in those runs and no others, at the last stop that has it.
+_tc_seen, _tc_bad, _tc_extra = 0, [], []
+_gives = [(st, i, _SP.GIVE.search(x["what"])[1]) for st, xs in _steps_of.items() for i, x in enumerate(xs)
+          if _SP.GIVE.search(x["what"])]
+_srcs = collections.Counter(a for st, i, n in _gives if (a := _SP.trade_source(_steps_of, _names, st, i, n))
+                            and not _steps_of[a[0]][a[1]]["map"].startswith("SafariZone"))
+for run, rows in _packed.items():
+    _trade_balls = collections.Counter((c["stage"], c["step"], c["species"]) for c in _ball_plans[run]["catches"] if c.get("trade"))
+    # the trade's own catch: the Pokédex's one of the same species at the stop may wait for a ball
+    _short_at = {(c["stage"], c["step"], c["species"]) for c in _ball_plans[run]["catches"] if c.get("trade") and c["missing"]}
+    _mine = collections.Counter()
+    for stg, row in rows.items():
         for _stop, _name, *_ in row.get("tc", []):
             _i = _stops_of(int(stg), row).index(_stop)
             _tc_seen += 1
@@ -3450,16 +3926,13 @@ for run, rows in _packed.items():
             _key = (int(stg), _i, _pool[_name])
             _mine[_key] += 1
             if _mine[_key] > _trade_balls[_key] or _key in _short_at: _tc_bad.append((run, *_key))
+    if _trade_balls - _srcs or _mine != _trade_balls: _tc_extra.append((run, dict(_trade_balls - _srcs), dict(_trade_balls - _mine)))
 check("every catch made for an in-game trade has its Poké Balls in the plan",
       _tc_seen > 0 and not _tc_bad, f"{len(_tc_bad)}: {_tc_bad[:4]}")
-_gives = [(st, i, _SP.GIVE.search(x["what"])[1]) for st, xs in _steps_of.items() for i, x in enumerate(xs)
-          if _SP.GIVE.search(x["what"])]
-_srcs = collections.Counter(a for st, i, n in _gives if (a := _SP.trade_source(_steps_of, _names, st, i, n))
-                            and not _steps_of[a[0]][a[1]]["map"].startswith("SafariZone"))
-check("the ball plan throws once more for each in-game trade, at the last stop that has what it asks for",
-      _gives and _srcs == _trade_balls and all(a[:2] < (st, i) for st, i, n in _gives
-                                              if (a := _SP.trade_source(_steps_of, _names, st, i, n))),
-      f"{dict(_srcs)} != {dict(_trade_balls)}")
+check("the ball plan throws once more for an in-game trade only in the runs that catch one more, at the last stop that has what it asks for",
+      _gives and not _tc_extra and all(a[:2] < (st, i) for st, i, n in _gives
+                                       if (a := _SP.trade_source(_steps_of, _names, st, i, n))),
+      str(_tc_extra[:4]))
 # An in-game trade takes the species it names (src/data/ingame_trades.h), and some name an
 # evolved form. The page once said only "evolve it into Nidorina": the second Nidoran's
 # levels were in no bill, nor was the second Thunder Stone of a run that keeps its own
@@ -3614,8 +4087,10 @@ def _unbought(plan, needs):
 def _keyed(run): return {str(st): sec for st, sec in run.items()}      # as sections.json has it
 _SEC.set_repeatable(_TM.extract())
 _BUD.bind(_SEC, graph, _routej, av, _TM.extract())
-# two lines that evolve without a stone: the money in these toys is the TMs' alone (a
-# Jolteon's Thunderstone took the last ¥2,100 the one copy needed once Poké Balls were paid for)
+# The toys run on the route's real money and the real ball bill. The Poké Balls are bought
+# with what the TMs and stones leave (balls.free_money); what budget.py sees of them is the
+# money held for an in-game trade's catch (balls.trade_hold), and a toy run makes no trade.
+# two lines that evolve without a stone: the money in these toys is the TMs' alone
 _LAX, _MAGN = "SPECIES_SNORLAX", "SPECIES_MAGNETON"
 # by section 16 the route has earned one ¥80,000 Game Corner TM (about ¥100,000), not two
 _one = {16: [(_LAX, "MOVE_ICE_BEAM", 1)]}
@@ -3637,11 +4112,16 @@ check("the budget rescue wins back a fight by paying for its copy first",
       " 1 rescue(s), 0 section(s) lost to money" in _said and not _won[16]["unanswered"]
       and [m["moves"][0]["name"] for st in _two for m in _won[st]["team"]] == ["Ice Beam", "Tackle", "Thunderbolt"],
       _said.strip())
-# A stone comes before the rescue's copy too. Jolteon's Thunderstone (¥2,100) leaves section
-# 16 short of either ¥80,000 TM, so paying for Ice Beam first can't win the fight back: the
-# try is dropped with the stone bought, where it once took the stone's money and stopped the build.
+# A stone comes before the rescue's copy too. Section 16 has the money for Shadow Ball
+# (¥90,000) but not with Jolteon's Thunderstone (¥2,100) bought first, so paying for Shadow
+# Ball first can't win the fight back: the try is dropped with the stone bought, where it
+# once took the stone's money and stopped the build. The toy holds while the money in hand
+# there is within a stone of the TM's price, which the check says first.
 _JOLT = "SPECIES_JOLTEON"
-_stone = {16: [(_LAX, "MOVE_ICE_BEAM", 1), (_JOLT, "MOVE_THUNDERBOLT", 9)], 26: [(_JOLT, "MOVE_THUNDERBOLT", 9)]}
+_stone = {16: [(_LAX, "MOVE_SHADOW_BALL", 1), (_JOLT, "MOVE_THUNDERBOLT", 9)], 26: [(_JOLT, "MOVE_THUNDERBOLT", 9)]}
+_at16 = _CEL.buying_point(_routej, 16, EC.cash(graph, _routej, "Squirtle", {}))[1]
+check("the stone toy's premise: section 16 can pay for Shadow Ball, and not after a Thunderstone",
+      _at16 - E.ITEMS["ITEM_THUNDER_STONE"]["price"] < _eco_sup["Shadow Ball"]["yen"] <= _at16, f"¥{_at16:,} in hand")
 try:
     _won, _said = _settled(_stone, (16, _LAX))
 except SystemExit as _e:

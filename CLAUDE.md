@@ -206,6 +206,26 @@ JSON in `data/`. `tour.py` runs before `sections.py`, so `sections.py` may read 
   last section ended with (`optimize.PARTY`, per-run state that travels with `O.memory()`). A stop
   that lists two forms of a line hands over the one `standin.caught_as` says, for the bill and the
   page alike.
+- **Poké Balls are planned per run, after its TMs and stones.** `balls.plan_run` throws under
+  the plan the run has for each catch (`weaken.py`: real moves at real levels, no faint on top
+  rolls against the weakest specimen, priced turn by turn over the damage rolls and the ROM's
+  integer odds; a sleep lasts 2-5 turns, a status user must survive every turn asked of it, and a
+  wild set that flees, heals or traps changes the plan), and buys at the marts the walk passes.
+  The money is one ledger (`balls.free_money`): `economy.purchases` places the TMs and stones
+  first, on all of `economy.cash`, and a ball buy takes only what none of them needs, then or
+  later (a buy the money cuts is `broke`); verify.py replays every purchase in route order. The
+  one thing `budget.py` sees of it is `balls.trade_hold`: the money for the catch an in-game
+  trade needs comes out of `economy.earned` before any TM is placed. Each buy
+  is a Mart stop (stop slot 19, like a Train stop: no route step), each catch a `cb` row. The
+  ball is a money-plus-time choice (`balls.YEN_PER_SECOND`; Poké Balls win at any sensible rate),
+  a long catch is bought for with a reserve (`balls.SURE`), and the Master Ball is never thrown
+  on the route (`balls.RESERVED`). Who can weaken is `inhand.py`'s answer, which must stay
+  computable before the party lines exist (the money is settled in `economy.py`, the lines are
+  written in `compact.py`): the section's team where it is surely along, the Fly stand-in, and
+  one fetched from the PC between two PCs where that pays for the visit (a kept Pokémon, or the
+  run's one catch helper as caught). It is an annotation like `standin.py`: no party, level or
+  battle changes. verify.py checks every name against `playthrough.Player.held`, and the seat a
+  fetch takes against the section's own log, wild leads, field moves and catch lines.
 - **Game Corner TMs are a store** (`tms.GAME_CORNER_STORE`): the prize room sets no flag, so
   Thunderbolt, Ice Beam, Flamethrower, Shadow Ball and Iron Tail are unlimited from Celadon;
   `economy.py` prices each copy. A section buys one only if it uses it (`drop_idle_buys`): the freed

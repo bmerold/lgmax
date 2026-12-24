@@ -1587,20 +1587,63 @@ const oddsBalls = p => p <= 0 ? "∞" : p >= 1 ? "1" : "~" + Math.max(1, Math.ro
 const bestBall = sc => !sc ? null
   : ["Ultra", "Great", "Poke"].reduce((a, b) => sc[b] > (sc[a] || 0) ? b : a, "Poke");
 /* a compact inline catch line for a species, used on catch/legendary stops */
-/* the ball balls.py plans for a species the route catches: ECON.ballFor, by name */
-const BALL_KEY = {"Poké Ball": "Poke", "Great Ball": "Great", "Ultra Ball": "Ultra"};
-function catchLine(name){
-  const ci = catchInfo(name); if (!ci || !ci.opt) return "";
-  const plan = (ECON.ballFor || {})[name];
-  if (plan === "Master Ball") return "catch it with the Master Ball";
-  if (BALL_KEY[plan]){
-    /* every catch is weakened first (balls.py): into the red is enough for the easy ones */
-    const easy = ci.cr >= 150, p = (easy ? ci.low || ci.full : ci.opt)[BALL_KEY[plan]];
-    return `catch ~${oddsPct(p)}/throw (${oddsBalls(p)} balls) using ${plan}s ${easy ? "at red HP" : "at 1 HP + asleep"}`;
-  }
-  if (ci.cr >= 150) return `catch ~${oddsPct((ci.low || ci.full).Great)}/throw with Great Balls at red HP`;
-  const b = bestBall(ci.opt), p = ci.opt[b];
-  return `catch ~${oddsPct(p)}/throw (${oddsBalls(p)} balls) using ${b} Balls at 1 HP + asleep`;
+/* One run's catches at a stop (compact.py `cb`, from balls.plan_run): [stop, species, ball,
+   chance a throw, expected throws, that ball left after, lowest level, highest level, who
+   weakens it | -1, move | -1, times, HP % left, who adds a status | -1, move | -1, status | -1,
+   1 the one more a trade may ask for, balls short, 1 short for money / 0 for no shop yet,
+   [who to take out of the PC first, its level, the highest it may be at, 1 one the run
+   keeps / 0 the catch helper as caught, the PC's town, who to leave there | -1] | 0,
+   [[lowest level, times, HP % left]] where the weakening goes by its level | 0,
+   [times the status move is used at most, wild actions its user stands through, how many
+   it survives, 1 thrown at once, 1 the weakening comes before the status move]].
+   The ball is one the bag holds there, and the weakening is what the party in hand (or
+   one fetched from the PC) can really do (weaken.py, inhand.py), never an ideal. The
+   Master Ball is never one of them: the guide keeps it for Mewtwo. */
+const catchRows = (d, st) => { const at = st ? secStops(d).indexOf(st) : -1; return ((d && d.cb) || []).filter(c => c[0] === at); };
+const timesWord = n => ["", "once", "twice"][n] || `${n} times`;
+function catchLine(d, st, name){
+  const c = catchRows(d, st).find(c => str(c[1]) === name && !c[15]); if (!c) return "";
+  const lv = c[6] === c[7] ? `Lv ${c[6]}` : `Lv ${c[6]}–${c[7]}`, ball = str(c[2]);
+  const f = c[18], bands = c[19];
+  const fetch = !f ? "" : `first take ${str(f[0])} (Lv ${f[1]}${f[2] > f[1] ? `–${f[2]}` : ""}${f[3] ? "" : ", just as you caught it"}) out of the PC ${
+    /^Route/.test(f[4]) ? "on" : "in"} ${prettyMap(f[4])} if it isn't with you (party full? leave ${
+    f[5] !== -1 ? str(f[5]) : coreOn() ? "one that isn't in your six" : "one you won't need before the next PC"} there). `;
+  // by the level it turns up at: a low one may not survive the move
+  const band = (b, i) => `Lv ${b[0]}${i + 1 < bands.length ? (bands[i + 1][0] - 1 > b[0] ? `–${bands[i + 1][0] - 1}` : "") : (c[7] > b[0] ? `–${c[7]}` : "")}: ${
+    b[1] ? `${timesWord(b[1])}, to about ${b[2]}% HP` : "not at all, throw at full HP"}`;
+  const plan = c[20] || [0, 0, 0, 0, 0];
+  const hits = c[8] === -1 ? "" : bands ? `${str(c[8])} uses ${str(c[9])} by its level (${bands.map(band).join("; ")})`
+    : `${str(c[8])} uses ${str(c[9])} ${timesWord(c[10])}, to about ${c[11]}% HP`;
+  // a sleep lasts 2-5 turns (STATUS1_SLEEP_TURN) and Yawn works a turn late (Cmd_setyawn):
+  // the line says how often its user can stand to use it (c[20], weaken.py)
+  const asleep = str(c[14]) === "sleep", yawn = c[13] !== -1 && str(c[13]) === "Yawn";
+  const lasts = !asleep ? "" : ` (${yawn ? "it falls asleep at the end of the next turn, and " : "it "}sleeps for a few turns only${plan[0] > 1
+    ? `: use it again when it wakes, ${timesWord(plan[0])} in all at most` : `: use it once, which is all ${str(c[12])} can stand`}; after that throw at it awake)`;
+  const use = c[12] === -1 ? "" : `${str(c[12])} and use ${str(c[13])}${lasts}`;
+  const hit = plan[3] ? "throw at once, at full HP: it can end the battle with its first move"
+    : c[12] === -1 ? hits || "throw at full HP (nothing your party has is sure to leave it standing, or it heals itself)"
+    : !hits ? `lead with ${use}`
+    : plan[4] ? `${hits}; then ${c[8] === c[12] ? `use ${str(c[13])}${lasts}` : `switch to ${use}`}`
+    : `lead with ${use}; ${asleep ? "while it sleeps" : "then"} ${hits}`;
+  const status = "";
+  // a scripted battle (Snorlax, the birds) can't be had again, and no move is safe from a critical hit
+  const save = st && str(st[0]) === "event" && c[8] !== -1 ? ". Save first: a critical hit can still faint it, and it does not come back" : "";
+  return `${lv}: ${fetch}${hit}${status}. ${ball}s: ~${oddsPct(c[3])} a throw, about ${Math.max(1, Math.round(c[4]))}${save}`;
+}
+/* the catch lines of a stop, and what the bag holds after it; `cards`: the species have
+   their own cards with their lines (Play's wildBand), so only the bag's are wanted */
+function ballLines(d, st, cards){
+  const rows = catchRows(d, st); if (!rows.length) return [];
+  const left = {}, spare = rows.filter(c => c[15]).map(c => `<b>${esc(str(c[1]))}</b>`);
+  rows.forEach(c => { left[str(c[2])] = c[5]; });
+  const bag = Object.entries(left).map(([b, n]) => `${n} ${esc(b)}${n === 1 ? "" : "s"}`);
+  return [...rows.filter(c => !c[15] && !cards).map(c => `<b>${esc(str(c[1]))}</b>, ${esc(catchLine(d, st, str(c[1])))}.`),
+    ...(bag.length ? [`Bag after these catches: about ${listOf(bag)}${spare.length
+      ? `, counting one more ${listOf(spare)} in case an in-game trade asks for ${spare.length > 1 ? "them" : "it"}` : ""}.`] : []),
+    ...[1, 0].map(money => [money, rows.filter(c => c[16] && c[17] === money)]).filter(([, cs]) => cs.length)
+      .map(([money, cs]) => `Your ${esc(str(cs[0][2]))}s may run out before ${listOf([...new Set(cs.map(c => `<b>${esc(str(c[1]))}</b>`))])}: ${money
+        ? "the money your TMs and stones leave did not reach for more at the last shop" : "no shop is open before here"}, so catch ${
+        new Set(cs.map(c => c[1])).size > 1 ? "them" : "it"} later if they do.`)];
 }
 /* The money model: each run's income by stage vs the run's real purchases. */
 let ECON = _vd().economy || {};
@@ -2981,7 +3024,8 @@ function renderSecPanel(id, leg){
        key: keys[i], done: stopDone(s),
        allkeys: str(s[0]) === "catch" ? allSpeciesKeys(s) : "",
        next: i === nextIdx, plan: planByStop[i + 1],
-       train: trainRow(d, s) ? `Lv ${trainRow(d, s)[1]} → ${trainRow(d, s)[2]} · ${trainTime(trainRow(d, s))}` : ""});
+       train: trainRow(d, s) ? `Lv ${trainRow(d, s)[1]} → ${trainRow(d, s)[2]} · ${trainTime(trainRow(d, s))}`
+         : s[19] ? `${str(s[19][0])} · ${yen(s[19][1])}` : ""});
   });
   const sideRow = p => {
     const k = RKIND[p.kind] || RKIND.event;
@@ -3327,8 +3371,9 @@ const secStops = d => legsOf(d).flatMap(L => (L && L.rt) || []);
 /* The stop that carries what is done as a section starts (the PC swap, who is along, the
    field-move helpers, the coin's first holder). A Train stop ahead of it is a grind made with
    the party as it comes in, so those lines stay on the stop they were written for; one that
-   waits for a PC (slot 18's town) comes after them. */
-const firstStop = d => { const xs = secStops(d); return xs.find(s => !(s[18] && !s[18][2])) || xs[0]; };
+   waits for a PC (slot 18's town) comes after them. A Mart stop (slot 19) is no route step
+   either, and no party line is written for it. */
+const firstStop = d => { const xs = secStops(d); return xs.find(s => !(s[18] && !s[18][2]) && !s[19]) || xs[0]; };
 /* the stand-in's hop for a ✈ stop, or null when one of the six flies it */
 function standInHop(d, st){
   if (!d || !d.si || !isFlyStop(st)) return null;
@@ -3543,13 +3588,14 @@ const boxRows = (d, st) => (d.bx || []).filter(b => b[0] === secStops(d).indexOf
 const boxName = (d, x, at, when) => `${seatPlan(d, secStops(d)[at], when).some(p => p[1] !== FREE_SEAT && p[0] === x)
   ? "your second " : ""}<b>${esc(str(x))}</b>`;
 /* at a catch: whom to catch while there is room, and who goes to the PC */
-function catchLines(d, st){
+function catchLines(d, st, cards){
   const at = secStops(d).indexOf(st), mon = x => `<b>${esc(str(x))}</b>`;
   const late = d.si && d.si[9] ? [] : (d.pp || []).filter(p => p[6] && p[6][3] === at);
   return [...(d.fc || []).filter(f => f[0] === at).map(f => `Catch ${listOf(f[1].map(mon))} first here, while your party has room.`),
     ...(d.tc || []).filter(c => c[0] === at).map(([, x, give, ...deal]) => `Catch one more ${mon(x)} here${
       x === give ? "" : ` and evolve it into ${mon(give)}`}: ${tradeFor(d, x === give ? "it" : "that", ...deal)}.${
       tradeEvoText(true, deal[1], deal[2])}`),
+    ...ballLines(d, st, cards),
     ...late.map(p => `${mon(p[6][1] === -1 ? p[0] : p[6][1])} goes to the PC, because your party is full. The guide says when to take it out.`),
     ...(d.tb || []).filter(t => t[0] === at).map(([, town, outs, ins]) => `After the trade, go back to the Pokémon Center ${
       /^Route/.test(town) ? "on" : "in"} <b>${esc(prettyMap(town))}</b> and ${swapTodo(outs.map(mon), ins.map(takeName))}.`)];
@@ -3718,6 +3764,11 @@ function rtRow(s, n, st, d, sid){
         : kind === "train" && tr ? `<span class="note">Lv ${tr[1]} → ${tr[2]} · ${trainTime(tr)}</span>
           ${trainAfter(s) ? `<div class="rt-fly">${trainAfter(s)}</div>` : ""}
           <div class="rt-fly">${trainWhere(s) ? `Fastest place you have reached: ${trainWhere(s)}` : "Grind in the first wild grass you reach"}</div>`
+        : kind === "mart" && s[19] ? `<span class="note">${esc(str(s[19][0]))} · ${yen(s[19][1])}</span>
+          <div class="rt-fly">${s[19][3] ? `All the money your TMs and stones leave buys: the catches up to the next shop are expected to take about ${s[19][3]} more.`
+            : "Enough for the catches up to the next shop that sells them."}${!s[19][4] ? ""
+            : s[19][3] ? ` (The plan wanted a reserve for ${esc(str(s[19][4][0]))} too: enough to catch it ${s[19][4][1]} times in 100, not just on an average day.)`
+            : ` That counts a reserve for ${esc(str(s[19][4][0]))}: enough to catch it ${s[19][4][1]} times in 100, not just on an average day.`}</div>`
         : kind === "hidden" ? `<span class="note" title="hidden items have no sprite — they're there from the start of the game">invisible — face the pinned tile, press A</span>` : ""}
       ${str(s[12] || "") ? `<div class="stop-note">⚠ ${esc(str(s[12]))}</div>` : ""}
       ${flyFrom && !standInHop(d, s) ? `<div class="rt-fly">✈ Fly ${flyerOf(d, s) ? `with ${esc(flyerOf(d, s))} ` : ""}to ${esc(prettyMap(flyFrom))}, then walk</div>` : ""}
@@ -3726,13 +3777,13 @@ function rtRow(s, n, st, d, sid){
       ${digFrom ? `<div class="rt-fly">⛏ Dig (or Escape Rope) out to ${esc(prettyMap(digFrom))}, then walk</div>` : ""}
       ${species.length ? `<div class="rt-species">${species.map(x => {
         const nm = str(x).split(" (")[0].trim(), sk = speciesKey(s, nm), on = DONE.has(sk);
-        const cl = catchLine(nm);
+        const cl = catchLine(d, s, nm);
         return `<span class="rt-sp"${cl ? ` title="${esc(cl)}"` : ""}><span class="chk sp${on ? " on" : ""}" data-key="${esc(sk)}" title="mark ${esc(nm)} caught">✓</span>${esc(str(x))}</span>`;
       }).join("")}${
         hunt > 3 ? `<span class="note">~${hunt} encounters on average for the rarest${huntHi > hunt ? `, up to ~${huntHi} on an unlucky run` : ""}</span>` : ""}</div>` : ""}
     </span>
     <span class="rt-where">${kind === "train" && tr && s[18][1].length ? esc(str(s[18][1][0][0])) : esc(prettyMap(mp))}<br><span class="num">${
-      kind === "train" && tr ? (tr[5] ? fmtDur(tr[5]) : `~${Math.round(tr[3])} turns`) : `${walk} steps`}</span></span>
+      kind === "train" && tr ? (tr[5] ? fmtDur(tr[5]) : `~${Math.round(tr[3])} turns`) : kind === "mart" ? "on the way" : `${walk} steps`}</span></span>
   </div>`;
 }
 
@@ -3949,6 +4000,7 @@ const RENEW_ODDS = {common: "60%", uncommon: "30%", rare: "10%"};
 const RKIND = {
   heal:   {color:"#2E7D46", label:"full heal"},
   train:  {color:"#B4631A", label:"train"},
+  mart:   {color:"#2F6FA3", label:"shop"},
   item:   {color:"#9A7A00", label:"item ball"},
   hidden: {color:"#3E8E96", label:"hidden item"},
   trainer:{color:"#8A4A3A", label:"fight"},
@@ -4330,7 +4382,7 @@ function playNodes(L, d){
       spareAt = Math.min(spareAt, mine.indexOf(n));
     });
     const last = mine[mine.length - 1];
-    last.party = [...(last.party || []), ...catchLines(d, st)];
+    last.party = [...(last.party || []), ...catchLines(d, st, true)];
     mine.forEach((n, j) => {
       n.when = j > boxedAt ? "boxed" : n.t === "stop" ? "done" : (swap && j >= there) || j >= spareAt ? "pc" : "before";
       n.buyTrip = n.t === "fly" && j === 0;
@@ -4458,6 +4510,11 @@ function playDesc(ctx, row){
         ? `${esc(str(tr[7]))} is planned at that level.`
         : "The plan sends it into its next battle at that level."}${nextBit}`;
   }
+  if (kind === "mart" && st[19])
+    return `Go into the <b>${esc(str(st[19][0]))}</b> (the pin is its door) and buy ${listOf(st[19][2].map(b =>
+      `<b>${b[1]} ${esc(str(b[0]))}${b[1] === 1 ? "" : "s"}</b>`))} for ${yen(st[19][1])}. ${st[19][3]
+      ? `That is all your money buys: the catches up to the next shop are expected to take about ${st[19][3]} more, so some may have to wait.`
+      : "That covers what your party's catches are expected to throw up to the next shop that sells them."}${nextBit}`;
   if (kind === "heal")
     return `Step inside and heal at the counter — HP and PP fully restore, and
       every fight plan after this point budgets from full bars.${nextBit}`;
@@ -4516,15 +4573,15 @@ function renderPlay(){
     else if (node && node.stop && str(node.stop[0]) === "event")
       // an in-game trade shows GIVE→GET; a static-mon catch shows the mon + odds
       railHtml += railSection(hasOwnAction(node.stop) ? "The trade" : "Catch it",
-                              hasOwnAction(node.stop) ? tradeBand(node.stop) : wildBand(node.stop));
-    else if (node && node.stop && ["heal", "train"].includes(str(node.stop[0]))){
+                              hasOwnAction(node.stop) ? tradeBand(node.stop) : wildBand(node.stop, ctx.d));
+    else if (node && node.stop && ["heal", "train", "mart"].includes(str(node.stop[0]))){
       // a heal stop: the evolve call-outs are shown at the section's end below
     }
     else if (node){
       // walking a leg: what the point Pokémon uses on THIS map's grass, plus the
       // catch odds when the stop is a catch
       const wpHere = node.map ? wildPlanHtml(ctx.d, node.map) : "";
-      const catchHere = (node.stop && str(node.stop[0]) === "catch") ? wildBand(node.stop) : "";
+      const catchHere = (node.stop && str(node.stop[0]) === "catch") ? wildBand(node.stop, ctx.d) : "";
       if (catchHere) railHtml += railSection("Catch it", catchHere);
       if (wpHere) railHtml += railSection("Wild grass here", wpHere);
     }
@@ -4827,7 +4884,7 @@ function tradeBand(s){
 }
 
 /* a catch stop, drawn: one card per wild Pokémon with its sprite and odds */
-function wildBand(st){
+function wildBand(st, d){
   const cards = (st[8] || []).map(x => {
     const raw = str(x);
     const nm = raw.split(" (")[0];
@@ -4835,7 +4892,7 @@ function wildBand(st){
     const spr = SPRITES[nm];
     // each species tracks its own catch -- its own checkbox, its own DONE key
     const sk = speciesKey(st, nm.trim()), on = DONE.has(sk);
-    const cl = catchLine(nm.trim());
+    const cl = catchLine(d, st, nm.trim());
     return `<div class="foe wild${on ? " caught" : ""}">
       <div class="foe-h">
         <span class="chk sp${on ? " on" : ""}" data-key="${esc(sk)}" title="mark ${esc(nm.trim())} caught">✓</span>
@@ -5890,7 +5947,7 @@ function renderCatch(){
       return `<td><b>${oddsPct(p)}</b>${p > 0 && p < 1 ? `<span class="pb-balls">${oddsBalls(p)} balls</span>` : ""}</td>`;
     }).join("") + `</tr>`;
     return `<table class="pb-odds"><thead><tr><th></th><th>Poké</th><th>Great</th><th>Ultra</th></tr></thead>
-      <tbody>${row("Full HP", t.full)}${t.low ? row("Red HP", t.low) : ""}${row("1 HP + asleep", t.opt)}</tbody></table>`;
+      <tbody>${row("Full HP", t.full)}${t.low ? row("Red HP", t.low) : ""}${row("1 HP, while it sleeps (2–5 turns)", t.opt)}</tbody></table>`;
   };
   const cards = PLAYBOOKS.map(p => {
     const spr = SPRITES[p.name];
@@ -5902,14 +5959,14 @@ function renderCatch(){
       </div>
       ${oddsTable(p.cr)}
       <p class="pb-setup">${esc(p.setup)}</p>
-      ${p.master ? `<p class="pb-master">Master Ball → guaranteed. Most runs spend their one Master Ball right here.</p>` : ""}
+      ${p.master ? `<p class="pb-master">Master Ball → guaranteed. The guide keeps its one Master Ball for this catch.</p>` : ""}
     </article>`;
   }).join("");
   el.innerHTML = `
     <section class="card pb-intro">
       <h2>Catching</h2>
       <p>Every chance below is the Game Boy Advance's own capture math — catch rate, ball, HP and status — so the numbers are what the cartridge actually rolls. Odds are per throw; “balls” is the average number you'll spend.</p>
-      <p class="pb-tip"><b>The universal setup:</b> put the target to <b>Sleep</b> (best) or <b>Paralysis</b>, chip it to <b>1 HP</b> with <b>False Swipe</b>, then throw. Sleep doubles your odds and 1 HP roughly triples them — together they turn a coin-flip catch into a near-lock and a legendary from “bring 100 balls” into “bring 20.”</p>
+      <p class="pb-tip"><b>The setup:</b> put the target to <b>Sleep</b> (best) or <b>Paralysis</b> and bring its HP down without fainting it, then throw. Sleep doubles your odds and 1 HP roughly triples them. The last row of each table is that ideal; every catch on your route says what your own party can really do there, and which ball to throw.</p>
     </section>
     <section class="card">
       <h2 class="pb-h">Legendaries &amp; one-offs</h2>
@@ -6027,15 +6084,19 @@ function buyText(d, st, sid, trip){
     n ? `${later ? `Save ${paid.length ? "the rest" : "it"} for later and skip` : "Skip"} ${n}${
       paid.length ? " more" : ""} planned purchase${n > 1 ? "s" : ""} (see the Money tab).` : ""].filter(Boolean).join(" ");
 }
-/* The route's Poké Balls (balls.py, the same for every run): bought at the marts on the
-   way, before anything in Celadon, so the money above is what is left after them. */
-const ballBuys = () => ECON.ballBuys || [];
+/* This run's Poké Balls (balls.py: the throws follow what its own party can do to each
+   catch): bought at the marts on the way with what the plan's TMs and stones leave. Each
+   purchase's money left (economy.py) already has the balls bought by then taken off. */
+const ballBuys = () => runEcon("ballBuys", "coreBallBuys") || [];
 function ballsNote(){
   const b = ballBuys(); if (!b.length) return "";
   const n = b.reduce((a, x) => a + x.count, 0), cost = b.reduce((a, x) => a + x.yen, 0);
-  return `<div class="money-note"><b>Poké Balls come first.</b> The guide buys ${n} balls for ${yen(cost)} at the
-    marts on the way, enough for each catch's expected throws, and says where at each stop. The money
-    for TMs and stones is what's left after them.</div>`;
+  return `<div class="money-note"><b>Poké Balls come out of what is left.</b> The guide buys ${n} balls for ${yen(cost)} at the
+    marts on the way: what each catch is expected to throw after what your party can do to weaken it, as far as
+    the money reaches once the TMs and stones this plan fights with are paid for, now or later. Where it does not
+    reach, the catch's stop says so, and the catch can wait. Poké Balls are the cheapest way to make any catch
+    (an Ultra Ball costs six times as much for twice the odds), so they are what the guide buys wherever the shop on the way sells them; the Master Ball
+    stays in the bag for Mewtwo. Each purchase is a <b>Buy</b> stop in Step by step.</div>`;
 }
 function ballsTable(){
   const b = ballBuys(); if (!b.length) return "";
