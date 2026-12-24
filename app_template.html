@@ -2622,7 +2622,10 @@ document.getElementById("secPanel").addEventListener("click", ev => {
    [to, raise, fromLevel, targetLevel, own, [forms not to raise], seconds, walkSteps,
     secondsAlone, secondsSwitching, [[fromLevel, toLevel, area, howMet, 0 alone / 1 lead
     and switch, partner, move, healSpot, healRoundTripSteps, seconds, fights,
-    fightsPerHeal]], base, baseLevel]. No stretches: the party's own one gets there. */
+    fightsPerHeal, partnerLevel]], base, baseLevel, afterTraining]. The partner is as it stands when the
+   section starts, before the section's own training (after it where afterTraining is 1:
+   nothing in hand at the start could make the grind). The walk is priced on foot from the
+   section's start, so it is an upper bound once Fly is held. No stretches: the party's own one gets there. */
 const evoPlan = (d, r) => ((d && d.gp) || []).find(p => p[0] === r[1]);
 /* what a row's grind takes: its plan's time (the walk there and back included), else the
    solver's own estimate (de[4]) for a row with no plan */
@@ -2633,17 +2636,19 @@ function evoPlanHtml(p){
   if (!legs.length)
     return `<span class="evo-plan">No grind of its own: the one your party fields evolves as it levels.</span>`;
   const raise = str(p[1]), not = p[5].map(str), alone = p[8], swap = p[9];
-  const who = p[4] ? `Raise your own ${esc(raise)} (Lv ${p[2]})`
-    : `Raise the ${esc(raise)} you caught (planned from Lv ${p[2]})`;
+  // "your", not "the one you caught": it may be a gift, a fossil or a Game Corner prize
+  const who = p[4] ? `Raise the ${esc(raise)} your party already has (Lv ${p[2]})`
+    : `Raise your ${esc(raise)} (planned from Lv ${p[2]})`;
   const why = not.length ? `, not the ${esc(not.join(" or "))}: caught wild, ${not.length > 1 ? "they know" : "it knows"} no attack` : "";
-  const line = ([from, to, area, met, how, partner, move, heal, healSteps, secs, fights, perHeal]) =>
+  const line = ([from, to, area, met, how, partner, move, heal, healSteps, secs, fights, perHeal, partnerLv]) =>
     `<span>Lv ${from} → ${to} · <b>${esc(str(area))}</b>${/rod|surf/i.test(str(met) || "") ? ` (${esc(str(met))})` : ""} · ${
-      how ? `lead with it, then switch to <b>${esc(str(partner))}</b> (${esc(str(move))}): half the experience each`
+      how ? `lead with it, then switch to <b>${esc(str(partner))}</b> (Lv ${partnerLv}, ${esc(str(move))}): half the experience each`
           : `it fights alone (${esc(str(move))})`} · ~${fights} fights · heal at ${esc(str(heal))} (${healSteps} steps there and back) about every ${perHeal} · ${fmtDur(secs)}</span>`;
   const other = legs.every(l => l[4]) ? (alone ? `Alone all the way: ${fmtDur(alone)}.` : `It can't do this alone at this point.`)
     : legs.every(l => !l[4]) ? (swap ? `Switching all the way: ${fmtDur(swap)}.` : "")
     : `${alone ? `Alone all the way: ${fmtDur(alone)}` : "Alone all the way: not possible"}${swap ? ` · switching all the way: ${fmtDur(swap)}` : ""}.`;
-  return `<span class="evo-plan"><span><b>Fastest: ${fmtDur(p[6])}</b>${p[7] ? `, with ${p[7]} steps of walking there and back` : ""}. ${who}${why}.</span>${
+  return `<span class="evo-plan"><span><b>Fastest: ${fmtDur(p[6])}</b>${p[7] ? `, counting the walk there and back on foot (${p[7]} steps at most: less where you can Fly)` : ""}. ${who}${why}.</span>${
+    p[13] ? `<span>Do this section's training first: the partner below is as that leaves it.</span>` : ""}${
     legs.map(line).join("")}${other ? `<span class="dim">${other}</span>` : ""}</span>`;
 }
 function dexEvoHtml(d){

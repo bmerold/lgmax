@@ -25,7 +25,7 @@ Each level is priced per wild area with both methods, in the simulator's own sec
 (training.find_seconds, SEC_PER_TURN, SEC_PER_FIGHT, HEAL_SEC), and the cheapest chain
 of areas is kept, each area costing the walk from the section's start and back.
 """
-import functools, json, math, os
+import functools, json, math, os, re
 import engine as E
 import progression as P
 import constraints as C
@@ -223,7 +223,7 @@ def _options(base, got_level, level, area, stage, party, boost):
             if not f: continue
             sec, n = _level_cost(need, _xp(node, 2) * boost, f, heal_steps)
             if SWITCH not in out or sec < out[SWITCH][0]:
-                out[SWITCH] = (sec, n, name, f[2], f[1])
+                out[SWITCH] = (sec, n, (name, lv), f[2], f[1])
     return out
 
 
@@ -289,7 +289,8 @@ def climb(base, got_level, start, target, here, stage, party, methods=(SOLO, SWI
             walk += 2 * steps
         stretches.append({"_k": key, "from": start + k, "to": start + k + 1,
                           "area": node.get("location") or node.get("name"), "method": node.get("method"),
-                          "how": how, "partner": partner, "move": move,
+                          "how": how, "partner": partner and partner[0],
+                          "partnerLevel": partner[1] if partner else 0, "move": move,
                           "center": G.pretty_location(center), "healSteps": 2 * heal_steps,
                           "sec": sec, "fights": n, "sustain": fights})
     for s in stretches:
@@ -341,19 +342,62 @@ def _caught_by(route):
     return out
 
 
-def _party(result, stage, root):
-    """The party the guide fields in this section, as partners: (name, species, level,
-    attacks). Left out: the line being raised, and a member the section's own walk hands
-    over (the section's `joins`, sections.line_joins: it isn't there yet at the section's
-    start). A section that leaves nobody borrows the last party before it."""
+def _last_entry(result, before, root):
+    """The team entry of the last section before `before` that fielded this line, or None."""
+    got = None
+    for st in sorted(int(s) for s, sec in result.items() if sec and int(s) < before):
+        for t in result[str(st) if str(st) in result else st]["team"]:
+            if C.line_root(t["species"]) == root: got = t
+    return got
+
+
+def _arrives(t, sec, result, stage, avail):
+    """(name, species, level, moves) of a member of this section's party as it stands when
+    the section starts, which is when the evolution grind is done. The section's team
+    entry is the member as the section fields it: after the training the section asks for
+    first (its `training` rows; one made partway, `before` a fight, leaves the entry's
+    level alone), knowing the moves it learns or is taught during the section. So a
+    member still to be trained comes at the level its row starts from, as the form and
+    with the level-up moves it has there; any other keeps its level-up moves of that
+    level or below, and a taught move only if the line already had it when last fielded."""
+    names = {m["name"]: k for k, m in E.MOVES.items()}
+    root = C.line_root(t["species"])
+    was = _last_entry(result, stage, root)
+    row = next((b for b in sec.get("training") or [] if not b.get("before")
+                and C.line_root(b["species"]) == root and b["to"] > b["from"]), None)
+    if row:
+        base = TC._caught_form(t["species"], avail) or t["species"]
+        level = row["from"]
+        form, moves = grown(base, min(_got_level(base, avail), level), level)
+        return E.SPECIES[form]["name"], form, level, moves
+    had = {m["name"] for m in was["moves"]} if was else set()
+    moves = []
+    for m in t["moves"]:
+        learnt = re.match(r"Lv (\d+)", m.get("src") or "")
+        if (int(learnt[1]) <= t["level"] if learnt else m.get("src") == "start" or m["name"] in had):
+            moves.append(names[m["name"]])
+    return t["name"], t["species"], t["level"], tuple(moves)
+
+
+def _party(result, stage, root, avail, trained=False):
+    """The party the guide has at the section's start, as partners: (name, species, level,
+    moves), each as it arrives (_arrives). Left out: the line being raised, and a member
+    the section's own walk hands over (the section's `joins`, sections.line_joins: it
+    isn't there yet). A section that leaves nobody borrows the last party before it, as
+    that section fielded it. `trained`: the section's party as its own training leaves it
+    instead, for a grind nothing in hand at the start can make: the plan then says to do
+    that training first."""
     names = {m["name"]: k for k, m in E.MOVES.items()}
     for st in sorted((int(s) for s, sec in result.items() if sec and int(s) <= stage), reverse=True):
         sec, out = result[str(st) if str(st) in result else st], []
         for t in sec["team"]:
             if C.line_root(t["species"]) == root or (st == stage and t["name"] in (sec.get("joins") or {})):
                 continue
-            moves = tuple(names[m["name"]] for m in t["moves"] if m["name"] in names)
-            out.append((t["name"], t["species"], t["level"], moves))
+            if st == stage and not trained:
+                out.append(_arrives(t, sec, result, stage, avail))
+            else:
+                out.append((t["name"], t["species"], t["level"],
+                            tuple(names[m["name"]] for m in t["moves"] if m["name"] in names)))
         if out: return tuple(out)
     return ()
 
@@ -372,7 +416,7 @@ def _no_grind(r, lv):
     """The plan of a level-up row that bills nothing: the run's parties field that form
     (sections.price_dex_evos), so its own one gets there by fighting."""
     return {"to": r["to"], "raise": r["from"], "from": 0, "target": lv, "own": True,
-            "base": r["from"], "gotLevel": 0, "not": [], "sec": 0, "walk": 0,
+            "base": r["from"], "gotLevel": 0, "after": False, "not": [], "sec": 0, "walk": 0,
             "soloSec": 0, "switchSec": 0, "stretches": []}
 
 
@@ -381,14 +425,17 @@ def pack(plan, S):
     [to, raise, fromLevel, targetLevel, own 0/1, [forms not to raise], seconds, walk
      steps, seconds alone all the way or 0, seconds switching all the way or 0,
      [[fromLevel, toLevel, area, how it is met, 0 alone / 1 lead and switch, partner or
-       -1, move, heal spot, heal round-trip steps, seconds, fights, fights per heal]],
-     base, level the base was got at]"""
+       -1, move, heal spot, heal round-trip steps, seconds, fights, fights per heal,
+       the partner's level as the section starts or 0]],
+     base, level the base was got at,
+     1 where the partners are as the section's own training leaves them (do it first)]"""
     return [S(plan["to"]), S(plan["raise"]), plan["from"], plan["target"], 1 if plan["own"] else 0,
             [S(n) for n in plan["not"]], plan["sec"], plan["walk"], plan["soloSec"], plan["switchSec"],
             [[x["from"], x["to"], S(x["area"]), S(x["method"]), x["how"], S(x["partner"]),
-              S(x["move"]), S(x["center"]), x["healSteps"], x["sec"], x["fights"], x["sustain"]]
+              S(x["move"]), S(x["center"]), x["healSteps"], x["sec"], x["fights"], x["sustain"],
+              x["partnerLevel"]]
              for x in plan["stretches"]],
-            S(plan["base"]), plan["gotLevel"]]
+            S(plan["base"]), plan["gotLevel"], 1 if plan["after"] else 0]
 
 
 def plans(result, evos, route, avail):
@@ -415,7 +462,7 @@ def plans(result, evos, route, avail):
         # the world as the section finds it: what this section opens isn't open yet
         gate = max(0, stage - 1)
         below = _line_below(to)
-        party = _party(result, stage, root)
+        party = _party(result, stage, root, avail)
         own = _fielded(result, stage, set(below))
         if root in raised:
             cands = [(*raised[root], False)]
@@ -426,19 +473,26 @@ def plans(result, evos, route, avail):
                      if (avail.get(f) or {}).get("kind") != "evolution"
                      and caught.get(E.SPECIES[f]["name"], (avail.get(f) or {}).get("stage", 99)) < stage]
             cands = cands or [(below[-1], _got_level(below[-1], avail), _got_level(below[-1], avail), False)]
-        best = None
-        for base, got_level, start, mine in cands:
-            if start >= lv: continue
-            plan = climb(base, got_level, start, lv, starts[stage], gate, party)
-            if not plan: continue
-            # A form that knows an attack comes first: it can do all the other can (lead
-            # and switch) and fight too, and the level between them is the luck of the
-            # catch -- one stop's wild ranges overlap (Caterpie 3-5, Metapod 4-6 in
-            # Viridian Forest, src/data/wild_encounters.json).
-            armed = bool(attacks(grown(base, got_level, start)[1]))
-            key = (not armed, plan["sec"], below.index(base) if base in below else 0)
-            if best is None or key < best[0]:
-                best = (key, base, got_level, start, mine, plan)
+        def fastest(party):
+            best = None
+            for base, got_level, start, mine in cands:
+                plan = start < lv and climb(base, got_level, start, lv, starts[stage], gate, party)
+                if not plan: continue
+                # A form that knows an attack comes first: it can do all the other can
+                # (lead and switch) and fight too, and the level between them is the luck
+                # of the catch -- one stop's wild ranges overlap (Caterpie 3-5, Metapod
+                # 4-6 in Viridian Forest, src/data/wild_encounters.json).
+                armed = bool(attacks(grown(base, got_level, start)[1]))
+                key = (not armed, plan["sec"], below.index(base) if base in below else 0)
+                if best is None or key < best[0]:
+                    best = (key, base, got_level, start, mine, plan)
+            return best
+        best, after = fastest(party), False
+        if not best:
+            # nothing in hand at the start can make it: plan with the party as the
+            # section's own training leaves it, and say to do that first
+            party, after = _party(result, stage, root, avail, trained=True), True
+            best = fastest(party)
         if not best: continue
         _key, base, got_level, start, mine, plan = best
         raised[root] = (base, got_level, lv)
@@ -446,7 +500,7 @@ def plans(result, evos, route, avail):
         swapped = climb(base, got_level, start, lv, starts[stage], gate, party, (SWITCH,))
         out.setdefault(stage, []).append({
             **plan, "to": r["to"], "raise": E.SPECIES[grown(base, got_level, start)[0]]["name"],
-            "from": start, "target": lv, "own": mine,
+            "from": start, "target": lv, "own": mine, "after": after,
             "base": E.SPECIES[base]["name"], "gotLevel": got_level,
             # the other forms of the line the route has caught that know no attack at
             # their catch: the ones not to raise

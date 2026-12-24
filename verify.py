@@ -3128,6 +3128,38 @@ def _gp_knows(base, got, level):
     line = C.line_members(C.line_root(base))
     return set(E.default_moveset(base, got)) | {mv for f in line for lv, mv in E.LEVELUP.get(f, [])
                                                   if got < lv <= level}
+def _gp_partner_ok(run, stage, to, name, level, move, trained):
+    """Whether the solved sections have this partner in hand as the section starts, at
+    this level or above and knowing this move. Read from the sections themselves, not
+    from evo_grind's own rule: the section's team entry is the member AFTER the training
+    the section asks for first, so one with a training row counts only at the level that
+    row starts from. A move must be a level-up one the line knows by that level, or one
+    an earlier section already showed it with. `trained`: the plan says to do the
+    section's training first, so the team entry itself is what it may count on."""
+    sp = _gp_sp.get(name)
+    if not sp or not move or E.MOVES[move]["power"] <= 0: return False
+    root = C.line_root(sp)
+    if root == C.line_root(_gp_sp[to]): return False
+    entry = lambda st: next((t for t in run[str(st)]["team"] if C.line_root(t["species"]) == root), None)
+    fought = sorted(int(st) for st, sec in run.items() if sec and sec["team"] and int(st) <= stage)
+    here = entry(stage) if stage in fought else None
+    if here and here["name"] not in (run[str(stage)].get("joins") or {}):
+        row = next((b for b in run[str(stage)].get("training", []) if not b.get("before")
+                    and C.line_root(b["species"]) == root and b["to"] > b["from"]), None)
+        top, form = (row["from"] if row and not trained else here["level"]), here["species"]
+        if trained and row and E.MOVES[move]["name"] in {m["name"] for m in here["moves"]}:
+            return level <= top and sp == form and root != C.line_root(_gp_sp[to])
+    else:
+        # nobody of this section's party is in hand yet: the last party before it
+        at = next((st for st in reversed(fought) if st < stage and entry(st)), None)
+        if at is None or any(st > at for st in fought if st < stage): return False
+        top, form = entry(at)["level"], entry(at)["species"]
+    if level > top or not (sp == form or C.evolves_into(sp, form)): return False
+    by_level = {mv for f in C.line_members(root) if f == sp or C.evolves_into(f, sp)
+                for lv, mv in E.LEVELUP.get(f, []) if lv <= level}
+    shown = {m["name"] for st in fought if st < stage for t in run[str(st)]["team"]
+             if C.line_root(t["species"]) == root for m in t["moves"]}
+    return move in by_level or E.MOVES[move]["name"] in shown
 _gp_missing, _gp_unarmed, _gp_partner, _gp_shape = [], [], [], []
 for _k, _run in _packed.items():
     _teams = {int(st): [t for t in sec["team"]] for st, sec in secs[_k].items() if sec and sec["team"]}
@@ -3137,13 +3169,6 @@ for _k, _run in _packed.items():
         if set(_plans) != set(_steps) or len(_plans) != len(_sec.get("gp", [])):
             _gp_missing.append((_k, int(_st), sorted(set(_plans) ^ set(_steps))))
         for _to, _p in _plans.items():
-            # the party of that point: the section's own, less the line being raised and
-            # whoever its walk only hands over later; the last party before it where
-            # that leaves nobody
-            _here = next((got for got in (
-                {t["name"] for t in _teams[s] if C.line_root(t["species"]) != C.line_root(_gp_sp[_to])
-                 and not (s == int(_st) and t["name"] in (secs[_k][str(s)].get("joins") or {}))}
-                for s in sorted((s for s in _teams if s <= int(_st)), reverse=True)) if got), set())
             _legs, _base, _got = _p[10], _gp_sp[_pool[_p[11]]], _p[12]
             # a billed row has a climb that runs from its start to the evolution, level
             # by level; a row the parties reach has none
@@ -3157,15 +3182,16 @@ for _k, _run in _packed.items():
                 if _l[4] == 0 and not (_mv and E.MOVES[_mv]["power"] > 0 and _l[5] == -1
                                        and _mv in _gp_knows(_base, _got, _l[0])):
                     _gp_unarmed.append((_k, int(_st), _to, _l[0], _pool[_l[6]]))
-                if _l[4] == 1 and (_l[5] == -1 or _pool[_l[5]] not in _here):
-                    _gp_partner.append((_k, int(_st), _to, _pool[_l[5]]))
+                if _l[4] == 1 and not _gp_partner_ok(secs[_k], int(_st), _to, _pool[_l[5]] if _l[5] != -1 else None,
+                                                     _l[12], _mv, _p[13]):
+                    _gp_partner.append((_k, int(_st), _to, _pool[_l[5]], _l[12], _pool[_l[6]]))
 check("every level-up evolution step has a grind plan, and only those",
       not _gp_missing, str(_gp_missing[:4]))
 check("a grind plan climbs level by level from its start to the evolution, where one is billed",
       not _gp_shape, str(_gp_shape[:4]))
 check("no grind plan has a Pokemon fight alone with no attack it can know by then",
       not _gp_unarmed, str(_gp_unarmed[:4]))
-check("the partner a grind plan switches to is in the party at that point",
+check("the partner a grind plan switches to is in hand then, at that level, knowing that move",
       not _gp_partner, str(_gp_partner[:4]))
 check("no seat in the party shows a stone evolution before its stone is in hand",
       not _seat_bad, str(_seat_bad[:4]))
