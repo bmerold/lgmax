@@ -693,6 +693,10 @@ tr.loses{opacity:.62}
 .evo-arrow{color:var(--ink-3);font-size:13px}
 .evo-txt{font-size:12.5px;line-height:1.3}
 .evo-txt .num{color:var(--ink-3);margin-left:3px}
+.evo-card:has(.evo-plan){flex-wrap:wrap;max-width:100%}
+.evo-plan{display:block;flex-basis:100%;font-size:11.5px;line-height:1.4;color:var(--ink-2)}
+.evo-plan b{font-weight:600;text-decoration:none!important}
+.evo-plan span{display:block}
 /* a mutually-exclusive evolution choice (one Eevee -> one of three stones) */
 .evo-choice{border:1px dashed var(--line);padding:6px 8px 8px;background:var(--surface-2, var(--surface))}
 .evo-choice-h{font-size:10.5px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;
@@ -1948,7 +1952,8 @@ function renderRunProgress(){
    real play; the three constants are the obvious knobs. Grinding is priced by the
    grind simulator itself (training.py: finding each wild battle, fighting it, the
    Center round-trips), shipped as seconds on each training row (tr[5]) and each
-   Pokedex evolution row (de[4]). */
+   Pokedex evolution row (de[4]); a row with a grind plan (gp, evo_grind.py) counts the
+   plan's time instead, which has the walk to the grind spot in it. */
 const SEC_PER_STEP = 0.28, SEC_PER_TURN = 5, SEC_PER_FIGHT = 10;
 const estSeconds = (steps, turns, fights) =>
   steps * SEC_PER_STEP + turns * SEC_PER_TURN + fights * SEC_PER_FIGHT;
@@ -1964,7 +1969,7 @@ function legSeconds(L){ return L ? estSeconds(L.st || 0, L.t || 0, L.b || 0) : 0
    starters you didn't pick are already dropped by sectionEvos) */
 const trainSeconds = d => ((d && d.tr) || []).reduce((a, t) => a + (t[5] || 0), 0);
 const dexEvoSeconds = d => sectionEvos(d).reduce((a, it) =>
-  a + Math.max(0, ...it.options.map(r => r[4] || 0)), 0);
+  a + Math.max(0, ...it.options.map(r => evoGrindSeconds(d, r))), 0);
 function runTime(){
   let turns = 0, fights = 0, train = 0, dex = 0;
   for (const s of STAGES){
@@ -2612,11 +2617,40 @@ document.getElementById("secPanel").addEventListener("click", ev => {
   }
 });
 
+/* The grind plan of a level-up evolution row (evo_grind.py, the section's "gp" rows, found
+   by the evolved form's name):
+   [to, raise, fromLevel, targetLevel, own, [forms not to raise], seconds, walkSteps,
+    secondsAlone, secondsSwitching, [[fromLevel, toLevel, area, howMet, 0 alone / 1 lead
+    and switch, partner, move, healSpot, healRoundTripSteps, seconds, fights,
+    fightsPerHeal]], base, baseLevel]. No stretches: the party's own one gets there. */
+const evoPlan = (d, r) => ((d && d.gp) || []).find(p => p[0] === r[1]);
+/* what a row's grind takes: its plan's time (the walk there and back included), else the
+   solver's own estimate (de[4]) for a row with no plan */
+const evoGrindSeconds = (d, r) => { const p = evoPlan(d, r); return p ? p[6] : (r[4] || 0); };
+function evoPlanHtml(p){
+  if (!p) return "";
+  const legs = p[10];
+  if (!legs.length)
+    return `<span class="evo-plan">No grind of its own: the one your party fields evolves as it levels.</span>`;
+  const raise = str(p[1]), not = p[5].map(str), alone = p[8], swap = p[9];
+  const who = p[4] ? `Raise your own ${esc(raise)} (Lv ${p[2]})`
+    : `Raise the ${esc(raise)} you caught (planned from Lv ${p[2]})`;
+  const why = not.length ? `, not the ${esc(not.join(" or "))}: caught wild, ${not.length > 1 ? "they know" : "it knows"} no attack` : "";
+  const line = ([from, to, area, met, how, partner, move, heal, healSteps, secs, fights, perHeal]) =>
+    `<span>Lv ${from} → ${to} · <b>${esc(str(area))}</b>${/rod|surf/i.test(str(met) || "") ? ` (${esc(str(met))})` : ""} · ${
+      how ? `lead with it, then switch to <b>${esc(str(partner))}</b> (${esc(str(move))}): half the experience each`
+          : `it fights alone (${esc(str(move))})`} · ~${fights} fights · heal at ${esc(str(heal))} (${healSteps} steps there and back) about every ${perHeal} · ${fmtDur(secs)}</span>`;
+  const other = legs.every(l => l[4]) ? (alone ? `Alone all the way: ${fmtDur(alone)}.` : `It can't do this alone at this point.`)
+    : legs.every(l => !l[4]) ? (swap ? `Switching all the way: ${fmtDur(swap)}.` : "")
+    : `${alone ? `Alone all the way: ${fmtDur(alone)}` : "Alone all the way: not possible"}${swap ? ` · switching all the way: ${fmtDur(swap)}` : ""}.`;
+  return `<span class="evo-plan"><span><b>Fastest: ${fmtDur(p[6])}</b>${p[7] ? `, with ${p[7]} steps of walking there and back` : ""}. ${who}${why}.</span>${
+    legs.map(line).join("")}${other ? `<span class="dim">${other}</span>` : ""}</span>`;
+}
 function dexEvoHtml(d){
   const items = sectionEvos(d);
   if (!items.length) return "";
   const card = r => {
-    const from=str(r[0]), to=str(r[1]), how=str(r[2]), note=str(r[3]||""), grind=r[4]||0;
+    const from=str(r[0]), to=str(r[1]), how=str(r[2]), note=str(r[3]||""), plan=evoPlan(d, r), grind=evoGrindSeconds(d, r);
     const key = evolveKey(to), done = DONE.has(key), fs = SPRITES[from], ts = SPRITES[to];
     return `<div class="evo-card${done?" done":""}">
       <span class="chk${done?" on":""}" data-key="${esc(key)}" title="mark evolved — updates the Dex">✓</span>
@@ -2625,8 +2659,8 @@ function dexEvoHtml(d){
         <span class="evo-arrow">→</span>
         ${ts?`<img src="data:image/png;base64,${ts}" alt="">`:`<span class="evo-q">?</span>`}</span>
       <span class="evo-txt"><b>${esc(to)}</b> <span class="num">${esc(how)}</span>${
-        grind ? ` <span class="dim" title="grinding ${esc(from)} there from where it's caught">${fmtDur(grind)} grind</span>` : ""}${
-        note?`<span class="dex-note">${esc(note)}</span>`:""}</span></div>`;
+        grind ? ` <span class="dim" title="levelling it there, by the fastest plan below">${fmtDur(grind)} grind</span>` : ""}${
+        note?`<span class="dex-note">${esc(note)}</span>`:""}</span>${evoPlanHtml(plan)}</div>`;
   };
   // A choose-one group (one Eevee, three stones) is one item, ticked by picking
   // any single branch -- it counts once toward the section, not once per branch.

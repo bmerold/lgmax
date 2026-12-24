@@ -4,7 +4,7 @@ fetch. Same information, far fewer bytes: repeated object
 keys become positional arrays, and shared strings become indices into pools.
 """
 import base64, functools, json, os, re, sys
-import aides, balls, engine, progression, capture, spares, stones, strip
+import aides, balls, engine, evo_grind, progression, capture, spares, stones, strip
 import constraints as C
 import hms as HM
 from economy import COIN_MAP, ENDGAME_ONLY, suggestible
@@ -598,11 +598,16 @@ def main():
     from sections import pc_on_walk
     def line(i): return C.line_root(_species[pool[i]])
 
+    _grind = {}      # id(a run's solved sections) -> (them, its evolution grind plans)
     def pack_run(per_stage, purchases, starter, picks, idle=()):
         """`picks`: the run's one-time choices by display name. `idle`: (section, line root) of each fill-in that stays in the PC (spares.py)."""
         solved, rows = per_stage, {}
         # a stone evolution waits until its stone is bought or found (stones.py)
         evos = stones.dex_rows(per_stage, *stones.plan(per_stage, route), route)
+        # once per run: a re-pack (`idle`) changes no party, level or evolution row
+        if id(solved) not in _grind:
+            _grind[id(solved)] = (solved, evo_grind.plans(solved, evos, route, _avail))
+        grind = _grind[id(solved)][1]
         got = strip.handed_over(route, _avail, _species, starter)
         plans, forms, in_pc = strip.held(
             per_stage, route, got, _species, _R.battle_key,
@@ -630,6 +635,9 @@ def main():
                 "de": [[S(r["from"]), S(r["to"]), S(r["how"]), S(r.get("note")),
                         r.get("sec", 0)]
                        for r in evos[int(stage)]],
+                # the grind plan of each level-up row of "de", by its `to` (evo_grind.pack
+                # has the field map): what to raise, where, alone or switching, the time
+                "gp": [evo_grind.pack(p, S) for p in grind.get(int(stage), [])],
                 "wp": [[S(w["map"]), S(w["lead"]), w["battles"],
                         [[S(r["name"]), r["level"], r["share"], S(r["by"]),
                           r["turns"], r["dmg"], r["hp"],
