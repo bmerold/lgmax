@@ -206,28 +206,28 @@ JSON in `data/`. `tour.py` runs before `sections.py`, so `sections.py` may read 
   last section ended with (`optimize.PARTY`, per-run state that travels with `O.memory()`). A stop
   that lists two forms of a line hands over the one `standin.caught_as` says, for the bill and the
   page alike.
-- **Poké Balls are planned per run, after its TMs and stones.** `balls.plan_run` throws under
-  the plan the run has for each catch (`weaken.py`: real moves at real levels, no faint on top
-  rolls against the weakest specimen, priced turn by turn over the damage rolls and the ROM's
-  integer odds; a sleep lasts 2-5 turns, the status user may faint and the plan is priced over
-  that chance (`weaken._chain`, which verify.py checks against the battle played turn by turn),
-  and a wild set that flees or heals changes the plan), and buys at the marts the walk passes.
-  The money is one ledger (`balls.free_money`): `economy.purchases` places the TMs and stones
-  first, on all of `economy.cash`, and a ball buy takes only what none of them needs, then or
-  later (a buy the money cuts is `broke`); verify.py replays every purchase in route order. The
-  one thing `budget.py` sees of it is `balls.held_for`: the money for the catches a run must
-  make (an in-game trade's, and the legendary birds' with their reserve: they are part of the
-  playthrough) comes out of `economy.earned` before any TM is placed. Each buy
-  is a Mart stop (stop slot 19, like a Train stop: no route step), each catch a `cb` row. The
-  ball is a money-plus-time choice (`balls.YEN_PER_SECOND`; Poké Balls win at any sensible rate),
-  a long catch is bought for with a reserve (`balls.SURE`), and the Master Ball is never thrown
-  on the route (`balls.RESERVED`). Who can weaken is `inhand.py`'s answer, which must stay
+- **Poké Balls are planned per run, and come before its TMs and stones.** `balls.plan_run` throws
+  under the plan the run has for each catch (`weaken.py`: real moves at real levels, no faint on top
+  rolls against the weakest specimen with full EVs and both badge boosts, priced over the damage
+  rolls with the boosts the stage really has, the wild Pokémon's own HP IV and the ROM's integer
+  odds; a sleep lasts 2-5 turns; the status user and whoever makes the hits may faint and the plan
+  is priced over that (`weaken._chain`, `reach`; verify.py plays the battle out); a move has the PP
+  for its hits, two a use against Pressure; a wild set that flees or heals changes the plan). The
+  hits and the ball are chosen together, per ball. The buys take the money in hand at the marts
+  the walk passes, and `balls.held_for` (the plan's own buys) comes out of `economy.earned`, so
+  `budget.py` plans the TMs on what is left. A catch is short only where the run had not the price
+  of a ball at the last shop. A scripted battle (the birds, each Snorlax) is `once`: bought for with
+  a reserve (`balls.SURE`), its balls kept for it, and worded as a battle that cannot be had again.
+  Each buy is a Mart stop (stop slot 19, like a Train stop: no route step), each catch a `cb` row.
+  The ball is a money-plus-time choice (`balls.YEN_PER_SECOND`), and the Master Ball is never
+  thrown on the route (`balls.RESERVED`). Who can weaken is `inhand.py`'s answer, which must stay
   computable before the party lines exist (the money is settled in `economy.py`, the lines are
   written in `compact.py`): the section's team where it is surely along, the Fly stand-in, and
-  one fetched from the PC between two PCs where that pays for the visit: a kept Pokémon, or the
-  run's one catcher (as caught, as its Pokédex evolutions left it, or raised to the level it
-  learns a sleep or paralysis move at; the grind is `training_cost.grind_seconds`, said in the
-  catch line and counted in the choice). It is an annotation like `standin.py`: no party, level or
+  one fetched from the PC between two PCs where that pays for the visit: a kept Pokémon, or a
+  catcher (as caught, as its Pokédex evolutions left it with the moves it really learnt, or raised
+  to the level it learns a sleep or paralysis move at; the grind is `training_cost.grind_seconds`,
+  said in the catch line). Where it has learnt more moves than it holds, its evolution row and
+  its line say which to keep. It is an annotation like `standin.py`: no party, level or
   battle changes. verify.py checks every name against `playthrough.Player.held`, and the seat a
   fetch takes against the section's own log, wild leads, field moves and catch lines.
 - **Game Corner TMs are a store** (`tms.GAME_CORNER_STORE`): the prize room sets no flag, so

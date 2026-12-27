@@ -53,6 +53,14 @@ import strip
 import training_cost as TC
 import weaken
 
+MOVE_SLOTS = 4          # MAX_MON_MOVES: a fifth move asks which to forget
+
+
+def learnt(sp, lo, hi):
+    """The moves `sp` learns by level above `lo` up to `hi`, in order (its own level-up
+    list, MonTryLearningNewMove): it does not evolve on the way."""
+    return [mv for l, mv in E.LEVELUP.get(sp, []) if lo < l <= hi]
+
 SEATS = standin.PARTY_SIZE
 _MOVE = {v["name"]: k for k, v in E.MOVES.items()}
 _NAME = {v["name"]: k for k, v in E.SPECIES.items()}
@@ -186,20 +194,31 @@ class Hand:
                 "moves": _wild_moves(_NAME[name], lo, hi)}
 
     def _dex_form(self, name, stage):
-        """(species const, level, evolved) of the one caught as `name`, as `stage` starts:
-        the Pokédex evolutions the sections before it make (`dexEvos`: from, to, how) take
-        it up its line, and a "level it to N" leaves it at N."""
-        sp, level, cur = _NAME[name], self.caught[name][0][2], name
+        """(species const, level, evolved, moves) of the one caught as `name`, as `stage`
+        starts: the Pokédex evolutions the sections before it make (`dexEvos`: from, to,
+        how) take it up its line, and a "level it to N" leaves it at N.
+        Its moves are its own: what a wild one of any level it is caught at knows
+        (GiveBoxMonInitialMoveset, `_wild_moves`), then every move its form's level-up
+        list gave it above the highest of those levels
+        on the way (`learnt`; an evolved form's wild set is nothing it ever had). It holds
+        four, and which four is the player's call: the guide says which one to keep."""
+        (_st, _i, lo, hi), cur = self.caught[name][0], name
+        sp, level, moves = _NAME[name], lo, list(_wild_moves(_NAME[name], lo, hi))
+        known = hi                    # the level its moves are known from
         for st in self.order:
             # where in its section an evolution is made is the page's business: not this one's
             if st >= stage: break
             rows = list(self.run[st].get("dexEvos") or [])
             while (row := next((r for r in rows if r["from"] == cur), None)):
                 rows.remove(row)
-                cur, sp = row["to"], _NAME[row["to"]]
                 to = re.search(r"level it to (\d+)", row.get("how") or "")
-                if to: level = max(level, int(to[1]))
-        return sp, level, cur != name
+                if to and int(to[1]) > level:
+                    moves += learnt(sp, max(known, level), int(to[1]))
+                    level = known = int(to[1])
+                cur, sp = row["to"], _NAME[row["to"]]
+                # the move the evolved form has for the level it evolved at (src/evolution_scene.c)
+                if to: moves += [mv for l, mv in E.LEVELUP.get(sp, []) if l == level]
+        return sp, level, cur != name, list(dict.fromkeys(moves))
 
     def _raise_to(self, m):
         """`m` raised to each level its own level-up list gives it a sleep or paralysis
@@ -212,7 +231,11 @@ class Hand:
         for lv, mv in E.LEVELUP.get(sp, []):
             if not m["level"] < lv < evolves or E.MOVES[mv]["effect"] not in weaken.STATUS: continue
             if mv in m["moves"] or any(c["level"] == lv for c in out): continue
-            out.append({**m, "level": lv, "top": lv, "moves": E.default_moveset(sp, lv),
+            # what it had, and each move the levels bring: it holds four, so the page
+            # says to learn this one (`keep`)
+            moves = list(dict.fromkeys([*m["moves"], *learnt(sp, m["level"], lv)]))
+            out.append({**m, "level": lv, "top": lv, "moves": moves,
+                        "keep": len(moves) > MOVE_SLOTS,
                         "grind": (m["level"], lv, TC.grind_seconds(sp, m["level"], lv))})
         return out
 
@@ -331,12 +354,13 @@ class Hand:
             m = self._as_caught(name, nth)
             if not m and not nth and name not in wanted:
                 # evolved for the Pokédex: the run raised it, and it is in the PC as that left it
-                sp, level, evolved = self._dex_form(name, stage)
+                sp, level, evolved, moves = self._dex_form(name, stage)
                 form = E.SPECIES[sp]["name"]
                 if evolved and form not in wanted and form not in here.values() \
                         and not any(form == o["name"] for o, _, _ in out):
                     m = {"species": sp, "name": form, "level": level, "top": level,
-                         "moves": E.default_moveset(sp, level), "role": True}
+                         "moves": moves, "role": True, "keep": len(moves) > MOVE_SLOTS,
+                         "caughtAs": name}
             if not m or not m["moves"]: continue
             out.append((m, False, how))
             out += [(r, False, how) for r in self._raise_to(m)]

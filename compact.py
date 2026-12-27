@@ -697,6 +697,21 @@ def main():
         if id(solved) not in _grind:
             _grind[id(solved)] = (solved, evo_grind.plans(solved, evos, route, _avail))
         grind = _grind[id(solved)][1]
+        # A Pokédex evolution the ball plan later takes out of the PC as its catcher holds
+        # more moves than four by then: its evolution row says which one to keep.
+        keep_note = {}
+        for c in ball_plan["catches"]:
+            f = c.get("fetch")
+            if f and f.get("keep") and f.get("caughtAs"):
+                # one row per move it is fetched to use: a line that sleeps one catch and
+                # paralyses or weakens the next keeps each
+                for mv in balls.used_by(c, f["name"]):
+                    keep_note.setdefault(C.line_root(_species[f["caughtAs"]]), {}).setdefault(mv, (c["species"], c["stage"]))
+        def noted(r, stage):
+            ks = keep_note.get(C.line_root(_species[r["to"]]), {}) if r["to"] in _species else {}
+            return " ".join(x for x in [r.get("note")] + [
+                f"Keep {mv} when it asks which move to forget: the guide catches {wild} with it."
+                for mv, (wild, at) in ks.items() if stage <= at] if x) or None
         got = strip.handed_over(route, _avail, _species, starter)
         plans, forms, in_pc = strip.held(
             per_stage, route, got, _species, _R.battle_key,
@@ -728,7 +743,7 @@ def main():
                 # Pokedex evolutions: [from, to, how, note, grindSeconds] -- the
                 # last is 0 when the run's parties already reach it
                 # (sections.price_dex_evos)
-                "de": [[S(r["from"]), S(r["to"]), S(r["how"]), S(r.get("note")),
+                "de": [[S(r["from"]), S(r["to"]), S(r["how"]), S(noted(r, int(stage))),
                         r.get("sec", 0)]
                        for r in evos[int(stage)]],
                 # the grind plan of each level-up row of "de", by its `to` (evo_grind.pack
@@ -950,13 +965,16 @@ def main():
         # leave there if it is full or -1 for anyone not needed, [level it is raised from,
         # to, minutes of grinding] where this line is the one that raises it or 0, 1 it is
         # in the PC as its Pokédex evolution left it, 1 it was raised above the level it
-        # was caught or evolved at] or 0 (inhand.Hand.fetch), [[lowest level, times, HP %
+        # was caught or evolved at, 1 it has learnt more moves than it holds: the line says
+        # which to keep] or 0 (inhand.Hand.fetch), [[lowest level, times, HP %
         # left]] where the weakening differs by the level it turns up at or 0, [% of
         # battles the status user faints in, 1 it surely moves first, expected turns that
         # are no throw, 1 thrown at once because the wild one can end the battle, 1 the
-        # weakening comes before the status move, 1 its balls are held before the TMs, [who
+        # weakening comes before the status move, 1 the battle cannot be had again, [who
         # weakens it further after the first, with which move, how many times] or 0, the
-        # catcher that had no seat between the two PCs or -1]]:
+        # catcher that had no seat between the two PCs or -1, % of battles a member that
+        # weakens it faints in before its last hit, [who to keep in front while the balls
+        # are thrown, how many of its actions that one stands or -1 for all] or 0]]:
         # one run's catches outside the Safari Zone, in the order the bag pays for them
         # (balls.plan_run). The weakening is what the party in hand can do (weaken.py); the
         # chance is one in the expected throws of the whole plan (a sleep lasts 2-5 turns),
@@ -976,12 +994,14 @@ def main():
                  [S(f["name"]), f["level"], f["top"], 1 if f["kept"] else 0, f["town"],
                   S(f["leave"]) if f["leave"] else -1,
                   [f["grind"][0], f["grind"][1], round(f["grind"][2] / 60)] if f["grind"] else 0,
-                  1 if f["role"] and not f["kept"] else 0, 1 if f["level"] > f["was"] else 0] if (f := c.get("fetch")) else 0,
+                  1 if f["role"] and not f["kept"] else 0, 1 if f["level"] > f["was"] else 0,
+                  1 if f.get("keep") else 0] if (f := c.get("fetch")) else 0,
                  [[lo, n, round(hp * 100)] for lo, n, hp in c["bands"]] if len(c["bands"]) > 1 else 0,
                  [round(c["faint"] * 100), 1 if c["first"] else 0, round(c["turns"], 1),
-                  1 if c["now"] else 0, 1 if c["hitsFirst"] else 0, c.get("funded", 0),
+                  1 if c["now"] else 0, 1 if c["hitsFirst"] else 0, c.get("once", 0),
                   [S(t["by"]), S(t["move"]), t["hits"]] if (t := c["then"]) else 0,
-                  S(c["noSeat"]) if c.get("noSeat") else -1]])
+                  S(c["noSeat"]) if c.get("noSeat") else -1, round(c["byFaint"] * 100),
+                  [S(c["wall"]), c["wallStands"]] if c["wall"] else 0]])
         # the app finds a purchase by its stop, like every other line
         place = functools.lru_cache(maxsize=None)(lambda s: stop_places(rows[str(s)], s))
         for p in purchases:

@@ -14,10 +14,8 @@ Income is what the route brings in, per run, up to the last routed section:
 Spend is the run's real purchases:
   - Poké Balls for the route's catches (balls.py), bought at the marts the walk passes.
     They are the run's own (what its party can do to each catch sets the throws) and
-    are paid out of what the TMs and stones leave, at the purchase and at every later
-    one (balls.free_money). The exception is the catch an in-game trade needs: its
-    balls are held back before any TM is placed (balls.held_for, `earned`), and so
-    are a legendary bird's.
+    come first: what the plan spends is held back before any TM is placed
+    (balls.held_for, `earned`), and the TMs and stones are planned on the rest.
   - Celadon Dept. Store evolution stones, ¥2100 each (ITEM price in items.json), only
     for the stone evolutions a run fields before the route finds that stone (stones.py;
     Moon Stones are field items, not sold).
@@ -171,10 +169,9 @@ def cash(graph, route, starter, run):
 
 
 def earned(graph, route, starter, run):
-    """[(stage, step, yen)] for celadon.in_hand: what the run is paid, less the money
-    held for the catches it must make (`held`: an in-game trade's, a legendary bird's).
-    The TMs and stones are placed on that; the other Poké Balls take what they leave
-    (ball_plan)."""
+    """[(stage, step, yen)] for celadon.in_hand: what the run is paid, less what its Poké
+    Balls take where they are bought (`held`). The balls come first; the TMs and stones
+    are placed on the rest."""
     return cash(graph, route, starter, run) + [(st, i, -yen) for st, i, yen in held(graph, route, starter, run)]
 
 
@@ -198,11 +195,9 @@ def purchases(graph, route, starter, run, six=()):
 
 def ball_plan(graph, route, starter, run, six=()):
     """One run's Poké Ball plan (balls.plan): the throws follow what its own party can do
-    to each catch. The money is one ledger: the run's TMs and stones are placed first
-    (the solve relies on them, budget.py), and no ball buy takes what one of them needs,
-    then or later (balls.free_money)."""
-    return BALLS.plan(route, run, cash(graph, route, starter, run),
-                      purchases(graph, route, starter, run, six), held(graph, route, starter, run))
+    to each catch, and the buys take the money in hand: the balls come before the TMs
+    and stones, which are placed on what the plan leaves (`earned`)."""
+    return BALLS.plan(route, run, cash(graph, route, starter, run))
 
 
 def ball_buys(graph, route, starter, run, six=()):
@@ -445,7 +440,7 @@ def build(graph, route, avail, sections, core, tm_supply):
                  "count": b["count"], "yen": b["yen"]} for b in ball_buys(graph, route, starter, run, six)]
     def with_balls(bill, starter, run, six=()):
         """The money left at each purchase is the purse's: less the Poké Balls bought by
-        then (they are placed after the TMs and stones, so place_purchases has not seen them)."""
+        then (place_purchases saw them as money held, at the step each is bought on)."""
         buys = ball_buys(graph, route, starter, run, six)
         kept = held(graph, route, starter, run)
         for row in bill[0] + bill[1]:

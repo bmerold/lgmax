@@ -37,17 +37,14 @@ Buying: each Poké Mart's stock is its `pokemart` list (data/maps/*/scripts.inc)
 passes a mart when a stop's path enters the mart's town (the map its door leads out to).
 At each such pass the plan buys what the catches will throw up to the next pass, in a
 later section, that sells the same ball, minus what the bag holds, rounded up: one trip
-to the counter a section, not one a stop. A catch of LONG throws or more is bought for
-with a reserve (`stock`): the average runs out more than one time in three. The money is
-one ledger with the run's TMs and stones, which come first (`free_money`): no buy takes
-what one of them needs, then or later, and a buy the money cuts is listed (`broke`).
-The catch an in-game trade needs is the exception: the money for its Poké Balls is held
-back before any TM is placed (`held_for`), and the bag keeps those balls for it. So
-is the money for a legendary bird (`setting`'s funded catches: a scripted battle for a
-species the route meets nowhere else), reserve and all: the birds are part of the
-playthrough, and the TMs are planned around them. A
-catch reached with the bag short is a shortfall: no mart was passed since, or the last
-pass had no money to spare.
+to the counter a section, not one a stop. A one-chance catch (`setting`'s `once`: a
+scripted battle, which is gone if it is beaten or run from) of LONG throws or more is
+bought for with a reserve (`stock`): the average runs out more than one time in three,
+and its balls are kept in the bag for it. The balls come first: a buy may take all the
+money in hand, and what the plan spends is held back from the run's TMs and stones
+(`held_for`, economy.earned), which the solve plans on the rest. A buy the money in hand
+did not reach is listed (`broke`). A catch reached with the bag short is a shortfall: no
+mart was passed since, or the run had not the price of a ball at the last pass.
 
 Pure planning over route.json and one run's solved sections; economy.py gives it the
 money and the purchases, compact.py makes each buy a Mart stop of the walk and packs
@@ -241,7 +238,7 @@ def throws(name, ball, state):
     return state.get("alt", {}).get(ball, state)["throws"][ball]
 
 
-def _with_alts(state, species, levels, party):
+def _with_alts(state, species, levels, party, badges):
     """`state` (weaken.advise for Poké Balls) with, for a long catch, the plan that is
     cheapest with each dearer ball where that takes fewer of them (`alt`: {ball: plan}).
     At catch rate 3 a Poké Ball gains nothing below half HP and a Great or Ultra Ball
@@ -251,7 +248,7 @@ def _with_alts(state, species, levels, party):
     alt, f = {}, state.get("fetch")
     for ball in BALLS:
         if ball == "Poke": continue
-        got = weaken.advise(species, levels, party, ball)
+        got = weaken.advise(species, levels, party, ball, badges)
         named = (got["by"], got["statusBy"], (got["then"] or {}).get("by"))
         if got["throws"][ball] < state["throws"][ball] - 1e-9 and (not f or f["name"] in named) \
                 and (f or not any(m.get("frail") and m["name"] in named for m in party)):
@@ -303,47 +300,35 @@ def _setting_of(route, run):
     return hit
 
 
-def plan(route, run, cash, bought=(), held=()):
+def plan(route, run, cash):
     """plan_run, once per route and run. `run`: one run's solved sections, {stage:
-    section}; `cash`: what it is paid and where (economy.cash), `bought`: what its TMs
-    and stones take and where (economy.purchases), `held`: `held_for`. All three are
-    the run's own too."""
+    section}; `cash`: what it is paid and where (economy.cash), the run's own too."""
     hit = _setting_of(route, run)
-    if "plan" not in hit[3]: hit[3]["plan"] = plan_run(hit[2], cash, bought, held)
+    if "plan" not in hit[3]: hit[3]["plan"] = plan_run(hit[2], cash)
     return hit[3]["plan"]
 
 
 def held_for(route, run, cash):
-    """[(stage, step, yen)]: the money held back for the catches the run must make, each
-    at the last shop pass before it that sells Poké Balls. economy.earned takes these out
-    before any TM or stone is placed, so the solve plans its TMs around them, and the ball
-    plan spends them there (`free_money`). They are
-      * the catch an in-game trade needs: its expected throws rounded up (the trade's
-        Pokémon is needed, a TM is not);
-      * a funded catch (`setting`: a legendary bird): its expected throws rounded up,
-        and the reserve a long catch is bought with (`stock`), once for the longest: what
-        one bird leaves of it is in the bag for the next.
-    A catch with no such pass before it has the bag alone. No hold is more than the run
-    has been paid by then (`cash`: economy.cash) less the holds before it."""
-    s = _setting_of(route, run)[2]
-    want, reserve = {}, {}
-    for k, row in enumerate(s["thrown"]):
-        for j, (name, trade) in enumerate(row):
-            if not trade and (k, j) not in s["funded"]: continue
-            at = next((x for x in range(k, -1, -1) if any("Poke" in sold for sold in s["passes"][x].values())), None)
-            if at is None: continue
-            n = throws(name, "Poke", s["states"][k][j][1])
-            want[at] = want.get(at, 0) + math.ceil(n)
-            if not trade: reserve[at] = max(reserve.get(at, 0), stock(n) - n)
-    out, kept, taken = [], 0.0, 0
-    for at in sorted(want):
-        more = max(0.0, reserve.get(at, 0) - kept)
-        kept = max(kept, reserve.get(at, 0))
-        stage, step = s["stops"][at][:2]
-        paid = sum(yen for st, i, yen in cash if (st, i) < (stage, step))
-        yen = min((want[at] + math.ceil(more)) * price("Poke"), max(0, paid - taken) // price("Poke") * price("Poke"))
-        if yen: out.append((stage, step, yen)); taken += yen
-    return out
+    """[(stage, step, yen)]: the money the run's Poké Balls take, at each shop pass that
+    buys them. The balls come first: every planned catch is funded before any TM or
+    stone, so economy.earned takes these out and the solve plans its TMs around them
+    (budget.py, economy.place_purchases). It is the ball plan's own buys, no estimate."""
+    out = {}
+    for x in plan(route, run, cash)["buys"]:
+        out[(x["stage"], x["step"])] = out.get((x["stage"], x["step"]), 0) + x["yen"]
+    return [(st, i, yen) for (st, i), yen in sorted(out.items())]
+
+
+def _badges(stage):
+    """(Attack, Sp. Atk): the badge boosts the player holds in a stage (optimize.badges_for)."""
+    import optimize as O
+    has = O.badges_for(stage)
+    return has["atk"], has["spatk"]
+
+
+# effects that do a set amount whatever the stats and the roll (Dragon Rage's 40, Sonic
+# Boom's 20, Night Shade's and Seismic Toss's level): the hits a long catch can count on
+SET_DAMAGE = frozenset({"DRAGON_RAGE", "SONICBOOM", "LEVEL_DAMAGE"})
 
 
 def _fetches(stops, thrown, hand, names):
@@ -364,14 +349,15 @@ def _fetches(stops, thrown, hand, names):
     for k, (stage, i, s) in enumerate(stops):
         for j, (name, _) in enumerate(thrown[k]):
             levels = weaken.wild_levels(s, name)
-            along = hand.along(stage, i)
-            st = base[(k, j)] = _with_alts({**weaken.advise(names[name], levels, along),
-                                            "level": [levels[0][0], levels[-1][0]]}, names[name], levels, along)
+            along, has = hand.along(stage, i), _badges(stage)
+            st = base[(k, j)] = _with_alts({**weaken.advise(names[name], levels, along, "Poke", has),
+                                            "level": [levels[0][0], levels[-1][0]]}, names[name], levels, along, has)
             was = plan_cost(st)
             if was <= worth: continue
             for m, kept, how in hand.fetch(stage, i):
-                if not kept and not any(E.MOVES[mv]["effect"] in weaken.STATUS for mv in m["moves"]): continue
-                got = weaken.advise(names[name], levels, along + [{**m, "frail": True}])
+                if not kept and not any(E.MOVES[mv]["effect"] in weaken.STATUS or E.MOVES[mv]["effect"] in SET_DAMAGE
+                                        for mv in m["moves"]): continue
+                got = weaken.advise(names[name], levels, along + [{**m, "frail": True}], "Poke", has)
                 if m["name"] not in (got["by"], got["statusBy"]): continue
                 saves = was - plan_cost(got)
                 if saves > worth:
@@ -381,8 +367,11 @@ def _fetches(stops, thrown, hand, names):
                         "fetch": {"name": m["name"], "level": m["level"], "top": m.get("top", m["level"]),
                                   "kept": kept, "role": bool(kept or m.get("role")),
                                   "grind": list(grind) if grind else None,
-                                  "was": grind[0] if grind else m["level"], **how}},
-                        names[name], levels, along + [{**m, "frail": True}])))
+                                  "was": grind[0] if grind else m["level"],
+                                  # raised by the player since it was caught, with more moves
+                                  # learnt than it holds: the page says which to keep
+                                  "keep": bool(m.get("keep")), "caughtAs": m.get("caughtAs"), **how}},
+                        names[name], levels, along + [{**m, "frail": True}], has)))
     # the catcher: over the kept ones' best, what each other candidate adds run-wide, less its grind
     bill, role = {}, {}
     def pick(over, least):
@@ -414,6 +403,24 @@ def _fetches(stops, thrown, hand, names):
     return _seats(stops, out, base, hand)
 
 
+def used_by(catch, name):
+    """The moves (names) a catch plan has `name` use: its status move, its hits."""
+    then = catch.get("then") or {}
+    return [mv for who, mv in ((catch["statusBy"], catch["statusMove"]), (catch["by"], catch["move"]),
+                               (then.get("by"), then.get("move"))) if who == name and mv]
+
+
+def _rewall(plan, gone):
+    """The catch plan with the best wall (weaken.advise's `walls`) that is not in `gone`,
+    its other balls' plans (`alt`) too."""
+    out = dict(plan)
+    if plan.get("wall") in gone:
+        name, stands = next((w for w in plan["walls"] if w[0] not in gone), (None, 0))
+        out.update(wall=name, wallStands=stands)
+    if plan.get("alt"): out["alt"] = {b: _rewall(p, gone) for b, p in plan["alt"].items()}
+    return out
+
+
 def _seats(stops, states, base, hand):
     """Who stays in the PC for each fetched Pokémon, now that every catch line is known:
     one of the section's team that nothing between the two PCs needs (inhand.Hand.needed)
@@ -432,6 +439,12 @@ def _seats(stops, states, base, hand):
             # (`noSeat`: the page says why a long catch is made without its catcher)
             if leave is False: row[j] = (name, {**base[(k, j)], "noSeat": f["name"]})
             else: row[j] = (name, {**st, "fetch": {**f, "leave": leave}})
+    # nobody left in the PC stands in front: the next best wall of the stretch does
+    away = [(stage, f["step"], f["until"], f["leave"]) for (stage, _, _), row in zip(stops, states)
+            for _, st in row for f in [st.get("fetch")] if f and f["leave"]]
+    for (stage, i, _), row in zip(stops, states):
+        gone = {n for stg, lo, hi, n in away if stg == stage and lo <= i < hi}
+        if gone: row[:] = [(name, _rewall(st, gone)) for name, st in row]
     # the catcher is raised once: the first catch line that fetches it says so
     done = set()
     for row in states:
@@ -443,28 +456,12 @@ def _seats(stops, states, base, hand):
     return states
 
 
-def free_money(cash, bought, held=()):
-    """f(stage, step) -> the money a ball buy on the walk to that step may take, before
-    any ball is paid for. It is one ledger with the run's TMs and stones (`bought`:
-    [(stage, step, yen)], economy.purchases), and they come first: what is in hand
-    before the step (celadon.in_hand's rule) less every purchase made by then, and no
-    more than is left over at each purchase still ahead, so none of them is starved.
-    `held` (held_for) is money the TMs were placed around: it counts as spent until
-    its own step, and is there to spend from that step on."""
-    def left(point):
-        return (sum(yen for st, i, yen in cash if (st, i) < point)
-                - sum(yen for st, i, yen in (*bought, *held) if (st, i) <= point))
-    ahead = sorted({(st, i) for st, i, _ in (*bought, *held)})
-    return lambda stage, step: (min(left(q) for q in [(stage, step), *(q for q in ahead if q > (stage, step))])
-                                + sum(yen for st, i, yen in held if (st, i) <= (stage, step)))
-
-
 def setting(route, hand):
     """What one run's ball plan is made over, before any money: {stops: [(stage, step,
     the step)], thrown: [[(species, caught for a trade)] per stop], states: [[(species,
     its catch plan, weaken.advise)] per stop], passes: [{mart: the balls it sells then}
     per stop], found: [the ball picked up at the stop or None], reach: [the balls a
-    catch there could be], funded: {(stop, catch)} whose balls come before the TMs}."""
+    catch there could be], once: {(stop, catch)}: the one-chance catches}."""
     stops = [(st["stage"], i, s) for st in route["stages"] for i, s in enumerate(st["steps"])]
     more = trade_catches(route)
     names = {v["name"]: k for k, v in E.SPECIES.items()}
@@ -497,25 +494,25 @@ def setting(route, hand):
     for k in range(len(stops)):
         seen |= {b for sold in passes[k].values() for b in sold} | ({found[k]} if found[k] else set())
         reach.append([b for b in BALLS if b in seen])
-    # Funded: a scripted battle for a species the route meets nowhere else (the legendary
-    # birds: both Snorlax are caught, so neither is the only one), in a section the run
-    # has solved. Its balls are bought before any TM (held_for) and kept in the bag for it.
-    once = {n for n, at in inhand.caught(route).items() if len(at) == 1}
-    funded = {(k, j) for k, (stage, _, s) in enumerate(stops) for j, (n, trade) in enumerate(thrown[k])
-              if s["kind"] == "event" and n in once and not trade and stage in hand.run}
+    # One chance: a scripted battle (`setwildbattle`: the legendary birds, and each
+    # Snorlax, which Route12_EventScript_Snorlax and Route16's remove on a win or a run
+    # alike). It cannot be tried again, so it is bought for with a reserve (`stock`) and
+    # its balls are kept in the bag for it.
+    once = {(k, j) for k, (stage, _, s) in enumerate(stops) for j, (n, trade) in enumerate(thrown[k])
+            if s["kind"] == "event" and not trade and stage in hand.run}
     return {"stops": stops, "thrown": thrown, "states": states, "passes": passes, "found": found, "reach": reach,
-            "funded": funded}
+            "once": once}
 
 
-def plan_run(setting, cash, bought=(), held=()):
+def plan_run(setting, cash):
     """{"buys": [...], "catches": [...], "short": [...], "broke": [...]} for one run of
     one version's route, over its `setting`. `cash`: [(stage, step, yen)] the run is
-    paid, `bought`: the same for its TMs and stones, `held`: for its trades' catches
-    (held_for); a buy never takes more than `free_money` has for it.
-    buys: {stage, step, mart, ball, count, yen(, sure: the long catch whose reserve it
-    holds, `stock`)}, made on the walk to that step; broke:
-    {stage, step, mart, ball, missing}, the balls a pass wanted and the money did not
-    reach (it may have bought none);
+    paid. The balls come first: a buy may take all the money in hand, and the TMs and
+    stones are planned on what is left (held_for).
+    buys: {stage, step, mart, ball, count, yen(, sure: the one-chance catch whose reserve
+    it holds, `stock`)}, made on the walk to that step; broke:
+    {stage, step, mart, ball, missing}, the balls a pass wanted and the money in hand
+    did not reach (it may have bought none);
     catches: {stage, step, species, ball, throws, used: {ball: throws taken from the
     bag, its own first and then a better one}, left: of that ball in the bag after,
     missing: throws the bag could not cover, reach: the balls it could have been (sold
@@ -524,15 +521,16 @@ def plan_run(setting, cash, bought=(), held=()):
     (weaken.advise)(, fetch: {name, level, top, kept, step, town, leave}: the Pokémon
     to take out of the PC for it, inhand.Hand.fetch)(, noSeat: the catcher it would
     have fetched, had the stretch a seat for it)(, trade: 1 on the one more caught
-    for an in-game trade)}; short: {stage, step, species, ball, missing}, catches the
-    bag can't cover."""
+    for an in-game trade)(, once: 1 on a battle that cannot be had again)}; short:
+    {stage, step, species, ball, missing}, catches the bag can't cover."""
     stops, thrown, states, passes, found, reach = (setting[k] for k in ("stops", "thrown", "states", "passes", "found", "reach"))
-    free = free_money(cash, bought, held)
-    purse = [free(stage, i) for stage, i, _ in stops]
+    # what is in hand before a step (celadon.in_hand's rule)
+    purse = [sum(yen for st, x, yen in cash if (st, x) < (stage, i)) for stage, i, _ in stops]
     odds = {(k, j, b): throws(n, b, st) for k in range(len(stops))
             for j, (n, st) in enumerate(states[k]) for b in BALLS}
-    # what a long catch wants in the bag beyond its average (stock)
-    extra = {key: stock(n) - n for key, n in odds.items()}
+    # what a one-chance catch wants in the bag beyond its average (stock): a catch that
+    # can be tried again is bought for at its average
+    extra = {key: stock(n) - n if key[:2] in setting["once"] else 0.0 for key, n in odds.items()}
     # where a ball's need stops being counted: the next pass, in a later section, that sells it
     sells = {b: [k for k in range(len(stops)) if any(b in sold for sold in passes[k].values())] for b in BALLS}
 
@@ -546,7 +544,7 @@ def plan_run(setting, cash, bought=(), held=()):
             # the reserve is one: what the longest catch ahead wants over its average
             long = max(mine, key=lambda x: extra[x], default=None)
             # what the bag keeps back for trades past that pass is not there to throw before it
-            past = sum(odds[(k, j, ball)] for k, j in kept_back - setting["funded"]
+            past = sum(odds[(k, j, ball)] for k, j in kept_back - setting["once"]
                        if k >= end and chosen.get((k, j), "Poke") == ball)
             return sum(odds[x] for x in mine) + past + (extra[long] if long else 0), \
                 long and extra[long] > 0 and states[long[0]][long[1]][0]
@@ -573,7 +571,7 @@ def plan_run(setting, cash, bought=(), held=()):
                 # what the bag keeps back for the trades' catches still ahead (`kept_back`)
                 owed = {}
                 for k2, j2 in kept_back:
-                    # a funded catch's balls are in the bag from the pass that buys them
+                    # a one-chance catch's balls are in the bag from the pass that buys them
                     if (k2, j2) > (k, j) and bought_by.get((k2, j2), 0) <= k:
                         b2 = chosen.get((k2, j2), "Poke"); owed[b2] = owed.get(b2, 0.0) + odds[(k2, j2, b2)]
                 have = lambda b: bag[b] - owed.get(b, 0.0)
@@ -600,17 +598,17 @@ def plan_run(setting, cash, bought=(), held=()):
                                 "ball": held, "throws": total, "used": used, "left": bag[held], "reach": reach[k],
                                 "missing": t if t > 1e-9 else 0,
                                 **({"trade": 1} if trade else {}),
-                                **({"funded": 1} if (k, j) in setting["funded"] else {})})
+                                **({"once": 1} if (k, j) in setting["once"] else {})})
         return ({"buys": buys, "catches": catches, "short": short, "broke": broke},
                 spent + TURN_YEN * thrown_n + SHORT_YEN * lacking)
 
-    # A funded catch and a catch for an in-game trade come before the Pokédex's. The balls
-    # a funded one throws are kept back from every catch before it; so are a trade's where
+    # A one-chance catch and a catch for an in-game trade come before the Pokédex's. The balls
+    # a one-chance catch throws are kept back from every catch before it; so are a trade's where
     # the bag would run short at it, and the walk is planned again (the trade's Pokémon
     # is needed; a Pokédex catch can wait).
-    kept_back = set(setting["funded"])
+    kept_back = set(setting["once"])
     bought_by = {(k, j): next((x for x in range(k, -1, -1) if any("Poke" in sold for sold in passes[x].values())), k)
-                 for k, j in setting["funded"]}
+                 for k, j in setting["once"]}
     for _ in range(sum(len(s) for s in states) + 1):
         # Poké Balls for every catch, then each change of one catch's ball that makes the
         # whole walk cheaper, the biggest saving first: a dearer ball where the turns it
