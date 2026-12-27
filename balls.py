@@ -91,6 +91,12 @@ LONG, SURE = 20, 0.85
 # walk through Viridian Forest or Mt. Moon wants. The Poké Balls of a catch that can't
 # be had again, or whose Pokémon another catch's plan uses, may still take everything.
 POCKET_YEN = 2 * E.ITEMS["ITEM_POTION"]["price"] + 4 * E.ITEMS["ITEM_ANTIDOTE"]["price"]
+# The owner's rule for the last bird: Moltres is thrown at with Ultra Balls first, as many
+# as the money that is left over buys, and with Poké Balls after them. It is no price of
+# time (TURN_YEN, by which Poké Balls win): the money has nothing better to do by then.
+# "Left over" is after every TM, stone and other ball the run buys and the pocket money
+# (with_ultras), so it takes nothing from them. Articuno and Zapdos keep Poké Balls.
+ULTRAS_FOR = "Moltres"
 RESERVED = "Mewtwo"          # the one Master Ball is kept for it (Cerulean Cave, after the League)
 OAK_BALLS = 5
 # (Oak has five more for a player who comes back to the lab after the Route 22 rival with
@@ -619,7 +625,7 @@ def setting(route, hand):
             "once": once, "feeds": feeds}
 
 
-def plan_run(setting, cash):
+def plan_run(setting, cash, mix=None):
     """{"buys": [...], "catches": [...], "short": [...], "broke": [...]} for one run of
     one version's route, over its `setting`. `cash`: [(stage, step, yen)] the run is
     paid. The balls come first, and the TMs and stones are planned on what is left
@@ -643,7 +649,12 @@ def plan_run(setting, cash):
     have fetched, had the stretch a seat for it)(, trade: 1 on the one more caught
     for an in-game trade)(, once: 1 on a battle that cannot be had again)}; short:
     {stage, step, species, ball, want, missing(, must: 1 on a one-chance catch or one
-    that hands over a catcher)}, catches the bag can't cover."""
+    that hands over a catcher)}, catches the bag can't cover.
+    mix (with_ultras): the catch thrown at with Ultra Balls first and Poké Balls after:
+    {"key": (stop, catch), "state": its plan, "pass": the stop whose walk passes the shop,
+    "mart", "count": Ultra Balls bought there, "ultras": those and the found ones,
+    "throws": (Ultra, Poké) expected, "backup": Poké Balls to have for it}. Its row says
+    `mix`: {"ultras", "backup", "each": {ball: throws of that ball alone}}."""
     stops, thrown, states, passes, found, reach = (setting[k] for k in ("stops", "thrown", "states", "passes", "found", "reach"))
     # what is in hand before a step (celadon.in_hand's rule)
     purse = [sum(yen for st, x, yen in cash if (st, x) < (stage, i)) for stage, i, _ in stops]
@@ -652,6 +663,11 @@ def plan_run(setting, cash):
     # what a one-chance catch wants in the bag beyond its average (stock): a catch that
     # can be tried again is bought for at its average
     extra = {key: stock(n) - n if key[:2] in setting["once"] else 0.0 for key, n in odds.items()}
+    if mix:
+        (mk, mj), poke = mix["key"], (*mix["key"], "Poke")
+        states = [[(n, mix["state"]) if (k, j) == mix["key"] else (n, st) for j, (n, st) in enumerate(row)]
+                  for k, row in enumerate(states)]
+        odds[poke] = mix["throws"][1]; extra[poke] = mix["backup"] - odds[poke]
     # where a ball's need stops being counted: the next pass, in a later section, that sells it
     sells = {b: [k for k in range(len(stops)) if any(b in sold for sold in passes[k].values())] for b in BALLS}
 
@@ -695,10 +711,15 @@ def plan_run(setting, cash):
                     if n > 0:
                         bag[ball] += n; spent += n * price(ball)
                         buys.append({"stage": stage, "step": i, "mart": mart, "ball": ball,
-                                     "count": n, "yen": n * price(ball), **({"sure": sure} if sure else {})})
+                                     "count": n, "yen": n * price(ball), **({"sure": sure} if sure else {}),
+                                     **({"backup": 1} if mix and sure == ULTRAS_FOR else {})})
                     if want > n:
                         broke.append({"stage": stage, "step": i, "mart": mart, "ball": ball, "missing": want - n,
                                       "pocket": purse[k] - spent})
+            if mix and k == mix["pass"] and mix["count"]:
+                bag["Ultra"] += mix["count"]; spent += mix["count"] * price("Ultra")
+                buys.append({"stage": stage, "step": i, "mart": mix["mart"], "ball": "Ultra", "count": mix["count"],
+                             "yen": mix["count"] * price("Ultra"), "ultras": ULTRAS_FOR})
             for j, ((name, st), (_, trade)) in enumerate(zip(states[k], thrown[k])):
                 ball = chosen.get((k, j), "Poke")
                 # what the bag keeps back for the trades' catches still ahead (`kept_back`)
@@ -707,6 +728,8 @@ def plan_run(setting, cash):
                     # a one-chance catch's balls are in the bag from the pass that buys them
                     if (k2, j2) > (k, j) and bought_by[k2, j2] <= k:
                         b2 = chosen.get((k2, j2), "Poke"); owed[b2] = owed.get(b2, 0.0) + odds[(k2, j2, b2)]
+                # and every Ultra Ball for the catch that has them
+                if mix and (k, j) < mix["key"]: owed["Ultra"] = bag["Ultra"]
                 have = lambda b: bag[b] - owed.get(b, 0.0)
                 # a ball the bag holds: the plan's, else a better one a pickup put there
                 held = ball if have(ball) > 1e-9 else next((b for b in BETTER[ball] if have(b) > 1e-9), ball)
@@ -723,6 +746,10 @@ def plan_run(setting, cash):
                 # in Poké Ball throws, so that a dearer ball is not chosen for missing fewer
                 lacking += t * odds[(k, j, "Poke")] / total
                 thrown_n += total
+                mixed = mix and (k, j) == mix["key"]
+                if mixed:
+                    held = ball = "Ultra"; used = {"Ultra": mix["throws"][0], **used}
+                    total += mix["throws"][0]; bag["Ultra"] -= mix["throws"][0]
                 # the plan is the one made for the ball that is thrown (`alt`)
                 mine = {**st, **{x: v for x, v in st.get("alt", {}).get(held, {}).items() if x != "throws"}}
                 mine.pop("alt", None)
@@ -733,6 +760,8 @@ def plan_run(setting, cash):
                 catches.append({**mine, "odds": {b: throws(name, b, st) for b in BALLS}, "stage": stage, "step": i, "species": name,
                                 "ball": held, "want": ball, "throws": total, "used": used, "left": bag[held], "reach": reach[k],
                                 "missing": t if t > 1e-9 else 0,
+                                **({"mix": {"ultras": mix["ultras"], "backup": mix["backup"],
+                                            "each": {b: st["throws"][b] for b in ("Ultra", "Poke")}}} if mixed else {}),
                                 **({"trade": 1} if trade else {}),
                                 **({"feeds": 1} if (k, j) in setting["feeds"] else {}),
                                 **({"once": 1} if (k, j) in setting["once"] else {})})
@@ -759,6 +788,7 @@ def plan_run(setting, cash):
         for k in range(len(stops)):
             for j, (name, st) in enumerate(states[k]):
                 for b in reach[k]:
+                    if mix and ((k, j) == mix["key"] or b == "Ultra" and (k, j) < mix["key"]): continue
                     free = any(found[x] == b for x in range(k + 1))
                     # a dearer ball where it is cheaper for the catch or free, and where the bag
                     # has no Poké Ball for it: the shop passed since may sell only the dearer one
@@ -798,8 +828,74 @@ def plan_run(setting, cash):
         if not late: break
         for key in late: bought_by[key] = last_shop(key[0])
         kept_back |= late
-    _name_spares(best, [(stops[k][0], stops[k][1], found[k]) for k in range(len(stops)) if found[k] and found[k] != "Poke"])
+    _name_spares(best, [(stops[k][0], stops[k][1], found[k]) for k in range(len(stops))
+                        if found[k] and found[k] != "Poke" and not (mix and found[k] == "Ultra")])
     return best
+
+
+def mixed(ultra, poke, count):
+    """A catch of `ultra` expected throws with Ultra Balls alone and `poke` with Poké Balls
+    alone, thrown at with `count` Ultra Balls and then Poké Balls -> ((expected Ultra
+    throws, expected Poké throws), Poké Balls to have so that the two together catch it
+    SURE times in 100, and never fewer than it is expected to throw). The first `count`
+    throws miss together (1 - 1/ultra) ** count of the time, and the rest are thrown then."""
+    missed = (1 - 1 / ultra) ** count
+    after = missed * poke
+    left = math.log((1 - SURE) / missed) / math.log(1 - 1 / poke) if missed > 1 - SURE else 0
+    return ((1 - missed) * ultra, after), math.ceil(max(left, after) - 1e-9)
+
+
+def with_ultras(route, run, cash, spends):
+    """The run's plan as it is played: `plan` with Ultra Balls first for ULTRAS_FOR, bought
+    with what is left over at the last shop before it that sells them. `spends`: [(stage,
+    step, yen)] of every TM and stone the run buys (economy.bills), which were placed with
+    `plan`'s own buys taken out (held_for). So the purse is walked with everything the run
+    buys from that shop on: after each of them it holds the pocket money (POCKET_YEN), or
+    where `plan` left less, no less than that. Nothing here goes back into held_for: the
+    TMs come first, and the solve never sees these balls."""
+    hit = _setting_of(route, run)
+    if "ultras" in hit[3]: return hit[3]["ultras"]
+    base = hit[3]["ultras"] = plan(route, run, cash)
+    s = hit[2]
+    key = next(((k, j) for k, row in enumerate(s["states"]) for j, (n, _) in enumerate(row) if n == ULTRAS_FOR and (k, j) in s["once"]), None)
+    shop = key and next(((k, m) for k in range(key[0], -1, -1) for m, sold in s["passes"][k].items() if "Ultra" in sold), None)
+    if not shop: return base
+    at = lambda k: s["stops"][k][:2]
+    found = sum(1 for k in range(key[0]) if s["found"][k] == "Ultra")
+    def purse(buys):
+        """{point: money left once everything bought there is paid} from the shop on."""
+        out = [*spends, *((b["stage"], b["step"], b["yen"]) for b in buys)]
+        points = {(st, i) for st, i, _ in out} | {at(shop[0])}
+        return {p: sum(y for st, i, y in cash if (st, i) < p) - sum(y for st, i, y in out if (st, i) <= p)
+                for p in points if p >= at(shop[0])}
+    was, lack = purse(base["buys"]), sum(c["missing"] for c in base["catches"])
+    first = s["states"][key[0]][key[1]][1]
+    def tried(state, count):
+        """The plan with `count` Ultra Balls bought, or None where the money does not reach."""
+        t = state["throws"]
+        each, backup = mixed(t["Ultra"], t["Poke"], count + found)
+        got = plan_run(s, cash, {"key": key, "state": state, "pass": shop[0], "mart": shop[1], "count": count,
+                                 "ultras": count + found, "throws": each, "backup": backup})
+        low = purse(got["buys"])
+        ok = sum(c["missing"] for c in got["catches"]) <= lack + 1e-6 \
+            and all(y >= min(POCKET_YEN, was.get(p, POCKET_YEN)) for p, y in low.items())
+        return got if ok else None
+    best = None
+    # the weakening is chosen for the mix: a Poké Ball gains nothing below half HP and an Ultra Ball does
+    for state in (first, *({**first, **alt} for alt in first.get("alt", {}).values())):
+        state = {x: v for x, v in state.items() if x != "alt"}
+        # as far as the money goes, up to where the Ultra Balls alone catch it SURE times in 100
+        lo, hi = 0, max(0, math.ceil(stock(state["throws"]["Ultra"])) - found)
+        if not (got := tried(state, 0)): continue
+        while lo < hi:
+            mid = (lo + hi + 1) // 2
+            if more := tried(state, mid): lo, got = mid, more
+            else: hi = mid - 1
+        c = next(c for c in got["catches"] if c.get("mix"))
+        took = c["throws"] + c["turns"]
+        if best is None or took < best[0] - 1e-9: best = (took, got)
+    if best: hit[3]["ultras"] = best[1]
+    return hit[3]["ultras"]
 
 
 def _name_spares(plan, pickups):

@@ -196,8 +196,12 @@ def purchases(graph, route, starter, run, six=()):
 def ball_plan(graph, route, starter, run, six=()):
     """One run's Poké Ball plan (balls.plan): the throws follow what its own party can do
     to each catch, and the buys take the money in hand: the balls come before the TMs
-    and stones, which are placed on what the plan leaves (`earned`)."""
-    return BALLS.plan(route, run, cash(graph, route, starter, run))
+    and stones, which are placed on what the plan leaves (`earned`). Better balls for
+    the last bird come after them all (balls.ULTRAS_FOR)."""
+    # The TMs and stones are placed first, on what balls.plan leaves (held); only what is
+    # left over after them goes to better balls (balls.with_ultras).
+    paid = cash(graph, route, starter, run)
+    return BALLS.with_ultras(route, run, paid, purchases(graph, route, starter, run, six))
 
 
 def ball_buys(graph, route, starter, run, six=()):

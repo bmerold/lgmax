@@ -3067,6 +3067,7 @@ SHORT_UNTIL = 5              # Mt. Moon: the last section a run is too poor for 
 _spare_seen = 0              # found balls named on a one-chance catch
 _pocket_seen = 0             # passes cut with a ball's price in hand: the pocket money kept
 _short_seen = collections.Counter()      # short catches: {False: after a pass that was cut, True: before any shop}
+_mix_bag = {}                            # run -> the bag as the catch thrown at with Ultra and Poké Balls begins
 _bag_before = {}                         # (run, stage, step, species, nth) -> the named ball in the bag as the catch begins
 _ballbuys = _per_run("ballBuys", "coreBallBuys")
 # economy.json itself: the page's copy has each purchase at a stop of the walk, not a route step
@@ -3151,6 +3152,11 @@ for _k, _plan in _ball_plans.items():
     # what the plan spends is what the TMs are planned around: held where it is bought
     _kept = collections.Counter()
     for _b in _plan["buys"]: _kept[(_b["stage"], _b["step"])] += _b["yen"]
+    # (the TMs' plan holds the Poké-Ball-only plan's buys: the Ultra Balls for the last bird
+    # come out of what the TMs leave, and never go into it. The guard on them is below)
+    _mix_c = next((c for c in _plan["catches"] if c.get("mix")), None)
+    if _mix_c: _kept = collections.Counter()
+    for _b in _BALLS.plan(_routej, secs[_k], _cash)["buys"] if _mix_c else (): _kept[(_b["stage"], _b["step"])] += _b["yen"]
     if EC.held(graph, _routej, _k.split("/")[-1], secs[_k]) != [(st, i, y) for (st, i), y in sorted(_kept.items())] \
             or sum(y for *_, y in EC.earned(graph, _routej, _k.split("/")[-1], secs[_k])) != sum(y for *_, y in _cash) - sum(_kept.values()):
         _bad_buy.append((_k, "the money held is not the plan's buys"))
@@ -3194,6 +3200,7 @@ for _k, _plan in _ball_plans.items():
     # Money plus time: no catch throws a ball when another it could have had there (sold
     # by a shop passed, or picked up) is both cheaper for the catch and fewer throws.
     for _c in _plan["catches"]:
+        if _c.get("mix"): continue      # the owner's rule for the last bird, not a price (balls.ULTRAS_FOR)
         _mine_yen = _c["throws"] * _BALLS.price(_c["ball"])
         for _b in _c["reach"]:
             _n = _c["odds"][_b]
@@ -3221,14 +3228,17 @@ for _k, _plan in _ball_plans.items():
             _key = (*_pt, _c["species"])
             if _bag[_c["ball"]] < 1e-9 and _key not in _short: _bag_bad.append((_k, *_key, "names a ball not in the bag"))
             _bag_before[_k, _n_c] = _bag[_c["ball"]]
-            _chain = list(_BALLS.BETTER.get(_c["ball"], ()))
+            if _c.get("mix"): _mix_bag[_k] = dict(_bag)
+            _chain = ["Ultra", "Poke"] if _c.get("mix") else list(_BALLS.BETTER.get(_c["ball"], ()))
             if set(_c["used"]) - set(_chain): _bag_bad.append((_k, *_key, "throws a ball worse than its line names"))
             if abs(sum(_c["used"].values()) - (_c["throws"] - _c["missing"])) > 1e-6:
                 _bag_bad.append((_k, *_key, "the throws taken from the bag are not the catch's"))
             for _x, _use in _c["used"].items():
                 if _use > _bag[_x] + 1e-6: _bag_bad.append((_k, *_key, f"throws {_use - _bag[_x]:.2f} {_x} the bag does not hold"))
                 _bag[_x] -= _use
-            for _n_x, _x in enumerate(_chain):
+            # (the mix's throws are averages: caught early, it leaves Ultra Balls, and only a battle
+            # that used them all goes on to Poké Balls. Its own guard, below, counts its bag)
+            for _n_x, _x in enumerate(_chain if not _c.get("mix") else ()):
                 _went_on = _c["missing"] or any(_c["used"].get(_y) for _y in _chain[_n_x + 1:])
                 _for_trades = sum(x["used"].get(_x, 0) for x in _plan["catches"][_n_c + 1:] if x.get("trade") or x.get("once"))
                 if _went_on and _bag[_x] > _for_trades + 0.01:
@@ -3296,7 +3306,8 @@ for _k, _plan in _ball_plans.items():
         # that catch it balls.SURE of the time (ln(1 - SURE) / ln(1 - 1/throws), worked
         # out here), counted in the bag walked above from the route and the buys, unless
         # the last pass was cut with less than a ball's price in hand.
-        if _c["throws"] >= _BALLS.LONG and not _cut:
+        # (one thrown at with two balls has its own guard below)
+        if _c["throws"] >= _BALLS.LONG and not _cut and not _c.get("mix"):
             _reserve_seen += 1
             _sure = math.log(1 - _BALLS.SURE) / math.log(1 - 1 / _c["throws"])
             if _bag_before[_k, _n_c] < _sure - 1e-6:
@@ -3307,6 +3318,63 @@ for _k, _plan in _ball_plans.items():
                   for b in _plan["buys"] if b.get("sure") and b["sure"] not in _names_once]
 check("a battle that cannot be had again (the birds, Snorlax) is marked, begins with its reserve in the bag, and is never short where a shop was passed with money",
       _once_seen > 0 and _reserve_seen > 0 and not _once_bad, f"{_once_seen} seen, {_reserve_seen} with the reserve in the bag, {len(_once_bad)}: {_once_bad[:4]}")
+# Moltres alone is thrown at with Ultra Balls first and Poké Balls after (the owner's rule,
+# balls.ULTRAS_FOR), bought with what is left over. Worked out here from the bag walked
+# above, the shops' own scripts and the Money tab's rows: the two balls together catch it
+# 85 times in 100; the throws of each are the sums over "still not caught"; the shop is the
+# last one before it that sells Ultra Balls; every TM and stone the run had without them is
+# still bought, at the same stops, and the purse has the pocket money, or what the plan
+# without them left, after each; and no other catch pays for a dearer ball.
+_mix_bad, _mix_n, _mix_none = [], [], []
+def _in_a_row(p, n):
+    """Expected throws within the first n at chance p, and the chance all n miss."""
+    out, miss = 0.0, 1.0
+    for _ in range(n): out += miss; miss *= 1 - p
+    return out, miss
+for _k, _plan in _ball_plans.items():
+    _ultra_buys = [b for b in _plan["buys"] if b["ball"] == "Ultra"]
+    _c = next((c for c in _plan["catches"] if c.get("mix")), None)
+    for _b in _plan["buys"]:
+        # a dearer ball bought by then is not one another bird is thrown at with
+        if _b["ball"] != "Poke" and (_b.get("sure") in ("Articuno", "Zapdos") or any(
+                c["species"] in ("Articuno", "Zapdos") and _b["ball"] in c["used"] and (_b["stage"], _b["step"]) <= (c["stage"], c["step"])
+                for c in _plan["catches"])): _mix_bad.append((_k, "buys", _b["ball"], "for another bird"))
+    if not _c:
+        if any(c["species"] == "Moltres" for c in _plan["catches"]): _mix_none.append(_k)
+        continue
+    _pt, _x = (_c["stage"], _c["step"]), _c["mix"]
+    if _c["species"] != "Moltres": _mix_bad.append((_k, _c["species"], "is not Moltres"))
+    _have = _mix_bag[_k]
+    _pu, _pp = 1 / _x["each"]["Ultra"], 1 / _x["each"]["Poke"]
+    _nu, _np = round(_have.get("Ultra", 0)), math.floor(_have.get("Poke", 0) + 1e-6)
+    _tu_, _miss = _in_a_row(_pu, _nu)
+    if _nu != _x["ultras"] or _np < _x["backup"]: _mix_bad.append((_k, "the bag holds", _nu, _np, "for", _x))
+    if _miss * _in_a_row(_pp, _np)[1] > 0.15 + 1e-6: _mix_bad.append((_k, "misses too often", round(_miss * _in_a_row(_pp, _np)[1], 3)))
+    if abs(_c["used"].get("Ultra", 0) - _tu_) > 0.05 or abs(_c["used"].get("Poke", 0) - _miss / _pp) > 0.05:
+        _mix_bad.append((_k, "throws", _c["used"], round(_tu_, 1), round(_miss / _pp, 1)))
+    # the last stop up to it whose walk passes a shop with Ultra Balls, by the scripts
+    _sellers = [(p, m) for p in _order if p <= _pt for m in _BALLS.marts()
+                if {m, _shop_town(m)} & ({q[0] for q in _stops[p]["path"]} | {_stops[p]["map"]})
+                and "Ultra" in _sold_at(m, [_stops[q]["what"] for q in _order if q < p])]
+    for _b in _ultra_buys:
+        if (_b["stage"], _b["step"]) != _sellers[-1][0]: _mix_bad.append((_k, "bought at", _b["mart"], "the last shop is", _sellers[-1]))
+    _who = _k.split("/")[-1]
+    _cash, _was_plan = EC.cash(graph, _routej, _who, secs[_k]), _BALLS.plan(_routej, secs[_k], EC.cash(graph, _routej, _who, secs[_k]))
+    _shop = [(x[0], x[1], x[2] * b.get("unitYen", b["yen"])) for keys, rows in _shop_rows.items() if keys[0] != "ballBuys"
+             for b in rows.get(_k, []) for x in b["at"] if x[-1] == EC.BUY]
+    # (what the TMs' own planner buys on the plan without the Ultra Balls)
+    if sorted(_shop) != sorted(EC.purchases(graph, _routej, _who, secs[_k], CORE_TEAMS.get(_k, ()))):
+        _mix_bad.append((_k, "changes a TM or stone"))
+    def _after(buys, p, _cash=_cash, _shop=_shop):
+        return sum(y for st, i, y in _cash if (st, i) < p) - sum(y for st, i, y in _shop if (st, i) <= p) \
+            - sum(b["yen"] for b in buys if (b["stage"], b["step"]) <= p)
+    for _p in {(st, i) for st, i, _ in _shop} | {(b["stage"], b["step"]) for b in _plan["buys"]} if _ultra_buys else ():
+        if _p < (_ultra_buys[0]["stage"], _ultra_buys[0]["step"]): continue
+        if _after(_plan["buys"], _p) < min(1000, _after(_was_plan["buys"], _p)): _mix_bad.append((_k, "leaves", _after(_plan["buys"], _p), "at", _p))
+    if sum(c["missing"] for c in _plan["catches"]) > sum(c["missing"] for c in _was_plan["catches"]) + 1e-6: _mix_bad.append((_k, "leaves a catch short"))
+    _mix_n.append(sum(b["count"] for b in _ultra_buys))
+check("Moltres is thrown at with Ultra Balls first and Poké Balls after, which together catch it 85 times in 100, paid from what every TM, stone and other ball leaves; no other bird has a dearer ball bought",
+      len(_mix_n) > 0 and max(_mix_n) > 0 and not _mix_bad, f"{len(_mix_n)} runs, {min(_mix_n, default=0)}-{max(_mix_n, default=0)} Ultra Balls bought, {len(_mix_none)} runs without: {_mix_none[:3]}; {len(_mix_bad)}: {_mix_bad[:4]}")
 check("the bag never goes below zero, and every catch names a ball it holds",
       not _bag_bad and _spare_seen > 0, f"{_spare_seen} spare found balls named on a one-chance catch; {len(_bag_bad)}: {_bag_bad[:4]}")
 # The rule on its own: what the visit can't pay for waits for a flight that can, unless
@@ -3715,6 +3783,10 @@ for run, rows in _packed.items():
                     or x[19][3] != sum(b["missing"] for b in _ball_plans[run]["broke"] if (b["stage"], b["step"], b["mart"]) == _hit)
                     or x[19][6] != max((b["pocket"] for b in _ball_plans[run]["broke"] if (b["stage"], b["step"], b["mart"]) == _hit
                                         and b["pocket"] >= _BALLS.price(b["ball"])), default=0)
+                    or (x[19][7] and [_pool[x[19][7][0]], x[19][7][1]]) != next(
+                        (["Moltres", b["count"]] for b in _bs if b["ball"] == "Ultra" and b.get("ultras")),
+                        next((["Moltres", 0] for b in _bs if b["ball"] == "Poke" and b.get("sure") == "Moltres"
+                              and any(c.get("mix") for c in _ball_plans[run]["catches"])), 0))
                     or [[_pool[b], n, y] for b, n, y in x[19][2]] != [[_BALLS.NAME[b["ball"]], b["count"], b["yen"]] for b in _bs]
                     or _pool[x[1]] != _BALLS.what(_bs)):
                 _mart_bad.append((run, stg, j, _pool[x[1]]))
@@ -4382,6 +4454,8 @@ for run, rows in _packed.items():
                         b["ball"] == _c["ball"] and (b["stage"], b["step"]) <= (_c["stage"], _c["step"]) for b in _ball_plans[run]["buys"])) \
                     or (_l[20][13] and [_pool[_l[20][13][0]], _pool[_l[20][13][1]], _pool[_l[20][13][2]]]) != _needs_heal(_c, _sec, int(stg)) \
                     or {_pool[b]: n for b, n in _l[20][16] or []} != {_BALLS.NAME[b]: n for b, n in (_c.get("spare") or {}).items()} \
+                    or _l[20][17] != ([_c["mix"]["ultras"], _c["mix"]["backup"], round(1 / _c["mix"]["each"]["Ultra"], 4),
+                                       round(1 / _c["mix"]["each"]["Poke"], 4)] if _c.get("mix") else 0) \
                     or bool(_l[20][14]) != bool(_c["mends"]) or bool(_l[20][15]) != bool(_c["risk"]) \
                     or [_l[20][8], _l[20][9] and [_pool[_l[20][9][0]], _l[20][9][1]]] != [
                         round(_c["byFaint"] * 100), [_c["wall"], _c["wallStands"]] if _c["wall"] else 0] \
@@ -4630,6 +4704,13 @@ for run, rows in _packed.items():
                         _sleep_bad.append((run, stg, _c["species"], f"healing: line {_c['throws']:.2f} throws {_c['turns']:.1f} turns "
                                            f"{_c['byFaint']:.2f} faints; played out {_th:.2f} {_tu:.1f} {_fl:.2f}"))
                     continue
+                # one thrown at with two balls is played out with each alone: what the two give
+                # together is worked out from those (the guard on Moltres's balls)
+                _want_th = _c["mix"]["each"]["Ultra"] if _c.get("mix") else _c["throws"]
+                if _c.get("mix"):
+                    _alone = sum(sh * _played_out(_hit_by, _stat, _solo, _names[_c["species"]], lw, int(stg), "Poke", _TRIALS)[0] for lw, sh in _shares)
+                    if abs(_alone - _c["mix"]["each"]["Poke"]) > _NEAR * _alone + _FLOOR:
+                        _sleep_bad.append((run, stg, _c["species"], f"Poké Balls alone: {_c['mix']['each']['Poke']:.1f}, played out {_alone:.1f}"))
                 _th = _tu = _fa = _by_faint = 0.0
                 _uses = [0.0] * len(_hit_by)
                 for _lw, _share_l in _shares:
@@ -4640,8 +4721,8 @@ for run, rows in _packed.items():
                     _by_faint += _share_l * _one[3]
                     _uses = [u + _share_l * x for u, x in zip(_uses, _one[4])]
                 _replayed += 1; _solo_seen += _solo; _levels_seen += len(_shares) > 1
-                _gaps.append((abs(_th - _c["throws"]) / _c["throws"], abs(_th - _c["throws"]), run, stg, _c["species"]))
-                if abs(_th - _c["throws"]) > _NEAR * _c["throws"] + _FLOOR or abs(_tu - _c["turns"]) > 0.06 * _c["turns"] + 0.4 \
+                _gaps.append((abs(_th - _want_th) / _want_th, abs(_th - _want_th), run, stg, _c["species"]))
+                if abs(_th - _want_th) > _NEAR * _want_th + _FLOOR or abs(_tu - _c["turns"]) > 0.06 * _c["turns"] + 0.4 \
                         or abs(_fa - _c["faint"]) > 0.04 or abs(_by_faint - _c["byFaint"]) > 0.04 \
                         or any(abs(u - x[1]) > 0.06 * u + 0.25 for u, x in zip(_uses, _l[20][10])):
                     _sleep_bad.append((run, stg, _c["species"], f"line {_c['throws']:.2f} throws {_c['turns']:.1f} turns "

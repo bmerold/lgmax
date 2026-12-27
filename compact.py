@@ -477,7 +477,9 @@ def main():
         # mart (slot 19): 0, or on a Mart stop (balls.py) [shop name, yen, [[ball name,
         # count, yen], ...], balls more the catches ahead want than the money buys,
         # [the one-chance catch the buy holds a reserve for, how sure in %] or 0, the
-        # section it is in] -- one run's Poké Ball buy, made where the walk to the next
+        # section it is in, the pocket money a cut buy leaves, [the bird thrown at with
+        # Ultra Balls first, how many of them are bought here (0: the Poké Balls that follow
+        # them)] or 0] -- one run's Poké Ball buy, made where the walk to the next
         # stop passes the shop's town; the stop stands at the shop's door. The section
         # is part of its tick (the page's stopKey): the same buy at the same door comes
         # again in a later section.
@@ -517,7 +519,8 @@ def main():
                 if s.get("train") else 0,
                 [S(s["mart"][0]), s["mart"][1], [[S(b), n, yen] for b, n, yen in s["mart"][2]], s["mart"][3],
                  # the long catch this buy holds a reserve for, and how sure that makes it (balls.SURE)
-                 [S(s["mart"][4]), round(balls.SURE * 100)] if s["mart"][4] else 0, s["mart"][5], s["mart"][6]]
+                 [S(s["mart"][4]), round(balls.SURE * 100)] if s["mart"][4] else 0, s["mart"][5], s["mart"][6],
+                 [S(s["mart"][7][0]), s["mart"][7][1]] if s["mart"][7] else 0]
                 if s.get("mart") else 0]
 
     def mart_stops(legs, steps, buys, broke, stage):
@@ -537,7 +540,10 @@ def main():
                              next((b["sure"] for b in bs if b.get("sure")), None), stage,
                              # the pocket money a cut pass left (balls.POCKET_YEN); 0 where it took everything
                              max((x["pocket"] for x in broke if (x["step"], x["mart"]) == (i, mart)
-                                  and x["pocket"] >= balls.price(x["ball"])), default=0)]}
+                                  and x["pocket"] >= balls.price(x["ball"])), default=0),
+                             # the better balls for the last bird, or Poké Balls to follow them (balls.with_ultras)
+                             next(([b["ultras"], b["count"]] for b in bs if b.get("ultras")),
+                                  next(([b["sure"], 0] for b in bs if b.get("backup")), 0))]}
             li, si = next((li, si) for li, stops in enumerate(legs) for si, s in enumerate(stops) if s is steps[i])
             legs[li].insert(si, stop)
 
@@ -1027,7 +1033,9 @@ def main():
         # walk passes its Center or the minutes there and back] or 0 (balls.heal_after), 1 the wild one heals itself:
         # the weakening is done again each time its bar fills up, the chance in 100 that
         # the one hit knocks it out, where no member has a safe one / 0, [[ball, how many]]
-        # of the found ones nothing else throws, to throw first / 0]]:
+        # of the found ones nothing else throws, to throw first / 0, [Ultra Balls the bag has
+        # for it, Poké Balls to follow them, the chance a throw of each] where it is thrown at
+        # with both (balls.with_ultras: the ball named is the Ultra Ball) or 0]]:
         # one run's catches outside the Safari Zone, in the order the bag pays for them
         # (balls.plan_run). The weakening is what the party in hand can do (weaken.py); the
         # chance is one in the expected throws of the whole plan (a sleep lasts 2-5 turns),
@@ -1067,7 +1075,8 @@ def main():
                   [S(h["who"]), S(h["before"]), S(h["town"]), h["steps"] and max(1, round(h["steps"] * balls.pc_walk.SEC_PER_STEP / 60))]
                   if (h := balls.heal_after(route, c, {t["name"] for t in (solved.get(c["stage"]) or solved.get(str(c["stage"])))["team"]})) else 0,
                   1 if c["mends"] else 0, max(1, round(100 * c["risk"])) if c["risk"] else 0,
-                  [[S(balls.NAME[b]), n] for b, n in c["spare"].items()] if c.get("spare") else 0]])
+                  [[S(balls.NAME[b]), n] for b, n in c["spare"].items()] if c.get("spare") else 0,
+                  [x["ultras"], x["backup"], *(round(1 / x["each"][b], 4) for b in ("Ultra", "Poke"))] if (x := c.get("mix")) else 0]])
         # the app finds a purchase by its stop, like every other line
         place = functools.lru_cache(maxsize=None)(lambda s: stop_places(rows[str(s)], s))
         for p in purchases:

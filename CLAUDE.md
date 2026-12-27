@@ -231,7 +231,10 @@ JSON in `data/`. `tour.py` runs before `sections.py`, so `sections.py` may read 
   a reserve (`balls.SURE`), its balls kept for it, and worded as a battle that cannot be had again.
   Each buy is a Mart stop (stop slot 19, like a Train stop: no route step), each catch a `cb` row.
   The ball is a money-plus-time choice (`balls.YEN_PER_SECOND`), and the Master Ball is never
-  thrown on the route (`balls.RESERVED`). Who can weaken is `inhand.py`'s answer, which must stay
+  thrown on the route (`balls.RESERVED`). One owner's rule stands outside that choice: Moltres
+  is thrown at with Ultra Balls first (`balls.ULTRAS_FOR`), as many as the money left over after
+  every TM, stone and other ball buys, and Poké Balls after them, the two holding the reserve
+  together. `balls.with_ultras` adds it after the TMs are placed, so it is never in `held_for`. Who can weaken is `inhand.py`'s answer, which must stay
   computable before the party lines exist (the money is settled in `economy.py`, the lines are
   written in `compact.py`): the section's team where it is surely along, the Fly stand-in, and
   one fetched from the PC between two PCs where that pays for the visit: a kept Pokémon, or a
