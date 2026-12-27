@@ -966,6 +966,8 @@ def advise(species, levels, party, ball="Poke", badges=NO_BADGES, again=None):
         `throws` and `turns` then count finding the next one), else 0;
       now: True where it is thrown at once (FLEES); traps: the wild one can trap;
       hitsFirst: the weakening comes before the status move (else its user leads);
+      spread: on a long catch, how those throws are spread over its battles, ((share,
+        (expected throws per ball of BALLS)), ...): what a reserve is reckoned on;
       throws: {ball: expected throws under this plan}, turns: expected turns that are
         no throw, with `ball`; turnsBy, faintBy: {ball: those two, thrown at with it}}.
     The plan with the lowest expected cost in `ball`s and turns (TURN_YEN) wins, so a
@@ -1134,6 +1136,33 @@ def _advise(species, levels, party, ball, badges, again):
             falls += share * sum(p for (*_x, ever, _par), p in ends if ever)
         return throws, turns, faint, falls
 
+    def spread(n, status):
+        """((share of the battles, (expected throws per ball of BALLS)), ...) of a plan, by
+        how its weakening and its status end. The throws of one battle are geometric; those
+        of all of them together are not, as the ones that ended badly take the long tail."""
+        holder, smv, lead = status or (None, None, False)
+        hitters, out = {m["name"] for m, _, _ in plans[n]}, collections.Counter()
+        def put(p, key, at): out[tuple(1 / key[k][at] for k in range(len(BALLS)))] += p
+        at = _STATUS_AT[STATUS[E.MOVES[smv]["effect"]]] if holder else 0
+        for l, share in levels:
+            if lead and hitters:
+                f, _u = led(holder, smv, l)
+                for part, res, x in ((1 - f, weakened(n, l, True), at), (f, weakened(n, l), 0)):
+                    for (key, *_), p in res[0]: put(share * part * p, key, x)
+                continue
+            if holder:
+                blocked, alive, first, stuns, calm = foe(holder, l)
+                st = (E.MOVES[smv]["effect"], (E.MOVES[smv]["accuracy"] or 100) / 100, first, blocked, alive,
+                      holder["name"], lead, stuns, calm)
+            for end, p in weakened(n, l)[0]:
+                if not holder: put(share * p, end[0], 0); continue
+                one = [_price(((end, 1.0),), hitters, k, st) for k in range(len(BALLS))]
+                if STATUS[st[0]] == "paralysis":
+                    # it is on for every throw, or its user fainted first and it is on for none
+                    put(share * p * (1 - one[0][2]), end[0], at); put(share * p * one[0][2], end[0], 0)
+                else: out[tuple(t for t, _u, _f in one)] += share * p
+        return tuple((p, ts) for ts, p in sorted(out.items()) if p > 0)
+
     def cost(t): return t[0][ball] * (E.ITEMS[_ITEM[ball]]["price"] + TURN_YEN) + t[1][ball] * TURN_YEN
     def rank_of(t): return cost(t)
     # a second step is one more thing to follow: it has to save a turn's worth to be said
@@ -1233,6 +1262,7 @@ def _advise(species, levels, party, ball, badges, again):
         out.update(statusBy=holder["name"], statusMove=E.MOVES[smv]["name"], statusLevel=holder["level"],
                    status=STATUS[E.MOVES[smv]["effect"]], faint=faint[ball],
                    first=all(foe(holder, l)[2] for l in lv))
+    if not (mend or risk or flees) and throws["Poke"] >= COMBO_FROM: out["spread"] = spread(n_best, status)
     own = [m for m in party if not m["frail"]]
     if len(lv) == 1 and own and not flees and throws[ball] >= COMBO_FROM:
         # who stands in front while the balls are thrown: the one that stands the most actions

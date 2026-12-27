@@ -83,9 +83,10 @@ FETCH_TURNS = 12             # a PC visit to take one Pokémon out, in battle tu
 SHORT_YEN = 10_000           # per throw the bag can't cover: no saving is worth running out
 weaken.TURN_YEN = TURN_YEN
 # A catch of LONG throws or more can't be topped up from a shop (the birds are days from
-# one): the bag holds enough for it SURE times in 100, not just the average. A catch is
-# close to geometric, so that is ln(1 - SURE) / ln(1 - 1/mean) throws.
+# one): the bag holds enough for it this often, not just the average (`stock`). SURE is for
+# one that is gone however its battle ends (Snorlax), BIRDS_SURE for the legendary birds.
 LONG, SURE = 20, 0.85
+BIRDS_SURE = 0.85
 # What a pass leaves in the purse where the balls are for catches that can be made any
 # day: two Potions and four Antidotes (src/data/items.h: 300 and 100 each), the least a
 # walk through Viridian Forest or Mt. Moon wants. The Poké Balls of a catch that can't
@@ -274,9 +275,43 @@ def _with_alts(state, species, levels, party, badges, again=None):
     return {**state, "alt": alt} if alt else state
 
 
-def stock(n):
-    """Throws to have in the bag for a catch of `n` expected throws (LONG, SURE)."""
-    return n if n < LONG else math.log(1 - SURE) / math.log(1 - 1 / n)
+def sure_of(name):
+    """How often a catch's reserve is to be enough (BIRDS_SURE, SURE)."""
+    return BIRDS_SURE if name in BIRDS else SURE
+
+
+def _spread(plan):
+    """How a plan's throws are spread over its battles (weaken.advise); all alike where the
+    weakening is done again and again (Snorlax): the whole catch is close to geometric."""
+    return plan.get("spread") or ((1.0, tuple(plan["throws"][b] for b in BALLS)),)
+
+
+def missed(spread, thrown):
+    """The chance a catch is still not made after `thrown` ({ball: how many}): over the ways
+    its battles go (weaken.advise's `spread`), each of them geometric."""
+    return sum(share * math.prod((1 - 1 / ts[BALLS.index(b)]) ** n for b, n in thrown.items()) for share, ts in spread)
+
+
+def _enough(sure, chance):
+    """The fewest throws x for which chance(x), of missing with all of them, is no more
+    than 1 - sure."""
+    lo, hi = 0, 1
+    while chance(hi) > 1 - sure: lo, hi = hi, hi * 2
+    while hi - lo > 1:
+        mid = (lo + hi) // 2
+        if chance(mid) > 1 - sure: lo = mid
+        else: hi = mid
+    return hi
+
+
+def stock(name, state, ball):
+    """Throws of `ball` to have in the bag for a catch of `name` under its plan `state`: its
+    average below LONG, else what catches it sure_of(name) of the time, and never fewer
+    than the average."""
+    plan = state.get("alt", {}).get(ball, state)
+    n = plan["throws"][ball]
+    if n < LONG: return n
+    return max(n, _enough(sure_of(name), lambda x: missed(_spread(plan), {ball: x})))
 
 
 def plan_cost(state):
@@ -662,7 +697,7 @@ def plan_run(setting, cash, mix=None):
             for j, (n, st) in enumerate(states[k]) for b in BALLS}
     # what a one-chance catch wants in the bag beyond its average (stock): a catch that
     # can be tried again is bought for at its average
-    extra = {key: stock(n) - n if key[:2] in setting["once"] else 0.0 for key, n in odds.items()}
+    extra = {(k, j, b): stock(*states[k][j], b) - n if (k, j) in setting["once"] else 0.0 for (k, j, b), n in odds.items()}
     if mix:
         (mk, mj), poke = mix["key"], (*mix["key"], "Poke")
         states = [[(n, mix["state"]) if (k, j) == mix["key"] else (n, st) for j, (n, st) in enumerate(row)]
@@ -757,6 +792,7 @@ def plan_run(setting, cash, mix=None):
                 mine["turns"], mine["faint"] = mine["turnsBy"][held], mine["faintBy"][held]
                 if mine["byFaintBy"]: mine["byFaint"] = mine["byFaintBy"][held]
                 del mine["turnsBy"], mine["faintBy"], mine["byFaintBy"]
+                mine.pop("spread", None)
                 catches.append({**mine, "odds": {b: throws(name, b, st) for b in BALLS}, "stage": stage, "step": i, "species": name,
                                 "ball": held, "want": ball, "throws": total, "used": used, "left": bag[held], "reach": reach[k],
                                 "missing": t if t > 1e-9 else 0,
@@ -833,16 +869,19 @@ def plan_run(setting, cash, mix=None):
     return best
 
 
-def mixed(ultra, poke, count):
-    """A catch of `ultra` expected throws with Ultra Balls alone and `poke` with Poké Balls
-    alone, thrown at with `count` Ultra Balls and then Poké Balls -> ((expected Ultra
-    throws, expected Poké throws), Poké Balls to have so that the two together catch it
-    SURE times in 100, and never fewer than it is expected to throw). The first `count`
-    throws miss together (1 - 1/ultra) ** count of the time, and the rest are thrown then."""
-    missed = (1 - 1 / ultra) ** count
-    after = missed * poke
-    left = math.log((1 - SURE) / missed) / math.log(1 - 1 / poke) if missed > 1 - SURE else 0
-    return ((1 - missed) * ultra, after), math.ceil(max(left, after) - 1e-9)
+def mixed(state, count):
+    """A catch of ULTRAS_FOR under its plan `state`, thrown at with `count` Ultra Balls and
+    then Poké Balls -> ((expected Ultra throws, expected Poké throws), Poké Balls to have so
+    that the two together catch it sure_of of the time, and never fewer than it is expected
+    to throw). Both are reckoned over the ways its battles go (`spread`): the ones the
+    Ultra Balls miss are mostly the ones that ended badly, and the hardest for Poké Balls."""
+    spread, u, k = _spread(state), BALLS.index("Ultra"), BALLS.index("Poke")
+    left = [(share * (1 - 1 / ts[u]) ** count, ts) for share, ts in spread]
+    first = sum((share - gone) * ts[u] for (share, ts), (gone, _) in zip(spread, left))
+    after = sum(gone * ts[k] for gone, ts in left)
+    sure = sure_of(ULTRAS_FOR)
+    need = _enough(sure, lambda x: missed(spread, {"Ultra": count, "Poke": x})) if missed(spread, {"Ultra": count}) > 1 - sure else 0
+    return (first, after), max(need, math.ceil(after - 1e-9))
 
 
 def with_ultras(route, run, cash, spends):
@@ -872,8 +911,7 @@ def with_ultras(route, run, cash, spends):
     first = s["states"][key[0]][key[1]][1]
     def tried(state, count):
         """The plan with `count` Ultra Balls bought, or None where the money does not reach."""
-        t = state["throws"]
-        each, backup = mixed(t["Ultra"], t["Poke"], count + found)
+        each, backup = mixed(state, count + found)
         got = plan_run(s, cash, {"key": key, "state": state, "pass": shop[0], "mart": shop[1], "count": count,
                                  "ultras": count + found, "throws": each, "backup": backup})
         low = purse(got["buys"])
@@ -885,7 +923,7 @@ def with_ultras(route, run, cash, spends):
     for state in (first, *({**first, **alt} for alt in first.get("alt", {}).values())):
         state = {x: v for x, v in state.items() if x != "alt"}
         # as far as the money goes, up to where the Ultra Balls alone catch it SURE times in 100
-        lo, hi = 0, max(0, math.ceil(stock(state["throws"]["Ultra"])) - found)
+        lo, hi = 0, max(0, math.ceil(stock(ULTRAS_FOR, state, "Ultra")) - found)
         if not (got := tried(state, 0)): continue
         while lo < hi:
             mid = (lo + hi + 1) // 2
