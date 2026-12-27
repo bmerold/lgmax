@@ -4374,12 +4374,14 @@ def _play_mending(steps, wild, wlevel, stage, ball, trials):
                     elif state in (None, "yawn") and _stuns(m, me): state = "par"
             def ours():
                 nonlocal hp, state, count, uses_left
-                uses_left -= 1
+                # asleep or fully paralysed it makes no move: `attackcanceler` ends the
+                # script before its `ppreduce` (BattleScript_HitFromAtkCanceler)
                 if state == "sleep":
                     count -= 1
                     if count: return
                     state = None
                 if state == "par" and rng.random() < 0.25: return
+                uses_left -= 1
                 if rng.random() < (E.MOVES[mv]["accuracy"] or 100) / 100: hp = max(1, hp - rng.choice(by_iv[iv]))
             if me is not None and uses_left > 0 and not _step_done(until, hp, top):
                 turns += 1

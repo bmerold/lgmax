@@ -886,12 +886,14 @@ def _mending(wild, level, steps, badges, trials):
             elif dmg: mine -= rng.choices(dmg, odd)[0]
         def use():
             nonlocal hp, nap, pp
-            pp -= 1
-            uses[who] += on[0]
             if nap:
                 nap -= 1
                 if nap: return
             if numb and rng.random() < 1 - PARALYSED_MOVES: return
+            # (a turn slept through or lost to paralysis is no use and takes no PP: a move's
+            # script runs `attackcanceler` before `ppreduce`, data/battle_scripts_1.s)
+            pp -= 1
+            uses[who] += on[0]
             hp = max(1, hp - rng.choices(*rolls)[0])
         while on[0] > MENDING_TAIL:
             if who is not None and pp > 0 and not _stops(until, hp, top):
