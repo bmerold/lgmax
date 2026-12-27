@@ -1219,25 +1219,28 @@ def main():
     _PLAYBOOK = [
         ("SPECIES_SNORLAX", 30, "Route 12 and Route 16 — two of them, both L30",
          "Woken by the Poké Flute, so it acts on turn one. It knows Rest, which undoes "
-         "any weakening, so the guide throws at it as it is; a sleep or paralysis "
-         "move still helps, if its stop on your route names one. Save first: it is "
-         "gone if it faints, and also if you run."),
+         "any weakening and cures a status, so the two are never used together. Its "
+         "stop on your route says which to use: weaken it again each time its HP bar "
+         "fills up, or leave it at full HP, where Rest fails, and put it to sleep or "
+         "paralyse it. Save first: it is gone if it faints, and also if you run."),
         ("SPECIES_ARTICUNO", 50, "Seafoam Islands B4F",
-         "Catch rate 3: the odds double at half HP or less and not before. Paralysis "
-         "lasts the whole battle and has to land once; a sleep lasts two to five "
-         "turns and its user has to live to renew it. Its stop on your route says "
-         "who gets it to half, who the catcher is and how often that one faints. "
+         "Catch rate 3: a Poké Ball's odds double at half HP or less and not before. "
+         "Paralysis lasts the whole battle and has to land once; a sleep lasts two to "
+         "five turns and its user has to live to renew it. Its stop on your route says "
+         "who gets it to half and, where your run can bring one, who paralyses it or "
+         "puts it to sleep and how often that one faints. "
          "The money for its Poké Balls is set aside before your TMs. Save first: "
          "it is gone if it faints. If you run, it is back once you leave and return."),
         ("SPECIES_ZAPDOS", 50, "Power Plant",
-         "Catch rate 3: the odds double at half HP or less and not before. Its stop "
-         "on your route says who gets it there and who the catcher is; its Drill "
-         "Peck hits hard, and a Detect turn makes a status move fail. Save first: "
+         "Catch rate 3: a Poké Ball's odds double at half HP or less and not before. "
+         "Its stop on your route says who gets it there and, where your run can bring "
+         "one, who paralyses it or puts it to sleep; its Drill Peck hits hard, and a Detect turn makes a status move fail. Save first: "
          "it is gone if it faints. If you run, it is back once you leave and return."),
         ("SPECIES_MOLTRES", 50, "Mt. Ember summit (Sevii Islands)",
-         "Catch rate 3: the odds double at half HP or less and not before. Its Fire "
-         "Spin can keep whoever is out from switching or running for a few turns: "
-         "throw until it lets go. Its stop on your route names the catcher. Save "
+         "Catch rate 3: a Poké Ball's odds double at half HP or less and not before, "
+         "and an Ultra Ball's rise again at a quarter. Its Fire Spin can keep whoever is out from switching or running for a few turns: "
+         "throw until it lets go. Its stop on your route says who weakens it and, where "
+         "your run can bring one, who paralyses it or puts it to sleep. Save "
          "first: it is gone if it faints. If you run, it is back once you leave and "
          "return."),
         ("SPECIES_MEWTWO", 70, "Cerulean Cave B1F",
