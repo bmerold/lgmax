@@ -542,6 +542,13 @@ def _use_on(step, rolls, flow, top, blocked):
     return out, ahead * u1 + (1 - ahead) * u2, ahead * t1 + (1 - ahead) * t2
 
 
+# Who stands in front when the hits start behind a status user that led and still stands:
+# somebody that makes none of them. A switch is an action of the turn, made before any move
+# (SetActionsAndBattlersTurnOrder, src/battle_main.c), so the first to hit comes in to a move
+# of the wild one's, like any member that takes over from one still standing.
+LEAD = ""
+
+
 def _ordered(step, rolls, flow, top, blocked, first, scale=1.0):
     """One step of a weakening on a wild one whose full HP is `top` -> (the flow after
     it, expected uses, expected turns). `step`: (name, until, the member's standing
@@ -553,7 +560,8 @@ def _ordered(step, rolls, flow, top, blocked, first, scale=1.0):
     paralysed itself it moves second;
     `rolls`: ((damage, chance), ...) of one use; `flow`: {(HP, the last member that hit,
     the actions it stood, it fell, somebody fell, it is paralysed): share}, each times
-    `scale`."""
+    `scale`; the member is None where nobody stood in front before (coming in is free),
+    and LEAD where a status user does."""
     name, until, hurt, stuns, calm, cap, lasts, _ahead = step
     limit = {ONCE: 0, TO_YELLOW: bar_floor(GREEN, top), TO_RED: bar_floor(YELLOW, top), TO_ONE_HP: 2}[until]
     # a paralysed member's use: lost one turn in four
@@ -684,7 +692,7 @@ def _first(wild, level, step, badges, slowed):
     blocked = _foe(step[0], step[2], tuple(step[3]), wild, level, slowed)[0]
     made = _made(wild, level, step, slowed)
     by_iv = _rolls_by_iv(step[0], step[2], tuple(step[3]), step[4], wild, level, badges)[1]
-    return {rolls: (share, {top: _use_on(made, rolls, {(top, None, 0, False, False, False): part}, top, blocked)
+    return {rolls: (share, {top: _use_on(made, rolls, {(top, LEAD if slowed else None, 0, False, False, False): part}, top, blocked)
                             for top, part in hp_spread(wild, level)})
             for share, rolls in _classes(by_iv)}
 
@@ -696,8 +704,8 @@ def _policy(wild, level, steps, badges, slowed=False):
     each member uses its move until the bar says so (`until`), it faints or the move's
     PP is out, and a step with nothing to do is passed over (so a second member with
     the same `until` only steps in for one that fell). `slowed`: the wild one is
-    paralysed already (a lead's Thunder Wave or Stun Spore) and loses a quarter of its
-    turns. -> (
+    paralysed already (a lead's Thunder Wave or Stun Spore, and the lead still stands:
+    LEAD) and loses a quarter of its turns. -> (
       ((odds key, the last member that hit, the wild actions it has stood, it fell,
         somebody fell, it is paralysed), share), ...): how the hitting ends;
       (expected uses of each step's move), expected turns the hitting takes, the mean
@@ -1107,17 +1115,20 @@ def _advise(species, levels, party, ball, badges, again):
                 for k, b in enumerate(BALLS):
                     throws[b] += share * ((1 - f) * sum(p / key[k][at] for (key, *_), p in slow[0])
                                           + f * sum(p / key[k][0] for (key, *_), p in plain[0]))
-                    # a change of member between the status move and the hits is a turn
-                    turns[b] += share * (u + (1 - f) * slow[2] + f * plain[2] + 1)
+                    # (the change to the first that hits is a turn, and in _policy's; for a
+                    # lead that fainted there is none)
+                    turns[b] += share * (u + (1 - f) * slow[2] + f * plain[2])
                     faint[b] += share * f
                 falls += share * sum(w * p for w, res in ((1 - f, slow), (f, plain)) for (*_x, ever, _par), p in res[0] if ever)
                 continue
             ends, _uses, took, _frac = weakened(n, l)
+            # a change of member between the hits and the status move is a turn, but for one
+            # that comes in where the last to hit fainted
+            swap = sum(p for (_o, _prev, _j, fell, *_), p in ends if not fell) if holder and hitters and holder["name"] not in hitters else 0.0
             for k, b in enumerate(BALLS):
                 th, tu, fa = _price(ends, hitters, k, st)
                 throws[b] += share * th
-                # a change of member between the hits and the status move is a turn
-                turns[b] += share * (took + tu + (1 if holder and hitters and holder["name"] not in hitters else 0))
+                turns[b] += share * (took + tu + swap)
                 faint[b] += share * fa
             falls += share * sum(p for (*_x, ever, _par), p in ends if ever)
         return throws, turns, faint, falls

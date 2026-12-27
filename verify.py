@@ -3983,7 +3983,11 @@ def _play_policy(steps, wild, wlevel, stage, trials=4000, slowed=False):
     in for one that still stands takes the wild Pokémon's action first. A paralysing
     move of the wild one's (_stuns) leaves the member paralysed: one turn in four its
     use is lost (CANCELLER_PARALYSED: Random() % 4 == 0). `slowed`: the wild one is
-    paralysed itself, and one turn in four does nothing. ->
+    paralysed itself, and one turn in four does nothing; the Pokémon that paralysed it
+    stands in front as this begins. A turn whose action is a switch: the switch is made
+    before any move (SetActionsAndBattlersTurnOrder puts B_ACTION_SWITCH first,
+    src/battle_main.c), then the wild one's move goes at whoever came in. Only a fainted one is
+    replaced between turns, with no move of the wild one's (HandleFaintedMonActions). ->
     ({(HP, max HP, last member that hit, the hits it took part in standing, it fell, it
      is paralysed): share}, [mean uses per step], mean turns, the chance somebody fell)."""
     key = (tuple((sp, lvl, tuple(mvs), mv, until, name) for sp, lvl, mvs, mv, until, name in steps), wild, wlevel, stage, slowed)
@@ -4008,6 +4012,7 @@ def _play_policy(steps, wild, wlevel, stage, trials=4000, slowed=False):
     for _ in range(trials):
         top = E.make_mon(wild, wlevel, ivs_flat=rng.randrange(32), moves=[])["stats"]["hp"]
         hp, prev, stood, fell, ever, mine, numb = top, None, 0, False, False, {}, set()
+        front = "the one that paralysed it" if slowed else None      # who stands in front
         def_iv, spdef_iv = rng.randrange(32), rng.randrange(32)
         wild_speed = _speed_of(rng, wild, wlevel)
         for n, (name, until, me, by_iv, physical, acc, pp, prof) in enumerate(made):
@@ -4024,12 +4029,12 @@ def _play_policy(steps, wild, wlevel, stage, trials=4000, slowed=False):
                 return True
             if prev != name:
                 mine.setdefault(name, me["stats"]["hp"])
-                came_in = prev is not None and not fell
+                switched, front = front is not None, name
                 stood, fell = 0, False
-                if came_in:
+                if switched:                          # the turn goes on the switch, and the wild one moves
                     turns += 1 / trials
                     if struck(): stood += 1
-                    if mine[name] <= 0: prev, fell, ever = name, True, True; continue
+                    if mine[name] <= 0: prev, front, fell, ever = name, None, True, True; continue
             prev, used = name, 0
             my_speed = _speed_of(rng, me["species"], me["level"])
             while not _step_done(until, hp, top) and pp >= cost and used < 60:
@@ -4039,14 +4044,14 @@ def _play_policy(steps, wild, wlevel, stage, trials=4000, slowed=False):
                 picks = rng.choice(known)
                 if E.MOVES[picks]["effect"] == "PROTECT": ahead = False
                 acted = True if ahead else struck(picks)
-                if mine[name] <= 0: fell = ever = True; break
+                if mine[name] <= 0: front, fell, ever = None, True, True; break
                 pp -= cost
                 if acted is not None:
                     used += 1; uses[n] += 1 / trials
                     if not (name in numb and rng.random() < 0.25) and rng.random() < acc: hp = max(1, hp - rng.choice(rolls))
                 if ahead: acted = struck(picks)
                 stood += acted is not None
-                if mine[name] <= 0: fell = ever = True; break
+                if mine[name] <= 0: front, fell, ever = None, True, True; break
                 if until == 0 and used: break
         ends[hp, top, prev, stood, fell, prev in numb] += 1 / trials
         fell_any += ever / trials
@@ -4189,7 +4194,7 @@ def _played_out(hit_by, stat, solo, wild, wlevel, stage, ball, trials):
         slow, plain = (_play_policy(hit_by, wild, wlevel, stage, trials, slowed=x) for x in (True, False))
         th = (1 - f) * sum(sh / odds_of(hp, top, stat[4]) for (hp, top, *_), sh in slow[0].items()) \
             + f * sum(sh / odds_of(hp, top) for (hp, top, *_), sh in plain[0].items())
-        return (th, u + (1 - f) * slow[2] + f * plain[2] + 1, f, (1 - f) * slow[3] + f * plain[3],
+        return (th, u + (1 - f) * slow[2] + f * plain[2], f, (1 - f) * slow[3] + f * plain[3],
                 [(1 - f) * a + f * b for a, b in zip(slow[1], plain[1])])
     ends, uses, tu, fell = _play_policy(hit_by, wild, wlevel, stage, trials) if hit_by \
         else ({(None, None, None, 0, False, False): 1.0}, [], 0.0, 0.0)
@@ -4207,7 +4212,8 @@ def _played_out(hit_by, stat, solo, wild, wlevel, stage, ball, trials):
         t, u, fx = _replay(*stat[:4], wild, wlevel, faced, sorted((pa, px, sh) for (pa, px), sh in odds.items()),
                            trials=max(750, trials * 3 // 4), stood=solo, numb=numb)
         th += t; tu += u; fa += fx
-    tu += 1 if stat and hit_by and not solo else 0
+    # the status user comes in by a switch, a turn, where the last that hit still stands
+    if stat and hit_by and not solo: tu += sum(share for (*_x, down, _numb), share in ends.items() if not down)
     return th, tu, fa, (0.0 if solo or not hit_by else fell), uses
 def _evolved_on(name, de, order, stg):
     """Has the page evolved the form `name` on by section `stg`, or does it in that
