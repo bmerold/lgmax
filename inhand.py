@@ -504,7 +504,8 @@ class Hand:
                 # a fight the route does not place could be in the stretch
                 off = {b["root"] for b in benches if b["stage"] == s and (i is None or b["from"] <= i < b["until"])}
                 for row in sec.get("training") or []:
-                    if row.get("before") != l["id"]: continue
+                    # (a helper outside the six has no ledger: its grind moves none of theirs)
+                    if row.get("before") != l["id"] or row["name"] not in here: continue
                     if here[row["name"]] in off: return None     # it is ground up for this very fight
                     mine.raise_to(here[row["name"]], row["to"]); theirs.raise_to(here[row["name"]], row["to"])
                 fights = {x.get("by") for x in l["steps"]}

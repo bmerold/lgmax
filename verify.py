@@ -5027,7 +5027,8 @@ for run, rows in _packed.items():
             for b in _sec.get("training", []):
                 if b.get("before") == l["id"]:
                     if b["name"] in _away: _bench_bad.append((run, stg, l["enc"], b["name"], "ground up while in the PC"))
-                    for _led in (_own, _less): _led.raise_to(_here[b["name"]], b["to"])
+                    # (a helper outside the six has no place in their ledger)
+                    for _led in (_own, _less) if b["name"] in _here else (): _led.raise_to(_here[b["name"]], b["to"])
             for n, lv in _lv.items():
                 if _less.level(_here[n]) < lv: _bench_bad.append((run, stg, l["enc"], n, "shown above the level it reaches", lv))
                 if lv < l["levels"][n] and n in {x.get("by") for x in l["steps"]}:
