@@ -1589,18 +1589,20 @@ const bestBall = sc => !sc ? null
 /* a compact inline catch line for a species, used on catch/legendary stops */
 /* One run's catches at a stop (compact.py `cb`, from balls.plan_run): [stop, species, ball,
    chance a throw, expected throws, that ball left after, lowest level, highest level, who
-   weakens it | -1, move | -1, times, HP % left, who adds a status | -1, move | -1, status | -1,
+   weakens it | -1, move | -1, expected uses (rounded), HP % left, who adds a status | -1, move | -1, status | -1,
    1 the one more a trade may ask for, balls short, 1 short for money / 0 for no shop yet,
    [who to take out of the PC first, its level, the highest it may be at, 1 one the run
    keeps / 0 the catcher, the PC's town, who to leave there | -1, [level it is raised
    from, to, minutes] | 0, 1 as its Pokédex evolution left it, 1 raised above that, 1 it
-   has learnt more moves than it holds] | 0,
-   [[lowest level, times, HP % left]] where the weakening goes by its level | 0,
+   has learnt more moves than it holds, the move it is raised for | -1] | 0,
+   0 (once the weakening by level; the bar rules hold at every level),
    [% of battles the status user faints in, 1 it surely moves first, turns that are no
    throw, 1 thrown at once, 1 the weakening comes before the status move, 1 the battle
    cannot be had again, [who hits on after the first, move, times] | 0, the catcher that
    found no seat | -1, % of battles a member that weakens it faints in before its last
-   hit, [who to keep in front while the balls are thrown, the actions it stands | -1] | 0]].
+   hit, [who to keep in front while the balls are thrown, the actions it stands | -1] | 0,
+   [[how long the step's move is used: 0 once, 1 until the bar is yellow, 2 until it is
+   red, 3 until it does no more damage; expected uses] per step (at most two)]]].
    The ball is one the bag holds there, and the weakening is what the party in hand (or
    one fetched from the PC) can really do (weaken.py, inhand.py), never an ideal. The
    Master Ball is never one of them: the guide keeps it for Mewtwo. */
@@ -1610,9 +1612,9 @@ const TURN_SECONDS = 5;      // a battle turn (training.SEC_PER_TURN), for a cat
 function catchLine(d, st, name){
   const c = catchRows(d, st).find(c => str(c[1]) === name && !c[15]); if (!c) return "";
   const lv = c[6] === c[7] ? `Lv ${c[6]}` : `Lv ${c[6]}–${c[7]}`, ball = str(c[2]);
-  const f = c[18], bands = c[19];
+  const f = c[18];
   // the catcher (inhand.py): as it is in the PC, and the levels it needs first, said once
-  const grind = f && f[6] ? ` and raise it to Lv ${f[6][1]} first (about ${Math.max(1, f[6][2])} min of grinding; it learns ${str(c[13])} there)` : "";
+  const grind = f && f[6] ? ` and raise it to Lv ${f[6][1]} first (about ${Math.max(1, f[6][2])} min of grinding; it learns ${str(f[10] != null && f[10] !== -1 ? f[10] : c[13])} there)` : "";
   // the moves the fetched one is there to use, where it has learnt more than four (f[9])
   const then0 = c[20] && c[20][6];
   const mustKnow = !f ? [] : [[c[12], c[13]], [c[8], c[9]], then0 ? [then0[0], then0[1]] : [-1, -1]]
@@ -1622,15 +1624,25 @@ function catchLine(d, st, name){
     /^Route/.test(f[4]) ? "on" : "in"} ${prettyMap(f[4])} if it isn't with you (party full? leave ${
     f[5] !== -1 ? str(f[5]) : coreOn() ? "one that isn't in your six" : "one you won't need before the next PC"} there)${grind}${
     f[9] && mustKnow.length ? `; it must still know ${mustKnow.join(" and ")}` : ""}. `;
-  // by the level it turns up at: a low one may not survive the move
-  const band = (b, i) => `Lv ${b[0]}${i + 1 < bands.length ? (bands[i + 1][0] - 1 > b[0] ? `–${bands[i + 1][0] - 1}` : "") : (c[7] > b[0] ? `–${c[7]}` : "")}: ${
-    b[1] ? `${timesWord(b[1])}, to about ${b[2]}% HP` : "not at all, throw at full HP"}`;
   // c[20] (weaken.py): the plan's own figures, by the field map above catchRows
-  const plan = c[20] || [0, 0, 0, 0, 0, 0, 0, -1, 0, 0], who = c[12] === -1 ? "" : str(c[12]), move = c[12] === -1 ? "" : str(c[13]);
-  // plan[6]: a second move that creeps lower after the first ([who, move, times])
-  const then = plan[6] ? `, then ${plan[6][0] === c[8] ? "" : `${str(plan[6][0])} uses `}${str(plan[6][1])} ${timesWord(plan[6][2])}` : "";
-  const hits = c[8] === -1 ? "" : bands ? `${str(c[8])} uses ${str(c[9])} by its level (${bands.map(band).join("; ")})`
-    : `${str(c[8])} uses ${str(c[9])} ${timesWord(c[10])}${then}, to about ${c[11]}% HP`;
+  const plan = c[20] || [0, 0, 0, 0, 0, 0, 0, -1, 0, 0, []], who = c[12] === -1 ? "" : str(c[12]), move = c[12] === -1 ? "" : str(c[13]);
+  // plan[10]: the weakening as the player follows it, [[until, uses]] per step. The foe's
+  // HP bar is all that shows (GetHPBarLevel: yellow at half, red at a fifth), so a step
+  // says when to stop, not how often: 0 once, 1 until yellow, 2 until red, 3 False Swipe
+  // to 1 HP. The second step is plan[6] ([who, move, times]); with the first one's aim it
+  // only stands in for a member that fainted.
+  const about = n => `about ${n < 1.5 ? "1 use" : `${Math.round(n)} uses`}`;
+  const stepText = (whoIx, mv, [until, uses], more) => `${str(whoIx)} uses ${str(mv)} ${
+    until === 0 ? "once"
+    : until === 1 ? `until its HP bar turns yellow, then stops (${about(uses)})`
+    : until === 2 ? `until its HP bar turns red, then stops (${about(uses)}${more ? " more" : ""})`
+    : `until it does no more damage: it is at 1 HP (${about(uses)}${more ? " more" : ""})`}`;
+  const steps = plan[10] || [];
+  const standIn = steps.length > 1 && steps[1][0] === steps[0][0];
+  const then = steps.length < 2 ? ""
+    : standIn ? `; if ${str(c[8])} faints first, ${str(plan[6][0])} goes on with ${str(plan[6][1])} until the bar is ${steps[1][0] === 1 ? "yellow" : "red"}`
+    : `; then ${stepText(plan[6][0], plan[6][1], steps[1], true)}`;
+  const hits = c[8] === -1 || !steps.length ? "" : `${stepText(c[8], c[9], steps[0], false)}${then}, to about ${c[11]}% HP`;
   // a sleep lasts 2-5 turns (STATUS1_SLEEP_TURN) and Yawn works a turn late (Cmd_setyawn)
   const asleep = c[14] !== -1 && str(c[14]) === "sleep", yawn = move === "Yawn";
   const until = asleep ? "" : " until it lands";
@@ -1647,8 +1659,9 @@ function catchLine(d, st, name){
         hits && !plan[4] ? `go on without it (${str(c[8])} still makes its hits)` : "send in anyone"} and throw at the awake odds${
         hits && c[8] === c[12] ? ", from the HP it had got to" : ""} (that is in the count)` : ""}.`;
   // whoever makes the hits may faint before the last: the balls are then thrown from there
-  const falls = hits && plan[8] && !plan[3] ? ` ${plan[6] && plan[6][0] !== c[8] ? "Whoever is hitting" : str(c[8])} faints before the last hit in about ${
-    plan[8]} battle${plan[8] === 1 ? "" : "s"} in 100: if so, hit no more and throw from the HP it is at (that is in the count).` : "";
+  const falls = hits && plan[8] && !plan[3] ? ` ${steps.length > 1 && plan[6][0] !== c[8] ? "One of them" : str(c[8])} faints while hitting in about ${
+    plan[8]} battle${plan[8] === 1 ? "" : "s"} in 100: ${steps.length > 1 && plan[6][0] !== c[8] ? "the other still does its part, and you"
+    : "if so, hit no more and"} throw from the HP it is at (that is in the count).` : "";
   // a long catch: who stands in front while the balls are thrown
   const wall = !plan[9] || plan[3] ? "" : ` While you throw, keep ${str(plan[9][0])} in front${plan[9][1] === -1 ? " (it cannot be hurt here)"
     : ` (it stands about ${plan[9][1]} of its attacks)`}${plan[9][1] === -1 ? "." : "; heal it or switch when it is low. The Potions and Revives a long catch takes are not counted."}`;

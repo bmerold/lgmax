@@ -328,7 +328,8 @@ def _badges(stage):
 
 # effects that do a set amount whatever the stats and the roll (Dragon Rage's 40, Sonic
 # Boom's 20, Night Shade's and Seismic Toss's level): the hits a long catch can count on
-SET_DAMAGE = frozenset({"DRAGON_RAGE", "SONICBOOM", "LEVEL_DAMAGE"})
+# and False Swipe, which cannot faint anything (Cmd_adjustnormaldamage)
+SET_DAMAGE = frozenset({"DRAGON_RAGE", "SONICBOOM", "LEVEL_DAMAGE", "FALSE_SWIPE"})
 
 
 def _fetches(stops, thrown, hand, names):
@@ -370,7 +371,9 @@ def _fetches(stops, thrown, hand, names):
                                   "was": grind[0] if grind else m["level"],
                                   # raised by the player since it was caught, with more moves
                                   # learnt than it holds: the page says which to keep
-                                  "keep": bool(m.get("keep")), "caughtAs": m.get("caughtAs"), **how}},
+                                  "keep": bool(m.get("keep")), "caughtAs": m.get("caughtAs"),
+                                  # the move a raised one is raised for
+                                  "learns": m.get("learns"), **how}},
                         names[name], levels, along + [{**m, "frail": True}], has)))
     # the catcher: over the kept ones' best, what each other candidate adds run-wide, less its grind
     bill, role = {}, {}
@@ -437,7 +440,10 @@ def _seats(stops, states, base, hand):
             if not f: continue
             leave = hand.seat(stage, f["step"], f["until"], named(stage, f["step"], f["until"]) - {f["name"]})
             # (`noSeat`: the page says why a long catch is made without its catcher)
-            if leave is False: row[j] = (name, {**base[(k, j)], "noSeat": f["name"]})
+            # (`withSeat`: what the catch would have taken with it, for the report)
+            if leave is False:
+                row[j] = (name, {**base[(k, j)], "noSeat": f["name"],
+                                 "withSeat": {x: st[x] for x in ("throws", "turns", "steps", "statusBy", "statusMove")}})
             else: row[j] = (name, {**st, "fetch": {**f, "leave": leave}})
     # nobody left in the PC stands in front: the next best wall of the stretch does
     away = [(stage, f["step"], f["until"], f["leave"]) for (stage, _, _), row in zip(stops, states)

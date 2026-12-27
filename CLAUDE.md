@@ -207,13 +207,15 @@ JSON in `data/`. `tour.py` runs before `sections.py`, so `sections.py` may read 
   that lists two forms of a line hands over the one `standin.caught_as` says, for the bill and the
   page alike.
 - **Poké Balls are planned per run, and come before its TMs and stones.** `balls.plan_run` throws
-  under the plan the run has for each catch (`weaken.py`: real moves at real levels, no faint on top
-  rolls against the weakest specimen with full EVs and both badge boosts, priced over the damage
-  rolls with the boosts the stage really has, the wild Pokémon's own HP IV and the ROM's integer
-  odds; a sleep lasts 2-5 turns; the status user and whoever makes the hits may faint and the plan
-  is priced over that (`weaken._chain`, `reach`; verify.py plays the battle out); a move has the PP
-  for its hits, two a use against Pressure; a wild set that flees or heals changes the plan). The
-  hits and the ball are chosen together, per ball. The buys take the money in hand at the marts
+  under the plan the run has for each catch (`weaken.py`: real moves at real levels, used by what the foe's HP
+  bar shows (`GetHPBarLevel`: once, until yellow, until red, or False Swipe to 1 HP; one step or
+  two), a step offered only where its top roll against the weakest specimen, with full EVs and both
+  badge boosts, is under every HP the bar lets it be used at; priced over the damage rolls with the
+  boosts the stage really has, the wild Pokémon's own HP IV and the ROM's integer odds
+  (`weaken._policy`); a sleep lasts 2-5 turns; the status user and whoever hits may faint and the
+  plan is priced over that (`weaken._chain`; verify.py plays the battle out); a move has the PP for
+  its uses, two a use against Pressure; a wild set that flees or heals changes the plan). The
+  weakening and the ball are chosen together, per ball. The buys take the money in hand at the marts
   the walk passes, and `balls.held_for` (the plan's own buys) comes out of `economy.earned`, so
   `budget.py` plans the TMs on what is left. A catch is short only where the run had not the price
   of a ball at the last shop. A scripted battle (the birds, each Snorlax) is `once`: bought for with

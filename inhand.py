@@ -53,6 +53,9 @@ import strip
 import training_cost as TC
 import weaken
 
+# What a catcher is raised for: a status move, or False Swipe (by level: Scyther 16,
+# Cubone 33, Marowak 39, Farfetch'd 46; src/data/pokemon/level_up_learnsets.h)
+RAISED_FOR = frozenset(weaken.STATUS) | {"FALSE_SWIPE"}
 MOVE_SLOTS = 4          # MAX_MON_MOVES: a fifth move asks which to forget
 
 
@@ -222,20 +225,20 @@ class Hand:
 
     def _raise_to(self, m):
         """`m` raised to each level its own level-up list gives it a sleep or paralysis
-        move at (weaken.STATUS), short of the level it would evolve at: [member with
+        move or False Swipe at (RAISED_FOR), short of the level it would evolve at: [member with
         `grind`: (from, to, seconds)]. It then knows what a wild one of that level
         knows: the move just learnt is among the four."""
         sp, out = m["species"], []
         evolves = min((P.evolve_level(sp, ev["to"], ev["param"]) for ev in E.EVOS.get(sp, [])
                        if ev["method"] == "LEVEL"), default=101)
         for lv, mv in E.LEVELUP.get(sp, []):
-            if not m["level"] < lv < evolves or E.MOVES[mv]["effect"] not in weaken.STATUS: continue
+            if not m["level"] < lv < evolves or E.MOVES[mv]["effect"] not in RAISED_FOR: continue
             if mv in m["moves"] or any(c["level"] == lv for c in out): continue
             # what it had, and each move the levels bring: it holds four, so the page
             # says to learn this one (`keep`)
             moves = list(dict.fromkeys([*m["moves"], *learnt(sp, m["level"], lv)]))
             out.append({**m, "level": lv, "top": lv, "moves": moves,
-                        "keep": len(moves) > MOVE_SLOTS,
+                        "keep": len(moves) > MOVE_SLOTS, "learns": E.MOVES[mv]["name"],
                         "grind": (m["level"], lv, TC.grind_seconds(sp, m["level"], lv))})
         return out
 
@@ -378,7 +381,10 @@ class Hand:
         want = self.needed(stage, p, q) | {C.line_root(_NAME[n]) for n in named}
         if len(want) >= SEATS: return False
         here = {C.line_root(t["species"]): t["name"] for t in sec["team"]}
-        spare = [n for r, n in here.items() if r not in want and self._since(stage, p, r)]
+        # (not one the Fly stand-in's plan or a helper's seat already has in the PC for
+        # part of the section: it may not be in the party to leave)
+        away = _may_be_boxed(sec)
+        spare = [n for r, n in here.items() if r not in want and n not in away and self._since(stage, p, r)]
         if not sec.get("approach"): return spare[0] if spare else None
         six = {r for r in here if self.handed.get(r, (-1, 0)) < (stage, q)}
         if len(want | six) < SEATS: return None
