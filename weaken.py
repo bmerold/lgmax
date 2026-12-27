@@ -89,7 +89,11 @@ Revives over a long catch is not counted, and the page says so.
 Not modeled: its own status moves on the user (a paralysed user loses turns) and its
 stat changes (Agility makes no user faster than it was counted), the 1-in-4 turn
 paralysis costs it, a second status user, its own PP (an Articuno has ten Ice Beams and
-Struggles after some 75 actions), the user's Defense badge boosts, a held Berry. Moves
+Struggles after some 75 actions), the user's Defense badge boosts, a held Berry; the PP a turn lost to full paralysis does
+not take (CANCELLER_PARALYSED is part of `attackcanceler`, which ends the move's script before
+`ppreduce`, data/battle_scripts_1.s: `_ordered` charges it, at most 0.2% of a catch's throws);
+the Thunder Badge's 10% on the player's Speed (FLAG_BADGE03_GET in GetWhoStrikesFirst,
+src/battle_main.c: `outruns` goes by the stats alone, about 1% of the throws at most). Moves
 that hit more than once, charge, recharge, recoil or confuse are not used to weaken.
 The advice is per level the wild one turns up at, and per ball: the ROM's odds are
 `catchRate * ballMultiplier / 10 * (3 * maxHP - 2 * hp) / (3 * maxHP)` in integers, then
