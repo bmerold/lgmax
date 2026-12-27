@@ -16,7 +16,8 @@ Spend is the run's real purchases:
     They are the run's own (what its party can do to each catch sets the throws) and
     are paid out of what the TMs and stones leave, at the purchase and at every later
     one (balls.free_money). The exception is the catch an in-game trade needs: its
-    balls are held back before any TM is placed (balls.trade_hold, `earned`).
+    balls are held back before any TM is placed (balls.held_for, `earned`), and so
+    are a legendary bird's.
   - Celadon Dept. Store evolution stones, ¥2100 each (ITEM price in items.json), only
     for the stone evolutions a run fields before the route finds that stone (stones.py;
     Moon Stones are field items, not sold).
@@ -171,10 +172,15 @@ def cash(graph, route, starter, run):
 
 def earned(graph, route, starter, run):
     """[(stage, step, yen)] for celadon.in_hand: what the run is paid, less the money
-    held for the catches its in-game trades need (balls.trade_hold: the trade's Pokémon
-    is needed, a TM is not). The TMs and stones are placed on that; the other Poké Balls
-    take what they leave (ball_plan)."""
-    return cash(graph, route, starter, run) + [(st, i, -yen) for st, i, yen in BALLS.trade_hold(route, run)]
+    held for the catches it must make (`held`: an in-game trade's, a legendary bird's).
+    The TMs and stones are placed on that; the other Poké Balls take what they leave
+    (ball_plan)."""
+    return cash(graph, route, starter, run) + [(st, i, -yen) for st, i, yen in held(graph, route, starter, run)]
+
+
+def held(graph, route, starter, run):
+    """[(stage, step, yen)]: balls.held_for on the run's own money."""
+    return BALLS.held_for(route, run, cash(graph, route, starter, run))
 
 
 @functools.lru_cache(maxsize=1)
@@ -196,7 +202,7 @@ def ball_plan(graph, route, starter, run, six=()):
     (the solve relies on them, budget.py), and no ball buy takes what one of them needs,
     then or later (balls.free_money)."""
     return BALLS.plan(route, run, cash(graph, route, starter, run),
-                      purchases(graph, route, starter, run, six), BALLS.trade_hold(route, run))
+                      purchases(graph, route, starter, run, six), held(graph, route, starter, run))
 
 
 def ball_buys(graph, route, starter, run, six=()):
@@ -372,7 +378,7 @@ def place_purchases(stones, tms, route, paid, run):
     def left(point):
         return celadon.in_hand(paid, point) - sum(yen for at, yen in made if at <= point)
 
-    # money held on the way (`paid`'s payments out: the trades' catches, balls.trade_hold)
+    # money held on the way (`paid`'s payments out: the catches the run must make, balls.held_for)
     # is spent at its own step: a copy bought at or before one must leave it there
     holds = sorted((st, i) for st, i, yen in paid if yen < 0)
 
@@ -441,11 +447,11 @@ def build(graph, route, avail, sections, core, tm_supply):
         """The money left at each purchase is the purse's: less the Poké Balls bought by
         then (they are placed after the TMs and stones, so place_purchases has not seen them)."""
         buys = ball_buys(graph, route, starter, run, six)
-        held = BALLS.trade_hold(route, run)
+        kept = held(graph, route, starter, run)
         for row in bill[0] + bill[1]:
             for at in row["at"]:
-                # the money held for a trade's catch is in those buys: not taken off twice
-                at[4] += (sum(yen for st, i, yen in held if (st, i) < (at[0], at[1]))
+                # the money held for a catch is in those buys: not taken off twice
+                at[4] += (sum(yen for st, i, yen in kept if (st, i) < (at[0], at[1]))
                           - sum(b["yen"] for b in buys if (b["stage"], b["step"]) <= (at[0], at[1])))
         return bill
     bought = {m: {s: with_balls(b, s, sections[m][s]) for s, b in per.items()} for m, per in bought.items()}

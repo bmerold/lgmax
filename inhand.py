@@ -21,15 +21,20 @@ sure:
     * caught: anything else a catch stop of the route has handed over (of a line the
       run raises, only a second one caught), as it was caught:
       any level its table gives, knowing what a wild one of every such level knows
-      (GiveBoxMonInitialMoveset, src/pokemon.c), so it needs no training. One the
-      guide then evolves for the Pokédex, or an in-game trade asks for, is left out:
-      the PC may not hold it in that form any more.
+      (GiveBoxMonInitialMoveset, src/pokemon.c), so it needs no training. One an
+      in-game trade asks for is left out: the PC may not hold it any more. One the
+      guide evolves for the Pokédex is in the PC in the form and at the level that
+      left it (`_dex_form`): a Pokémon the run raised anyway;
+    * raised: any of the caught ones, levelled up to where it learns a sleep or
+      paralysis move by itself (`_raise_to`): the catcher. The levels are a grind the
+      catch line states and the plan pays for (training_cost.grind_seconds, the time
+      the Train stops are billed from).
     A Pokémon is fetched at the last PC the walk passes before the catch and stays
     until the next one. In that stretch the party needs a free seat (`Hand.seat`): at
     most five lines may be wanted there, to fight, lead the wild battles, use a field
     move (strip.uses) or be named by a catch line, and the one left in the PC is none
     of them. What the fetched one can stand in the battle is weaken.py's business: it
-    is planned as frail, every turn it faces the wild Pokémon awake counted.
+    may faint, and the plan is priced over the chance.
 
 Others ride along too (an old catch nobody put away, next section's member taken out
 early); the party lines know them and this rule does not, so they are never named.
@@ -45,6 +50,8 @@ import progression as P
 import route_order as R
 import standin
 import strip
+import training_cost as TC
+import weaken
 
 SEATS = standin.PARTY_SIZE
 _MOVE = {v["name"]: k for k, v in E.MOVES.items()}
@@ -178,6 +185,37 @@ class Hand:
         return {"species": _NAME[name], "name": name, "level": lo, "top": hi,
                 "moves": _wild_moves(_NAME[name], lo, hi)}
 
+    def _dex_form(self, name, stage):
+        """(species const, level, evolved) of the one caught as `name`, as `stage` starts:
+        the Pokédex evolutions the sections before it make (`dexEvos`: from, to, how) take
+        it up its line, and a "level it to N" leaves it at N."""
+        sp, level, cur = _NAME[name], self.caught[name][0][2], name
+        for st in self.order:
+            # where in its section an evolution is made is the page's business: not this one's
+            if st >= stage: break
+            rows = list(self.run[st].get("dexEvos") or [])
+            while (row := next((r for r in rows if r["from"] == cur), None)):
+                rows.remove(row)
+                cur, sp = row["to"], _NAME[row["to"]]
+                to = re.search(r"level it to (\d+)", row.get("how") or "")
+                if to: level = max(level, int(to[1]))
+        return sp, level, cur != name
+
+    def _raise_to(self, m):
+        """`m` raised to each level its own level-up list gives it a sleep or paralysis
+        move at (weaken.STATUS), short of the level it would evolve at: [member with
+        `grind`: (from, to, seconds)]. It then knows what a wild one of that level
+        knows: the move just learnt is among the four."""
+        sp, out = m["species"], []
+        evolves = min((P.evolve_level(sp, ev["to"], ev["param"]) for ev in E.EVOS.get(sp, [])
+                       if ev["method"] == "LEVEL"), default=101)
+        for lv, mv in E.LEVELUP.get(sp, []):
+            if not m["level"] < lv < evolves or E.MOVES[mv]["effect"] not in weaken.STATUS: continue
+            if mv in m["moves"] or any(c["level"] == lv for c in out): continue
+            out.append({**m, "level": lv, "top": lv, "moves": E.default_moveset(sp, lv),
+                        "grind": (m["level"], lv, TC.grind_seconds(sp, m["level"], lv))})
+        return out
+
     def _kept(self):
         """Line roots the run keeps around besides whatever it is fielding: every
         section's party, the field-move helpers, the Fly stand-in."""
@@ -283,6 +321,7 @@ class Hand:
             if self.handed.get(root, (-1, 0)) >= (stage, p): continue
             m = self._last_fielded(root, stage)
             if m: out.append((m, True, how))
+        wanted = {E.SPECIES[want]["name"] for _sp, want, *_ in P.INGAME_TRADES}
         for name, stops in sorted(self.caught.items()):
             root = C.line_root(_NAME[name])
             # of a line the run raises, the first caught is the raised one: only a second is as caught
@@ -290,7 +329,17 @@ class Hand:
             # nor one that shares its name with a member here: the line could not say which
             if len(stops) <= nth or stops[nth][:2] >= (stage, p) or name in here.values(): continue
             m = self._as_caught(name, nth)
-            if m and m["moves"]: out.append((m, False, how))
+            if not m and not nth and name not in wanted:
+                # evolved for the Pokédex: the run raised it, and it is in the PC as that left it
+                sp, level, evolved = self._dex_form(name, stage)
+                form = E.SPECIES[sp]["name"]
+                if evolved and form not in wanted and form not in here.values() \
+                        and not any(form == o["name"] for o, _, _ in out):
+                    m = {"species": sp, "name": form, "level": level, "top": level,
+                         "moves": E.default_moveset(sp, level), "role": True}
+            if not m or not m["moves"]: continue
+            out.append((m, False, how))
+            out += [(r, False, how) for r in self._raise_to(m)]
         return out
 
     def seat(self, stage, p, q, named):

@@ -1601,34 +1601,52 @@ const bestBall = sc => !sc ? null
    Master Ball is never one of them: the guide keeps it for Mewtwo. */
 const catchRows = (d, st) => { const at = st ? secStops(d).indexOf(st) : -1; return ((d && d.cb) || []).filter(c => c[0] === at); };
 const timesWord = n => ["", "once", "twice"][n] || `${n} times`;
+const TURN_SECONDS = 5;      // a battle turn (training.SEC_PER_TURN), for a catch's time
 function catchLine(d, st, name){
   const c = catchRows(d, st).find(c => str(c[1]) === name && !c[15]); if (!c) return "";
   const lv = c[6] === c[7] ? `Lv ${c[6]}` : `Lv ${c[6]}–${c[7]}`, ball = str(c[2]);
   const f = c[18], bands = c[19];
-  const fetch = !f ? "" : `first take ${str(f[0])} (Lv ${f[1]}${f[2] > f[1] ? `–${f[2]}` : ""}${f[3] ? "" : ", just as you caught it"}) out of the PC ${
+  // the catcher (inhand.py): as it is in the PC, and the levels it needs first, said once
+  const grind = f && f[6] ? ` and raise it to Lv ${f[6][1]} first (about ${Math.max(1, f[6][2])} min of grinding; it learns ${str(c[13])} there)` : "";
+  const fetch = !f ? "" : `first take ${str(f[0])} (Lv ${f[1]}${f[2] > f[1] ? `–${f[2]}` : ""}${
+    f[3] || f[6] ? "" : f[8] ? ", as you raised it" : f[7] ? ", as you evolved it for the Pokédex" : ", just as you caught it"}) out of the PC ${
     /^Route/.test(f[4]) ? "on" : "in"} ${prettyMap(f[4])} if it isn't with you (party full? leave ${
-    f[5] !== -1 ? str(f[5]) : coreOn() ? "one that isn't in your six" : "one you won't need before the next PC"} there). `;
+    f[5] !== -1 ? str(f[5]) : coreOn() ? "one that isn't in your six" : "one you won't need before the next PC"} there)${grind}. `;
   // by the level it turns up at: a low one may not survive the move
   const band = (b, i) => `Lv ${b[0]}${i + 1 < bands.length ? (bands[i + 1][0] - 1 > b[0] ? `–${bands[i + 1][0] - 1}` : "") : (c[7] > b[0] ? `–${c[7]}` : "")}: ${
     b[1] ? `${timesWord(b[1])}, to about ${b[2]}% HP` : "not at all, throw at full HP"}`;
-  const plan = c[20] || [0, 0, 0, 0, 0];
+  // c[20] (weaken.py): [% of battles the status user faints in, 1 it moves first, turns
+  // that are no throw, 1 thrown at once, 1 the hits come before the status move, 1 its
+  // balls are bought before the TMs, a second weakening move or 0, the catcher that
+  // found no seat or -1]
+  const plan = c[20] || [0, 0, 0, 0, 0, 0, 0, -1], who = c[12] === -1 ? "" : str(c[12]), move = c[12] === -1 ? "" : str(c[13]);
+  // plan[6]: a second move that creeps lower after the first ([who, move, times])
+  const then = plan[6] ? `, then ${plan[6][0] === c[8] ? "" : `${str(plan[6][0])} uses `}${str(plan[6][1])} ${timesWord(plan[6][2])}` : "";
   const hits = c[8] === -1 ? "" : bands ? `${str(c[8])} uses ${str(c[9])} by its level (${bands.map(band).join("; ")})`
-    : `${str(c[8])} uses ${str(c[9])} ${timesWord(c[10])}, to about ${c[11]}% HP`;
-  // a sleep lasts 2-5 turns (STATUS1_SLEEP_TURN) and Yawn works a turn late (Cmd_setyawn):
-  // the line says how often its user can stand to use it (c[20], weaken.py)
-  const asleep = str(c[14]) === "sleep", yawn = c[13] !== -1 && str(c[13]) === "Yawn";
-  const lasts = !asleep ? "" : ` (${yawn ? "it falls asleep at the end of the next turn, and " : "it "}sleeps for a few turns only${plan[0] > 1
-    ? `: use it again when it wakes, ${timesWord(plan[0])} in all at most` : `: use it once, which is all ${str(c[12])} can stand`}; after that throw at it awake)`;
-  const use = c[12] === -1 ? "" : `${str(c[12])} and use ${str(c[13])}${lasts}`;
+    : `${str(c[8])} uses ${str(c[9])} ${timesWord(c[10])}${then}, to about ${c[11]}% HP`;
+  // a sleep lasts 2-5 turns (STATUS1_SLEEP_TURN) and Yawn works a turn late (Cmd_setyawn)
+  const asleep = c[14] !== -1 && str(c[14]) === "sleep", yawn = move === "Yawn";
+  const until = asleep ? "" : " until it lands";
   const hit = plan[3] ? "throw at once, at full HP: it can end the battle with its first move"
-    : c[12] === -1 ? hits || "throw at full HP (nothing your party has is sure to leave it standing, or it heals itself)"
-    : !hits ? `lead with ${use}`
-    : plan[4] ? `${hits}; then ${c[8] === c[12] ? `use ${str(c[13])}${lasts}` : `switch to ${use}`}`
-    : `lead with ${use}; ${asleep ? "while it sleeps" : "then"} ${hits}`;
-  const status = "";
+    : !who ? hits || "throw at full HP (nothing your party has is sure to leave it standing, or it heals itself)"
+    : !hits ? `lead with ${who} and use ${move}${until}`
+    : plan[4] ? `${hits}; then ${c[8] === c[12] ? `use ${move}${until}` : `switch to ${who} and use ${move}${until}`}`
+    : `lead with ${who} and use ${move}${until}; then switch to ${str(c[8])}: ${hits}`;
+  // what the status user is in for, and what to do about it
+  const after = !who || plan[3] ? "" : ` ${asleep
+      ? `Throw while it sleeps${yawn ? " (it falls asleep at the end of the turn after Yawn)" : ""}; a sleep lasts a few turns only, so when it wakes use ${move} again.`
+      : "Then throw: paralysis lasts the whole battle."} ${who} ${plan[1] ? "moves first" : "moves second, so it takes a hit before each use"}${
+      plan[0] ? ` and faints in about ${plan[0]} battle${plan[0] === 1 ? "" : "s"} in 100: if it does, send in anyone and keep throwing at the awake odds (that is in the count)` : ""}.`;
   // a scripted battle (Snorlax, the birds) can't be had again, and no move is safe from a critical hit
-  const save = st && str(st[0]) === "event" && c[8] !== -1 ? ". Save first: a critical hit can still faint it, and it does not come back" : "";
-  return `${lv}: ${fetch}${hit}${status}. ${ball}s: ~${oddsPct(c[3])} a throw, about ${Math.max(1, Math.round(c[4]))}${save}`;
+  const once = st && str(st[0]) === "event";
+  const save = once && c[8] !== -1 ? " Save first: a critical hit can still faint it, and it does not come back." : "";
+  // a long catch made awake because the catcher had no seat: say so, it is in the count
+  const alone = plan[7] !== -1 && plan[7] != null && !who
+    ? ` ${str(plan[7])} could paralyse or put it to sleep, but every seat is needed between the two Pokémon Centers here, so it is caught awake (that is in the count).` : "";
+  const n = Math.max(1, Math.round(c[4])), turns = Math.round(c[4] + plan[2]);
+  const time = n >= 15 ? `, about ${turns} turns (${Math.max(1, Math.round(turns * TURN_SECONDS / 60))} min)` : "";
+  const cap = s => s[0].toUpperCase() + s.slice(1);
+  return `${lv}: ${fetch}${fetch ? cap(hit) : hit}.${after}${alone} ${ball}s: ~${oddsPct(c[3])} a throw, about ${n}${time}.${save}`.replace(/\.$/, "");
 }
 /* the catch lines of a stop, and what the bag holds after it; `cards`: the species have
    their own cards with their lines (Play's wildBand), so only the bag's are wanted */

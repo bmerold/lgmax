@@ -946,13 +946,17 @@ def main():
         # -1, the status or -1, 1 the one more a trade may ask for, balls the bag is short,
         # 1 short because the money did not reach at the last shop / 0 no shop before,
         # [who to take out of the PC for it first, its level, the highest level it may be
-        # at, 1 one the run keeps / 0 the catch helper as caught, the PC's town map, who of
-        # the party to leave there if it is full or -1 for anyone not needed] or 0
-        # (inhand.Hand.fetch), [[lowest level, times, HP % left]] where the weakening
-        # differs by the level it turns up at or 0, [times the status move is used at most,
-        # wild actions that asks its user to stand through, how many it survives, 1 thrown
-        # at once because the wild one can end the battle, 1 the weakening comes before the
-        # status move]]:
+        # at, 1 one the run keeps / 0 the catcher, the PC's town map, who of the party to
+        # leave there if it is full or -1 for anyone not needed, [level it is raised from,
+        # to, minutes of grinding] where this line is the one that raises it or 0, 1 it is
+        # in the PC as its Pokédex evolution left it, 1 it was raised above the level it
+        # was caught or evolved at] or 0 (inhand.Hand.fetch), [[lowest level, times, HP %
+        # left]] where the weakening differs by the level it turns up at or 0, [% of
+        # battles the status user faints in, 1 it surely moves first, expected turns that
+        # are no throw, 1 thrown at once because the wild one can end the battle, 1 the
+        # weakening comes before the status move, 1 its balls are held before the TMs, [who
+        # weakens it further after the first, with which move, how many times] or 0, the
+        # catcher that had no seat between the two PCs or -1]]:
         # one run's catches outside the Safari Zone, in the order the bag pays for them
         # (balls.plan_run). The weakening is what the party in hand can do (weaken.py); the
         # chance is one in the expected throws of the whole plan (a sleep lasts 2-5 turns),
@@ -970,9 +974,14 @@ def main():
                  1 if lack and any((x["stage"], x["step"]) <= (c["stage"], c["step"]) and x["ball"] in balls.BETTER[c["ball"]]
                                    for x in ball_plan["broke"]) else 0,
                  [S(f["name"]), f["level"], f["top"], 1 if f["kept"] else 0, f["town"],
-                  S(f["leave"]) if f["leave"] else -1] if (f := c.get("fetch")) else 0,
+                  S(f["leave"]) if f["leave"] else -1,
+                  [f["grind"][0], f["grind"][1], round(f["grind"][2] / 60)] if f["grind"] else 0,
+                  1 if f["role"] and not f["kept"] else 0, 1 if f["level"] > f["was"] else 0] if (f := c.get("fetch")) else 0,
                  [[lo, n, round(hp * 100)] for lo, n, hp in c["bands"]] if len(c["bands"]) > 1 else 0,
-                 [c["tries"], c["stand"], c["survives"], 1 if c["now"] else 0, 1 if c["hitsFirst"] else 0]])
+                 [round(c["faint"] * 100), 1 if c["first"] else 0, round(c["turns"], 1),
+                  1 if c["now"] else 0, 1 if c["hitsFirst"] else 0, c.get("funded", 0),
+                  [S(t["by"]), S(t["move"]), t["hits"]] if (t := c["then"]) else 0,
+                  S(c["noSeat"]) if c.get("noSeat") else -1]])
         # the app finds a purchase by its stop, like every other line
         place = functools.lru_cache(maxsize=None)(lambda s: stop_places(rows[str(s)], s))
         for p in purchases:
@@ -1114,17 +1123,19 @@ def main():
          "move still helps, if its stop on your route names one. Save first: it is "
          "gone if it faints."),
         ("SPECIES_ARTICUNO", 50, "Seafoam Islands B4F",
-         "Catch rate 3: the odds double at half HP or less and not before, and a "
-         "sleep lasts only two to five turns. Its stop on your route says who gets "
-         "it there. Poké Balls are the cheapest way at any catch rate: an Ultra Ball "
-         "costs six times as much for twice the odds. Save first."),
+         "Catch rate 3: the odds double at half HP or less and not before. Paralysis "
+         "lasts the whole battle and has to land once; a sleep lasts two to five "
+         "turns and its user has to live to renew it. Its stop on your route says "
+         "who gets it to half, who the catcher is and how often that one faints. "
+         "The money for its Poké Balls is set aside before your TMs. Save first."),
         ("SPECIES_ZAPDOS", 50, "Power Plant",
          "Catch rate 3: the odds double at half HP or less and not before. Its stop "
-         "on your route says who gets it there; its Drill Peck hits hard. Save first."),
+         "on your route says who gets it there and who the catcher is; its Drill "
+         "Peck hits hard, and a Detect turn makes a status move fail. Save first."),
         ("SPECIES_MOLTRES", 50, "Mt. Ember summit (Sevii Islands)",
          "Catch rate 3: the odds double at half HP or less and not before. Its Fire "
-         "Spin keeps whoever is out from switching, so one Pokémon does all the "
-         "weakening. Save first."),
+         "Spin can keep whoever is out from switching for a few turns: throw until "
+         "it lets go. Its stop on your route names the catcher. Save first."),
         ("SPECIES_MEWTWO", 70, "Cerulean Cave B1F",
          "Catch rate 3 at L70 — the hardest catch in the game, and past the end of "
          "this route. The guide keeps the Master Ball from Silph Co.'s President "
