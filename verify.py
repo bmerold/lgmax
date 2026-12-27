@@ -3284,43 +3284,54 @@ check("every run pays for its Poké Balls, TMs and stones out of one purse, in r
 check("the purse replay sees a purchase made before the money for it is earned",
       _purse_low([(0, 0, 3000), (2, 5, 500)], [(2, 5, 3200)]) == -200
       and _purse_low([(0, 0, 3000), (2, 5, 500)], [(2, 6, 3200), (1, 0, 300)]) == 0)
-# What is left of a scripted battle after it, read from the map's own script: followed from
-# its `setwildbattle` with the outcome given, taking the B_OUTCOME branches, for the flags it
-# sets; it is there again if the map's ON_TRANSITION then clears its hide flag (`call_if_unset`
-# on a flag still unset). A lost battle never comes back to the script
-# (CB2_EndScriptedWildBattle, src/battle_setup.c), so it sets only what was set before it.
-_SCRIPTS = {}
-def _script(map_name):
-    """{label: [its lines]} of a map's scripts.inc and the shared static-Pokemon scripts."""
-    if map_name not in _SCRIPTS:
-        blocks, cur = {}, None
-        for f in (f"data/maps/{map_name}/scripts.inc", "data/scripts/static_pokemon.inc"):
-            for ln in open(os.path.join(_PF, f)):
-                ln = ln.split("@")[0].strip()
-                if ln.endswith("::"): cur = blocks.setdefault(ln[:-2], [])
-                elif ln and cur is not None: cur.append(ln.replace(",", " ").split())
-        _SCRIPTS[map_name] = blocks
-    return _SCRIPTS[map_name]
+# Is a scripted Pokémon on its map again after its battle? It is while the hide flag of its
+# object (map.json) is unset, so the map's own scripts are run for the flags they leave: from
+# its `setwildbattle` on, with the battle ending as given; ON_RESUME as the field comes back,
+# before the script goes on; then ON_TRANSITION, as the map is entered again. `removeobject`
+# sets the object's flag (RemoveObjectEventByLocalIdAndMap, src/event_object_movement.c). A
+# lost battle never comes back to either (CB2_EndScriptedWildBattle, src/battle_setup.c, goes
+# to the white out), so it leaves only what was set before it.
+def _map_scripts(map_name):
+    """({label: [its lines]} of a map's scripts.inc and the shared static-Pokémon scripts,
+    {script: the hide flag of the object that runs it})."""
+    blocks, cur = {}, None
+    for f in (f"data/maps/{map_name}/scripts.inc", "data/scripts/static_pokemon.inc"):
+        for ln in open(os.path.join(_PF, f)):
+            ln = ln.split("@")[0].strip()
+            if ln.endswith("::"): cur = blocks.setdefault(ln[:-2], [])
+            elif ln and cur is not None: cur.append(ln.replace(",", " ").split())
+    objects = json.load(open(os.path.join(_PF, f"data/maps/{map_name}/map.json")))["object_events"]
+    return blocks, {o["script"]: o["flag"] for o in objects if o.get("flag", "0") != "0"}
 
 def _there_again(map_name, species, outcome):
     """Is the scripted `species` of this map there again after its battle ended so? None
-    where the map has no such battle."""
-    blocks = _script(map_name)
-    body = next((b for b in blocks.values() if ["setwildbattle", species] in [x[:2] for x in b]), None)
-    if body is None: return None
-    flags, i = set(), 0
-    while i < len(body):
-        op = body[i]; i += 1
-        if op[0] == "setflag": flags.add(op[1])
-        elif op[0] == "clearflag": flags.discard(op[1])
-        elif op[0] == "waitstate" and outcome == "B_OUTCOME_LOST": break
-        elif op[0] == "goto_if_eq" and op[2] == outcome or op[0] == "goto" and op[1] in blocks: body, i = blocks[op[-1]], 0
-        elif op[0] == "end": break
-    # (its battle's flags carry its own name: a map can show others too)
-    mine = species.split("_", 1)[1]
-    shown = [x for name, b in blocks.items() if name.endswith("_OnTransition") for x in b if x[0] == "call_if_unset"]
-    return any(x[1] not in flags and any(y[0] == "clearflag" and y[1].startswith("FLAG_HIDE") and mine in y[1]
-                                         for y in blocks.get(x[2], [])) for x in shown)
+    where the map has no such battle, or no flag hides it."""
+    blocks, hides = _map_scripts(map_name)
+    label = next((n for n, b in blocks.items() if ["setwildbattle", species] in [x[:2] for x in b]), None)
+    if label is None or label not in hides: return None
+    flags = set()
+    def run(body):
+        """Follow a script to its end; False where the battle in it is lost."""
+        for op in body:
+            if op[0] == "setflag": flags.add(op[1])
+            elif op[0] == "clearflag": flags.discard(op[1])
+            elif op[0] == "removeobject" and op[1] == "VAR_LAST_TALKED": flags.add(hides[label])
+            elif op[0] == "dowildbattle" or op[:2] == ["special", "StartLegendaryBattle"]:
+                if outcome == "B_OUTCOME_LOST": return False
+                for n, b in blocks.items():
+                    if n.endswith("_OnResume"): run(b)
+            elif op[0] in ("call_if_set", "call_if_unset"):
+                if (op[1] in flags) == (op[0] == "call_if_set"): run(blocks.get(op[2], []))
+            elif op[0] in ("goto_if_eq", "goto_if_ne") and op[2].startswith("B_OUTCOME"):
+                if (op[2] == outcome) == (op[0] == "goto_if_eq"): return run(blocks.get(op[3], []))
+            elif op[0] == "goto": return run(blocks.get(op[1], []))
+            elif op[0] in ("end", "return"): break
+        return True
+    fight = blocks[label]
+    run(fight[next(i for i, x in enumerate(fight) if x[:2] == ["setwildbattle", species]):])
+    for n, b in blocks.items():
+        if n.endswith("_OnTransition"): run(b)
+    return hides[label] not in flags
 
 # A scripted battle is one chance (`setwildbattle`: the legendary birds, and each Snorlax).
 # Each is marked (`once`: 1 gone however it ends, 2 there again after a run), is bought for
