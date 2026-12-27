@@ -1627,6 +1627,9 @@ const POCKET_YEN = 1000;     // what a Poké Ball buy for catches that can wait 
    [it, 0] on the Poké Balls that follow them): bought with money no TM or stone needs. */
 const ultrasFor = s => !(s[19] && s[19][7] && s[19][7][1]) ? ""
   : ` Keep the ${s[19][7][1]} Ultra Balls for ${esc(str(s[19][7][0]))} and throw them first there: no TM, stone or other catch needs this money.`;
+/* what a bird's buy ([4]: [who, how often in 100 the balls are enough, 1: there again after a
+   run]) says for the other times */
+const birdAgain = s => ` If the balls run out, run from ${esc(str(s[19][4][0]))}, buy more and come back: it is there again at full HP.`;
 const onlyUltras = s => !!(s[19][7] && s[19][7][1]) && s[19][2].length === 1;
 const inBattles = n => `about ${n} battle${n === 1 ? "" : "s"} in 100`;
 /* One catch as the player does it: {lead, steps, notes} in plain words, or null. A catch
@@ -1699,7 +1702,7 @@ function catchParts(d, st, name){
   const mix = plan[17] || 0;
   const throws = mix ? `your ${mix[0]} Ultra Balls first (${oddsPct(mix[2])} a throw)${
       mix[1] ? `, then Poké Balls (${oddsPct(mix[3])} a throw; have ${mix[1]} with you)` : ""}. Expect about ${n} throws in all${
-      drawn ? `, about ${Math.max(1, Math.round(drawn[0][1]))} of them with Ultra Balls` : ""}${time}${mix[1] ? "" : `. Those Ultra Balls alone catch it about ${mix[5]} times in 100`}`
+      drawn && mix[1] ? `, about ${Math.max(1, Math.round(drawn[0][1]))} of them with Ultra Balls` : ""}${time}${mix[1] ? "" : `. Those Ultra Balls alone catch it about ${mix[5]} times in 100`}`
     : `${nBalls}${which} (${oddsPct(c[3])} a throw)${time}`;
   // a long catch: who stands in front while the balls are thrown
   const wall = !plan[9] || plan[3] ? "" : plan[9][1] === -1 ? ` Keep ${str(plan[9][0])} in front while you throw: it cannot be hurt here.`
@@ -3933,8 +3936,9 @@ function rtRow(s, n, st, d, sid){
         : kind === "mart" && s[19] ? `<span class="note">${esc(str(s[19][0]))} · ${yen(s[19][1])}</span>
           <div class="rt-fly">${s[19][6] ? `This leaves ${yen(s[19][6])} for Potions and Antidotes: the catches up to the next shop are expected to take about ${s[19][3]} more, and those Pokémon can wait.`
             : s[19][3] ? `All the money you have here buys: the catches up to the next shop are expected to take about ${s[19][3]} more.`
-            : onlyUltras(s) ? "" : "Enough for the catches up to the next shop that sells them."}${!s[19][4] ? ""
-            : s[19][3] ? ` (The plan wanted a reserve for ${esc(str(s[19][4][0]))} too: enough to catch it ${s[19][4][1]} times in 100, not just on an average day.)`
+            : onlyUltras(s) ? "" : "About what the catches up to the next shop that sells them are expected to take."}${!s[19][4] ? ""
+            : s[19][3] ? ` (${s[19][4][2] ? `That may leave you short for ${esc(str(s[19][4][0]))}.${birdAgain(s)}` : `The plan wanted a reserve for ${esc(str(s[19][4][0]))} too: enough to catch it ${s[19][4][1]} times in 100, not just on an average day.`})`
+            : s[19][4][2] ? ` ${s[19][7] ? "With your Ultra Balls, that" : "That"} is enough to catch ${esc(str(s[19][4][0]))} about ${s[19][4][1]} times in 100.${birdAgain(s)}`
             : ` That counts a reserve for ${esc(str(s[19][4][0]))}: enough${s[19][7] ? ", after your Ultra Balls," : ""} to catch it ${s[19][4][1]} times in 100, not just on an average day.`}${ultrasFor(s)}</div>`
         : kind === "hidden" ? `<span class="note" title="hidden items have no sprite — they're there from the start of the game">invisible — face the pinned tile, press A</span>` : ""}
       ${str(s[12] || "") ? `<div class="stop-note">⚠ ${esc(str(s[12]))}</div>` : ""}

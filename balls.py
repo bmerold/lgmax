@@ -38,9 +38,10 @@ passes a mart when a stop's path enters the mart's town (the map its door leads 
 At each such pass the plan buys what the catches will throw up to the next pass, in a
 later section, that sells the same ball, minus what the bag holds, rounded up: one trip
 to the counter a section, not one a stop. A one-chance catch (`setting`'s `once`: a
-scripted battle, gone for good if it is won, and Snorlax's if it is run from) of LONG throws or more is
-bought for with a reserve (`stock`): the average runs out more than one time in three,
-and its balls are kept in the bag for it. The balls come first: a buy may take all the
+scripted battle, gone for good if it is won, and Snorlax's if it is run from) of LONG throws or more has
+its balls kept in the bag for it, never fewer than its average (`stock`). A Snorlax gets a
+reserve over that: the average runs out more than one time in three. A bird is there again
+after a run, so it gets about the average (BIRDS_SURE). The balls come first: a buy may take all the
 money in hand, and what the plan spends is held back from the run's TMs and stones
 (`held_for`, economy.earned), which the solve plans on the rest. A buy the money in hand
 did not reach is listed (`broke`). A catch reached with the bag short is a shortfall: no
@@ -83,10 +84,16 @@ FETCH_TURNS = 12             # a PC visit to take one Pokémon out, in battle tu
 SHORT_YEN = 10_000           # per throw the bag can't cover: no saving is worth running out
 weaken.TURN_YEN = TURN_YEN
 # A catch of LONG throws or more can't be topped up from a shop (the birds are days from
-# one): the bag holds enough for it this often, not just the average (`stock`). SURE is for
-# one that is gone however its battle ends (Snorlax), BIRDS_SURE for the legendary birds.
+# one): the bag holds enough for it this often (`stock`). SURE is for one that is gone
+# however its battle ends (Snorlax), so it is over the average.
 LONG, SURE = 20, 0.85
-BIRDS_SURE = 0.85
+# The legendary birds get about their average, the owner's choice. One you run from is there
+# again: only a knock-out or a catch sets its FLAG_FOUGHT_<bird>, and with that unset the map's
+# ON_TRANSITION clears the flag that hides it (scripts.inc of SeafoamIslands_B4F, PowerPlant
+# and MtEmber_Summit). So running short costs a trip to a shop, not the bird, and the reserve's
+# money goes to TMs. `stock` never holds less than the average, and 0.63 is about how often the
+# average is enough: 1 - 1/e, for many throws at a small chance each.
+BIRDS_SURE = 0.63
 # What a pass leaves in the purse where the balls are for catches that can be made any
 # day: two Potions and four Antidotes (src/data/items.h: 300 and 100 each), the least a
 # walk through Viridian Forest or Mt. Moon wants. The Poké Balls of a catch that can't
@@ -646,8 +653,8 @@ def setting(route, hand):
         reach.append([b for b in BALLS if b in seen])
     # One chance: a scripted battle (`setwildbattle`). There is one of each: a Snorlax is
     # gone after its battle however it ends, a bird if it is knocked out (BIRDS), and there
-    # is no shop near one to go on from after running. So it is bought for with a reserve
-    # (`stock`, `sure_of`) and its balls are kept in the bag for it.
+    # is no shop near one to go on from after running. So its balls are kept in the bag for
+    # it, enough to catch it `sure_of` of the time (`stock`).
     once = {(k, j) for k, (stage, _, s) in enumerate(stops) for j, (n, trade) in enumerate(thrown[k])
             if s["kind"] == "event" and not trade and stage in hand.run}
     # A plan that fetches a catcher counts on having caught it: the catch that hands it

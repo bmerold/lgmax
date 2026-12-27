@@ -3910,6 +3910,9 @@ for run, rows in _packed.items():
                         (["Moltres", b["count"]] for b in _bs if b["ball"] == "Ultra" and b.get("ultras")),
                         next((["Moltres", 0] for b in _bs if b["ball"] == "Poke" and b.get("sure") == "Moltres"
                               and any(c.get("mix") for c in _ball_plans[run]["catches"])), 0))
+                    # whose balls it holds, how often they are enough, and if it is there again after a run
+                    or (x[19][4] and [_pool[x[19][4][0]], *x[19][4][1:]]) != next(
+                        ([b["sure"], round(100 * _BALLS.sure_of(b["sure"])), int(b["sure"] in _BALLS.BIRDS)] for b in _bs if b.get("sure")), 0)
                     or [[_pool[b], n, y] for b, n, y in x[19][2]] != [[_BALLS.NAME[b["ball"]], b["count"], b["yen"]] for b in _bs]
                     or _pool[x[1]] != _BALLS.what(_bs)):
                 _mart_bad.append((run, stg, j, _pool[x[1]]))

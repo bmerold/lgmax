@@ -476,7 +476,8 @@ def main():
         #  presses, train, mart]
         # mart (slot 19): 0, or on a Mart stop (balls.py) [shop name, yen, [[ball name,
         # count, yen], ...], balls more the catches ahead want than the money buys,
-        # [the one-chance catch the buy holds a reserve for, how sure in %] or 0, the
+        # [the one-chance catch whose balls the buy holds, how often in 100 they are
+        # enough, 1 if it is there again after a run (a bird)] or 0, the
         # section it is in, the pocket money a cut buy leaves, [the bird thrown at with
         # Ultra Balls first, how many of them are bought here (0: the Poké Balls that follow
         # them)] or 0] -- one run's Poké Ball buy, made where the walk to the next
@@ -518,8 +519,8 @@ def main():
                  s["train"][2] or 0]
                 if s.get("train") else 0,
                 [S(s["mart"][0]), s["mart"][1], [[S(b), n, yen] for b, n, yen in s["mart"][2]], s["mart"][3],
-                 # the long catch this buy holds a reserve for, and how sure that makes it (balls.sure_of)
-                 [S(s["mart"][4]), round(balls.sure_of(s["mart"][4]) * 100)] if s["mart"][4] else 0, s["mart"][5], s["mart"][6],
+                 # the long catch this buy holds the balls of, how often they are enough (balls.sure_of), and if it can be had again
+                 [S(s["mart"][4]), round(balls.sure_of(s["mart"][4]) * 100), 1 if s["mart"][4] in balls.BIRDS else 0] if s["mart"][4] else 0, s["mart"][5], s["mart"][6],
                  [S(s["mart"][7][0]), s["mart"][7][1]] if s["mart"][7] else 0]
                 if s.get("mart") else 0]
 
@@ -1229,20 +1230,22 @@ def main():
          "five turns and its user has to live to renew it. Its stop on your route says "
          "who gets it to half and, where your run can bring one, who paralyses it or "
          "puts it to sleep and how often that one faints. "
-         "The money for its Poké Balls is set aside before your TMs. Save first: "
-         "it is gone if it faints. If you run, it is back once you leave and return."),
+         "The money for its Poké Balls is set aside before your TMs: about what it takes on "
+         "average. Save first: it is gone if it faints. If the balls run out, run, buy more "
+         "and come back: it is there again at full HP."),
         ("SPECIES_ZAPDOS", 50, "Power Plant",
          "Catch rate 3: a Poké Ball's odds double at half HP or less and not before. "
          "Its stop on your route says who gets it there and, where your run can bring "
          "one, who paralyses it or puts it to sleep; its Drill Peck hits hard, and a Detect turn makes a status move fail. Save first: "
-         "it is gone if it faints. If you run, it is back once you leave and return."),
+         "it is gone if it faints. If the balls run out, run, buy more and come back: it is "
+         "there again at full HP."),
         ("SPECIES_MOLTRES", 50, "Mt. Ember summit (Sevii Islands)",
          "Catch rate 3: a Poké Ball's odds double at half HP or less and not before, "
          "and an Ultra Ball's rise again at a quarter. Its Fire Spin can keep whoever is out from switching or running for a few turns: "
          "throw until it lets go. Its stop on your route says who weakens it and, where "
          "your run can bring one, who paralyses it or puts it to sleep. Save "
-         "first: it is gone if it faints. If you run, it is back once you leave and "
-         "return."),
+         "first: it is gone if it faints. If the balls run out, run, buy more and come "
+         "back: it is there again at full HP."),
         ("SPECIES_MEWTWO", 70, "Cerulean Cave B1F",
          "Catch rate 3 at L70 — the hardest catch in the game, and past the end of "
          "this route. The guide keeps the Master Ball from Silph Co.'s President "

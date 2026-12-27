@@ -231,8 +231,9 @@ JSON in `data/`. `tour.py` runs before `sections.py`, so `sections.py` may read 
   trade's or such a catch's balls are kept back only from the last shop before it, so the first
   catches of the game are not left short. A catcher evolved for the Pokédex is in the form the page's rows give
   it (`stones.dex_rows`: a stone evolution waits for its stone), not the solve's `dexEvos`. A scripted battle (the birds, each Snorlax) is `once`: bought for with
-  a reserve over the endings its weakening really has, not its average (`balls.stock`, `missed`), and its
-  balls kept for it. The birds' reserve is `balls.BIRDS_SURE`, Snorlax's `balls.SURE`. A Snorlax is gone
+  enough balls over the endings its weakening really has (`balls.stock`, `missed`), and its balls kept
+  for it. A Snorlax gets a reserve (`balls.SURE`, 85 times in 100), a bird about its average
+  (`balls.BIRDS_SURE`, 63), the owner's choice, since running short costs only a trip. A Snorlax is gone
   however its battle ends (`once` 1); a bird is lost only if it is knocked out, and is there again at full
   HP after a run, once the area is left and entered again (`once` 2). verify.py reads which from the map's
   script.
@@ -241,7 +242,7 @@ JSON in `data/`. `tour.py` runs before `sections.py`, so `sections.py` may read 
   thrown on the route (`balls.RESERVED`). One owner's rule stands outside that choice: Moltres
   is thrown at with Ultra Balls first (`balls.ULTRAS_FOR`), as many as the money left over after
   every TM, stone and other ball buys, and Poké Balls after them, those already in the
-  bag first, the two holding the reserve together (none bought where the Ultra Balls hold it alone). `balls.with_ultras` adds it after the TMs are placed, so it is never in `held_for`. Who can weaken is `inhand.py`'s answer, which must stay
+  bag first, the two together enough for `BIRDS_SURE` (no Poké Balls bought where the Ultra Balls hold it alone). `balls.with_ultras` adds it after the TMs are placed, so it is never in `held_for`. Who can weaken is `inhand.py`'s answer, which must stay
   computable before the party lines exist (the money is settled in `economy.py`, the lines are
   written in `compact.py`): the section's team where it is surely along, the Fly stand-in, and
   one fetched from the PC between two PCs where that pays for the visit: a kept Pokémon, or a
