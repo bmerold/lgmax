@@ -93,6 +93,10 @@ LONG, SURE = 20, 0.85
 POCKET_YEN = 2 * E.ITEMS["ITEM_POTION"]["price"] + 4 * E.ITEMS["ITEM_ANTIDOTE"]["price"]
 RESERVED = "Mewtwo"          # the one Master Ball is kept for it (Cerulean Cave, after the League)
 OAK_BALLS = 5
+# (Oak has five more for a player who comes back to the lab after the Route 22 rival with
+# no Poké Ball left in the bag: PlayerOutOfBalls -> GivePlayerMoreBalls, `checkitem
+# ITEM_POKE_BALL` and VAR_MAP_SCENE_ROUTE22 >= 2, PalletTown_ProfessorOaksLab scripts.inc.
+# The route is not in Pallet again before it has passed three shops, so none are counted.)
 OAK_STOP = "Deliver the Parcel — Pokédex from Oak"
 MASTER_STOP = "Master Ball from the President"
 # ViridianCity_Mart scripts.inc: the clerk only says "say hi to Oak" while the Parcel is
@@ -283,9 +287,11 @@ def cost(n, ball):
 _HANDED, _PLANS = {}, {}
 KEPT_PLANS = 4               # plans cached: each holds its run, so the cache must stay small
 def reset_caches():
-    """Forget what was worked out under one run's solve (budget.settle calls this first):
-    `_handed` reads progression.full_availability(), which follows the trade mode and the
-    run's commitments, and `_PLANS` holds whole runs. What a catch costs a given party
+    """Forget what was worked out under one run's solve (budget.settle calls this first).
+    `_PLANS` holds whole runs, so it must not outlive them. `_handed` is the same for
+    every run of a route (standin.handed_over places each line at the first stop that
+    lists it, whoever the run keeps); it goes too, since a route object may be another's
+    by its id. What a catch costs a given party
     (weaken._advise and below) is a pure function of its arguments and is kept: it is
     most of a plan's time, and the budget's rounds ask for the same catches again."""
     _HANDED.clear(); _PLANS.clear()
@@ -431,6 +437,39 @@ def _fetches(stops, thrown, hand, names):
             row.append((name, st))
         out.append(row)
     return _seats(stops, out, base, hand)
+
+
+# From this chance of fainting, or this many balls thrown with one member in front, the
+# player's party is not fit for the next trainer without a heal, and the line says so.
+HURT, HURT_THROWS = 0.25, 20
+
+
+def heal_after(route, catch, team):
+    """What the party needs after a catch that costs it (`team`: the names the section
+    fights with): None, or {who: the member likely
+    down or worn out, before: the next trainer's stop, town, steps}. `town` is the
+    Pokémon Center the walk passes before that trainer (steps 0), else the last town with
+    one, `steps` tiles there and back (pc_walk.walk_back). The section's fights are
+    solved with the party as its last heal left it, so a fighter this catch costs has to
+    be healed first. No trainer left in the section: the next one opens with its heal."""
+    import sections
+    stage = catch["stage"]
+    steps = next(st["steps"] for st in route["stages"] if st["stage"] == stage)
+    then = catch.get("then") or {}
+    who = next((n for n, p in ((catch["by"], catch["byFaint"]), (then.get("by"), catch["byFaint"]),
+                               (catch["statusBy"], catch["faint"])) if n in team and p >= HURT), None) \
+        or (catch["wall"] if catch["throws"] >= HURT_THROWS and catch["wall"] in team else None)
+    if not who: return None
+    i = catch["step"]
+    at = next((j for j in range(i + 1, len(steps)) if steps[j]["kind"] == "trainer"), None)
+    if at is None: return None
+    out = {"who": who, "before": steps[at]["what"]}
+    passed = next((pc for j in range(i + 1, at + 1) if (pc := sections.pc_on_walk(steps[j]))), None)
+    if passed: return {**out, "town": passed[0], "steps": 0}
+    walked = [(st["stage"], j, s) for st in route["stages"] for j, s in enumerate(st["steps"])]
+    before = [s for st, j, s in walked if (st, j) <= (stage, i)]
+    back = pc_walk.walk_back(before, sections.pc_on_walk, any(s.get("fly") for s in before))
+    return {**out, "town": back[1], "steps": back[0]} if back else None
 
 
 def used_by(catch, name):

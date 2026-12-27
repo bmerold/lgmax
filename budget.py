@@ -231,9 +231,8 @@ def settle(solve, label, starter, six=()):
     _IN["six"] = six
     O.set_store(None)
     # A run's ball plan is asked for on every budget round (economy.earned). What it
-    # caches by the route alone was worked out under the last run's trade mode and
-    # commitments: forget it here, where each run's solve begins (a core option makes
-    # its own Eevee, fossil and Dojo choice inside one worker). sections.py's
+    # keeps are whole runs, looked up by identity: forget the last solve's here, where
+    # each run's begins (one worker settles several core options in a row). sections.py's
     # reset_solve_caches is not the place: league_sets.py hashes that file.
     EC.BALLS.reset_caches()
     left_out, uses = {}, {}

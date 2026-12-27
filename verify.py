@@ -3082,8 +3082,40 @@ def _purse_low(cash, spends):
         have += -_yen if _out == 0 else _yen
         low = min(low, have)
     return low
+# What each shop sells, read here from the maps' own scripts and not from balls.py: a
+# `pokemart <list>` command and the `.2byte ITEM_*` lines under that label. A shop opens
+# late or sells more later by a flag its script reads: Viridian's clerk hands over the
+# Parcel first (VAR_MAP_SCENE_VIRIDIAN_CITY_MART), Two Island's stalls add Ultra Balls
+# after Lostelle (TwoIsland_EventScript_SetShopStateAfterLostelleRescue).
+_PF = os.environ.get("LGMAX_POKEFIRERED", os.path.expanduser("~/pokefirered"))
+_BALL_ITEMS = {"ITEM_POKE_BALL": "Poke", "ITEM_GREAT_BALL": "Great", "ITEM_ULTRA_BALL": "Ultra"}
+def _shop_lists(mart):
+    """[{balls}] of every list a map's clerks open, in the script's order."""
+    src = open(f"{_PF}/data/maps/{mart}/scripts.inc").read()
+    out = []
+    for label in dict.fromkeys(re.findall(r"^\s*pokemart (\w+)", src, re.M)):
+        body = re.split(r"^\w+::?", src.split(f"{label}::", 1)[1], maxsplit=1, flags=re.M)[0]
+        out.append({_BALL_ITEMS[i] for i in re.findall(r"\.2byte (ITEM_\w+)", body) if i in _BALL_ITEMS})
+    return out
+_BALL_YEN = {_BALL_ITEMS[i["itemId"]]: i["price"] for i in json.load(open(f"{_PF}/src/data/items.json"))["items"] if i.get("itemId") in _BALL_ITEMS}
+def _shop_town(mart):
+    """The outdoor map its door leads out to (a floor of Celadon's store through its 1F)."""
+    if os.path.exists(f"{_PF}/data/maps/{mart}/map.json") and "_" not in mart: return mart
+    return mart.split("_")[0] if mart != "IndigoPlateau_PokemonCenter_1F" else "IndigoPlateau_Exterior"
+def _sold_at(mart, before):
+    """The balls a shop sells once the stops named in `before` are done."""
+    lists = _shop_lists(mart)
+    if mart == "ViridianCity_Mart" and not any(w.startswith("Deliver the Parcel") for w in before): return set()
+    if mart == "TwoIsland" and not any("Lostelle" in w for w in before): return lists[0]
+    return set().union(*lists)
 for _k, _plan in _ball_plans.items():
     for _b in _plan["buys"]:
+        _there = _stops[(_b["stage"], _b["step"])]
+        _maps = {p[0] for p in _there["path"]} | {_there["map"]}
+        if not {_b["mart"], _shop_town(_b["mart"])} & _maps \
+                or _b["ball"] not in _sold_at(_b["mart"], [_stops[k]["what"] for k in _order if k < (_b["stage"], _b["step"])]) \
+                or _b["yen"] != _b["count"] * _BALL_YEN[_b["ball"]]:
+            _bad_buy.append((_k, _b["stage"], _b["step"], _b["mart"], _b["ball"], "by the shop's own script"))
         _town, _sold = _BALLS.marts()[_b["mart"]]
         _s = _stops[(_b["stage"], _b["step"])]
         _here = _BALLS._passes(_s)
@@ -4091,6 +4123,29 @@ _caught_at = collections.defaultdict(list)
 for (_stg, _i), _x in sorted(_stops.items()):
     if _x["kind"] == "catch" or _BALLS._catches(_x):
         for _n in _x.get("species", []): _caught_at[re.sub(r" \(\d+%\)$", "", _n)].append((_stg, _i))
+# A section's fights are solved with a party as its last heal left it. A catch likely to
+# cost it a member (a faint chance of a quarter, or 20 throws with one in front) says to
+# heal before the next trainer, at the Center the walk passes or the last town's.
+_heal_said = collections.Counter()
+def _needs_heal(c, sec, stg):
+    """[who, the next trainer, the town to heal in] the line of catch `c` must name, or 0."""
+    names, then = {t["name"] for t in sec["team"]}, c["then"] or {}
+    who = next((n for n, p in ((c["by"], c["byFaint"]), (then.get("by"), c["byFaint"]), (c["statusBy"], c["faint"]))
+                if n in names and p >= 0.25), None)
+    if not who and c["wall"] in names and c["throws"] >= 20: who = c["wall"]
+    steps = _steps_of[stg]
+    after = [j for j in range(c["step"] + 1, len(steps)) if steps[j]["kind"] == "trainer"]
+    if not who or not after: return 0
+    town = [_SEC.pc_on_walk(steps[j]) for j in range(c["step"] + 1, after[0] + 1)]
+    town = next((t[0] for t in town if t), None)
+    _heal_said[town is not None] += 1
+    if town: return [who, steps[after[0]]["what"], town]
+    # the last place with a PC the route was in, a route's own Center aside
+    for st, j in sorted((k for k in _stops if k <= (stg, c["step"])), reverse=True):
+        for p in reversed(_stops[st, j]["path"]):
+            pc = not p[0].startswith("Route") and _SEC.pc_on_walk({**_stops[st, j], "fly": None, "path": [p]})
+            if pc: return [who, steps[after[0]]["what"], pc[0]]
+    return 0
 for run, rows in _packed.items():
     _mine = collections.defaultdict(list)
     for _c in _ball_plans[run]["catches"]: _mine[_c["stage"]].append(_c)
@@ -4130,6 +4185,7 @@ for run, rows in _packed.items():
                         [[_BALLS.NAME[b], round(n, 1)] for b, n in _c["used"].items()] if len(_c["used"]) > 1 else 0) \
                     or bool(_l[20][12]) != (_c["ball"] != "Poke" and not any(
                         b["ball"] == _c["ball"] and (b["stage"], b["step"]) <= (_c["stage"], _c["step"]) for b in _ball_plans[run]["buys"])) \
+                    or (_l[20][13] and [_pool[_l[20][13][0]], _pool[_l[20][13][1]], _pool[_l[20][13][2]]]) != _needs_heal(_c, _sec, int(stg)) \
                     or [_l[20][8], _l[20][9] and [_pool[_l[20][9][0]], _l[20][9][1]]] != [
                         round(_c["byFaint"] * 100), [_c["wall"], _c["wallStands"]] if _c["wall"] else 0] \
                     or (_c["wall"] and (_c["wall"] not in _team or not _in_hand(C.line_root(_team[_c["wall"]]["species"])))) \
@@ -4361,6 +4417,8 @@ for run, rows in _packed.items():
             if _l[8] == -1 and (_l[10] or _l[11] != 100): _cb_bad.append((run, stg, _c["species"], "weakened by nobody"))
 check("every catch line is the plan's, and names only moves of Pokémon the run has in hand there that cannot faint the catch at any level it turns up at",
       _cb_seen > 0 and _steps_seen > 0 and not _cb_bad, f"{_cb_seen} lines, {_steps_seen} steps at a level, {len(_cb_bad)}: {_cb_bad[:4]}")
+check("a catch likely to cost the section a fighter says to heal before the next trainer, and where",
+      sum(_heal_said.values()) > 0 and not any(b[-1] == "not the plan's" for b in _cb_bad), f"{_heal_said[True]} on the way, {_heal_said[False]} back to the last town")
 check("a Pokémon fetched from the PC for a catch is one the route has handed over by that PC, knows its move at the level given, and has a seat the section does not need",
       _fetch_seen > 0 and not _fetch_bad, f"{_fetch_seen} fetched, {_kept_seen} told which move to keep, {_waits_seen} in the form a stone evolution still waits in, {len(_fetch_bad)}: {_fetch_bad[:4]}")
 # The catch planner on its own, with made-up parties: a sleep is worth a few throws, not

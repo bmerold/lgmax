@@ -999,7 +999,9 @@ def main():
         # step of the weakening], [[ball, throws] in the order thrown] where the bag
         # runs out of the first and goes on with a better one or 0, 1 the ball thrown is
         # one the bag holds only from pickups (no shop sold it to the run by then) / 2
-        # and it is thrown because no Poké Ball is left / 0]]:
+        # and it is thrown because no Poké Ball is left / 0, [who is likely down or worn
+        # out after it, the next trainer, the town to heal in before that one, 0 where the
+        # walk passes its Center or the minutes there and back] or 0 (balls.heal_after)]]:
         # one run's catches outside the Safari Zone, in the order the bag pays for them
         # (balls.plan_run). The weakening is what the party in hand can do (weaken.py); the
         # chance is one in the expected throws of the whole plan (a sleep lasts 2-5 turns),
@@ -1034,7 +1036,9 @@ def main():
                   [[S(balls.NAME[b]), round(n, 1)] for b, n in c["used"].items()] if len(c["used"]) > 1 else 0,
                   0 if any(b["ball"] == c["ball"] and (b["stage"], b["step"]) <= (c["stage"], c["step"])
                            for b in ball_plan["buys"]) or c["ball"] == "Poke"
-                  else 2 if c["want"] != c["ball"] else 1]])
+                  else 2 if c["want"] != c["ball"] else 1,
+                  [S(h["who"]), S(h["before"]), S(h["town"]), h["steps"] and max(1, round(h["steps"] * balls.pc_walk.SEC_PER_STEP / 60))]
+                  if (h := balls.heal_after(route, c, {t["name"] for t in (solved.get(c["stage"]) or solved.get(str(c["stage"])))["team"]})) else 0]])
         # the app finds a purchase by its stop, like every other line
         place = functools.lru_cache(maxsize=None)(lambda s: stop_places(rows[str(s)], s))
         for p in purchases:

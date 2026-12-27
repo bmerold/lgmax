@@ -1606,7 +1606,10 @@ const bestBall = sc => !sc ? null
    found no seat | -1, % of battles a member that weakens it faints in before its last
    hit, [who to keep in front while the balls are thrown, the actions it stands | -1] | 0,
    [[how long the step's move is used: 0 once, 1 until the bar is yellow, 2 until it is
-   red, 3 until it does no more damage; expected uses] per step (at most two)]]].
+   red, 3 until it does no more damage; expected uses] per step (at most two)],
+   [[ball, throws]] in the order thrown | 0, the ball is one only picked up (1, or 2 for
+   want of Poké Balls) | 0, [who is likely down or worn out after it, the next trainer,
+   the town to heal in first, minutes there and back / 0 on the way] | 0]].
    The ball is one the bag holds there, and the weakening is what the party in hand (or
    one fetched from the PC) can really do (weaken.py, inhand.py), never an ideal. The
    Master Ball is never one of them: the guide keeps it for Mewtwo. */
@@ -1695,6 +1698,11 @@ function catchParts(d, st, name){
   // a long catch made awake because the catcher had no seat: say so
   if (plan[7] !== -1 && plan[7] != null && !who)
     notes.push(`${str(plan[7])} could paralyse it or put it to sleep, but every seat in your party is needed between the two Pokémon Centers here, so it is caught awake. ${counted}`);
+  // a fighter this catch is likely to cost: the section's next fights count on it healed (balls.heal_after)
+  const heal = plan[13] || 0;
+  if (heal) notes.push(`Heal before the next trainer (${str(heal[1])}): ${str(heal[0])} is likely to be down or low after this. ${heal[3]
+    ? `No Pokémon Center is on the way, so go back to the one in ${prettyMap(str(heal[2]))} (about ${heal[3]} min there and back), or use a Revive and Potions.`
+    : `Your walk passes the Pokémon Center in ${prettyMap(str(heal[2]))}.`}`);
   if (plan[3]) return {lead: `${lv}: throw at once, at full HP: it can end the battle with its first move. ${cap(throws)}.`, steps: [], notes};
   // nothing to prepare, or one thing: a single line
   const simple = !once && !f && !(who && hits) && n < 15;
@@ -1746,8 +1754,10 @@ function ballLines(d, st, cards){
         ? "you have only the ones you found, and no shop on the way has sold them yet" : money
         ? "your money did not reach for more at the last shop" : "no shop is open before here"}, so ${gone
         ? "save first, and reset if the balls run out: this battle cannot be had again"
-        : `if they do, come back for ${new Set(cs.map(c => c[1])).size > 1 ? "them" : "it"} later: ${
-          new Set(cs.map(c => c[1])).size > 1 ? "they are" : "it is"} found here any time`}.`; })];
+        // (no later stop buys for a second visit: balls.plan_run counts only the catches ahead)
+        : `if they do, leave ${new Set(cs.map(c => c[1])).size > 1 ? "them" : "it"} for now: ${
+          new Set(cs.map(c => c[1])).size > 1 ? "they are" : "it is"} found here any time. The guide does not buy balls for a second visit, so set aside about ${
+          Math.ceil(cs.reduce((n, c) => n + c[16], 0))} more if you want ${new Set(cs.map(c => c[1])).size > 1 ? "them" : "it"}`}.`; })];
 }
 /* The money model: each run's income by stage vs the run's real purchases. */
 let ECON = _vd().economy || {};
