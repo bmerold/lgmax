@@ -724,9 +724,10 @@ def main():
             # be taught its attacks first. One the ball plan fetches is used for the moves
             # it has at that level, and is never sent to fight: the row says that instead.
             if note and STONE_WARN.search(note) and catcher.get(root):
-                (mv, lv), *more = catcher[root].items()
+                mvs, lv = sorted(catcher[root]), min(catcher[root].values())
                 note = STONE_WARN.sub(f": the guide only uses this one to catch others, at Lv {lv} with "
-                                      + " and ".join([mv] + [m for m, _ in more]) + ", so it needs no other move first", note)
+                                      + ", ".join(mvs[:-1]) + (" and " if mvs[1:] else "") + mvs[-1]
+                                      + ", so it needs no other move first", note)
             return " ".join(x for x in [note] + [
                 f"Keep {mv} when it asks which move to forget: the guide catches {wild} with it."
                 for mv, (wild, at) in ks.items() if stage <= at] if x) or None
