@@ -14,7 +14,8 @@ sure:
       from the first PC after it where that is in this section (a catch that finds six
       along goes to the PC, GiveMonToPlayer, src/pokemon.c), less anyone the section's
       annotations may put in the PC (the Fly stand-in's seat, a field-move helper's);
-    * the Fly stand-in (standin.py) once it has joined, unless it is put back.
+    * the Fly stand-in (standin.py) once it has joined, unless it is put back;
+    * the starter from the start, fielded or not, until the party fills up.
   in the PC, to fetch (`Hand.fetch`)
     * kept: every other Pokémon the run raises or uses: a member of another section's
       party, a field-move helper, the stand-in. A member is as its last section left it;
@@ -59,6 +60,9 @@ import weaken
 # What a catcher is raised for: a status move, or False Swipe (by level: Scyther 16,
 # Cubone 33, Marowak 39, Farfetch'd 46; src/data/pokemon/level_up_learnsets.h)
 RAISED_FOR = frozenset(weaken.STATUS) | {"FALSE_SWIPE"}
+# The starter is given at Lv 5 (PalletTown_ProfessorOaksLab scripts.inc, givemon) and the
+# lab's rival fight, a Lv 5 starter's experience, takes it to 6.
+GIVEN_AT, STARTER_LEVEL = 5, 6
 MOVE_SLOTS = 4          # MAX_MON_MOVES: a fifth move asks which to forget
 
 
@@ -72,14 +76,19 @@ _MOVE = {v["name"]: k for k, v in E.MOVES.items()}
 _NAME = {v["name"]: k for k, v in E.SPECIES.items()}
 
 
-def _known(member, prev, level):
+def _known(member, prev, level, fought=0, picked_up=None):
     """Move consts a section's member surely knows at a stop inside the section: what
-    it knew last section, and its own level-up moves up to `level`. A TM the section
-    teaches may not be taught yet, so it waits for the next section."""
+    it knew last section, its own level-up moves up to `level` (a pre-evolution's too:
+    "Lv 15 (Magikarp)"), and the TMs and HMs the section teaches, once it has `fought`:
+    the trainers met since the section began, or since it joined. The section's first
+    fight is solved, and shown on its tile, with those moves, so they are taught by then;
+    one whose TM the section itself picks up (`picked_up`: {move: the trainers met
+    before it}, the section's moveJoins) from the first fight after that."""
     out = []
     for mv in member["moves"]:
-        lv = re.fullmatch(r"Lv (\d+)", mv.get("src") or "")
-        if mv["name"] in prev or mv.get("src") == "start" or (lv and int(lv[1]) <= level):
+        lv = re.match(r"Lv (\d+)", mv.get("src") or "")
+        if mv["name"] in prev or mv.get("src") == "start" or (lv and int(lv[1]) <= level) \
+                or (re.match(r"TM|HM", mv.get("src") or "") and fought > (picked_up or {}).get(mv["name"], 0)):
             out.append(_MOVE[mv["name"]])
     return out
 
@@ -158,6 +167,7 @@ class Hand:
         self.gone = {r["from"] for rows in self.dex.values() for r in rows}
         self.gone |= {E.SPECIES[want]["name"] for _sp, want, *_ in P.INGAME_TRADES}
         self.kept = self._kept()
+        self.starter = "SPECIES_" + next(iter(self.run.values()))["starter"].upper()
 
     # ---- in the party
     def _since(self, stage, i, root):
@@ -179,10 +189,31 @@ class Hand:
             root = C.line_root(t["species"])
             if t["name"] in boxed or not self._since(stage, i, root): continue
             level = levels.get(t["name"], t["level"])
+            at = self.handed.get(root, (-1, 0))
+            met = lambda upto: sum(s["kind"] == "trainer" for s in self.steps[stage][:upto])
+            # (one that joins mid-section is taught by its own first fight)
+            fought = met(i) if at[0] != stage or met(i) > met(at[1]) else 0
             out.append({"species": t["species"], "name": t["name"], "level": level,
-                        "moves": _known(t, prev.get(root, ()), level)})
+                        "moves": _known(t, prev.get(root, ()), level, fought, sec.get("moveJoins"))})
+        if not any(C.line_root(m["species"]) == C.line_root(self.starter) for m in out):
+            s = self._starter(stage, i)
+            if s: out.append(s)
         bird = self._bird(stage, i)
         return out + ([bird] if bird and all(m["name"] != bird["name"] for m in out) else [])
+
+    def _starter(self, stage, i):
+        """The starter in a section that does not field it, while the party has never
+        been full: at most five others handed over by then, so nobody has had to go to
+        the PC (GiveMonToPlayer, src/pokemon.c). It knows what it was given with, at the
+        level the first rival fight leaves it: it may be up to the section's by now.
+        (One that fought past that fight has moves and levels this does not know.)"""
+        root = C.line_root(self.starter)
+        if any(C.line_root(t["species"]) == root for s in self.order if 0 < s <= stage for t in self.run[s]["team"]): return None
+        got = {n for n, ats in self.caught.items() for at in ats if at[:2] < (stage, i)}
+        others = {r for r, at in self.handed.items() if (0, 0) <= at < (stage, i)} - {root}
+        if len(got | {n for n in others if n not in {C.line_root(_NAME[g]) for g in got}}) >= SEATS: return None
+        return {"species": self.starter, "name": E.SPECIES[self.starter]["name"], "level": STARTER_LEVEL,
+                "top": max(STARTER_LEVEL, self.run[stage]["level"]), "moves": list(E.default_moveset(self.starter, GIVEN_AT))}
 
     def _bird(self, stage, i):
         """The Fly stand-in, where it is along and the section does not field it."""
@@ -264,6 +295,10 @@ class Hand:
             bird = (sec.get("standIn") or {}).get("bird")
             if bird: out.add(C.line_root(bird["species"]))
         return out
+
+    def is_raised(self, name):
+        """Does the run raise the first one it catches of this name's line?"""
+        return C.line_root(_NAME[name]) in self.kept
 
     def spare_gone(self, name, asked, trade):
         """Has the run no spare to hand over at an in-game trade (at `trade`: (stage,

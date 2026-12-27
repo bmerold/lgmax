@@ -209,18 +209,24 @@ JSON in `data/`. `tour.py` runs before `sections.py`, so `sections.py` may read 
 - **Poké Balls are planned per run, and come before its TMs and stones.** `balls.plan_run` throws
   under the plan the run has for each catch (`weaken.py`: real moves at real levels, used by what the foe's HP
   bar shows (`GetHPBarLevel`: once, until yellow, until red, or False Swipe to 1 HP; one step or
-  two), a step offered only where its top roll against the weakest specimen, with full EVs and both
-  badge boosts, is under every HP the bar lets it be used at; priced over the damage rolls with the
+  two), a step offered only where its top roll against the weakest specimen, with full EVs and the
+  stage's badge boosts, is under every HP the bar lets it be used at (where nobody has one and
+  another can be met, a single hit that knocks it out at most `RISK_MAX` of the time, with the
+  re-find priced: `weaken._risked`); priced over the damage rolls with the
   boosts the stage really has, the wild Pokémon's own HP IV, the spread of its defense IV and the
   ROM's integer odds (`weaken._policy`); a wild one's paralysing move on whoever stands in front, and
   a paralysed wild one's lost turns, are priced; a sleep lasts 2-5 turns; the status user and whoever hits may faint and the
   plan is priced over that (`weaken._chain`; verify.py plays the battle out); a move has the PP for
-  its uses, two a use against Pressure; a wild set that flees or heals changes the plan). The
+  its uses, two a use against Pressure; a wild set that flees is thrown at at once, and one that heals is weakened again each time
+  its bar fills up, never with a status: `weaken._mending`). Who moves first goes by Speed
+  (`outruns`), but a Protect goes before either. The
   weakening and the ball are chosen together, per ball. The buys take the money in hand at the marts
   the walk passes, and `balls.held_for` (the plan's own buys) comes out of `economy.earned`, so
   `budget.py` plans the TMs on what is left. A catch is short only where the run had not the price
   of a ball at the last shop, over `balls.POCKET_YEN` (kept for Potions and Antidotes) where the
-  catch can be made any day. A catcher evolved for the Pokédex is in the form the page's rows give
+  catch can be made any day; one whose Pokémon a later catch fetches (`feeds`) takes everything. A
+  trade's or such a catch's balls are kept back only from the last shop before it, so the first
+  catches of the game are not left short. A catcher evolved for the Pokédex is in the form the page's rows give
   it (`stones.dex_rows`: a stone evolution waits for its stone), not the solve's `dexEvos`. A scripted battle (the birds, each Snorlax) is `once`: bought for with
   a reserve (`balls.SURE`), its balls kept for it, and worded as a battle that cannot be had again.
   Each buy is a Mart stop (stop slot 19, like a Train stop: no route step), each catch a `cb` row.

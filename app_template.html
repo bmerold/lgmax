@@ -1609,7 +1609,10 @@ const bestBall = sc => !sc ? null
    red, 3 until it does no more damage; expected uses] per step (at most two)],
    [[ball, throws]] in the order thrown | 0, the ball is one only picked up (1, or 2 for
    want of Poké Balls) | 0, [who is likely down or worn out after it, the next trainer,
-   the town to heal in first, minutes there and back / 0 on the way] | 0]].
+   the town to heal in first, minutes there and back / 0 on the way] | 0, 1 the wild one
+   heals itself: weaken it again each time its bar fills up | 0, the chance in 100 that
+   the one hit knocks it out (nobody has a safe one) | 0, [[ball, how many]] found on the
+   way and thrown at nothing else: throw them here first | 0]].
    The ball is one the bag holds there, and the weakening is what the party in hand (or
    one fetched from the PC) can really do (weaken.py, inhand.py), never an ideal. The
    Master Ball is never one of them: the guide keeps it for Mewtwo. */
@@ -1626,7 +1629,7 @@ function catchParts(d, st, name){
   const lv = c[6] === c[7] ? `Lv ${c[6]}` : `Lv ${c[6]}–${c[7]}`, ball = str(c[2]);
   const f = c[18];
   // c[20] (weaken.py): the plan's own figures, by the field map above catchRows
-  const plan = c[20] || [0, 0, 0, 0, 0, 0, 0, -1, 0, 0, [], 0, 0];
+  const plan = c[20] || [0, 0, 0, 0, 0, 0, 0, -1, 0, 0, [], 0, 0, 0, 0, 0, 0];
   const who = c[12] === -1 ? "" : str(c[12]), move = c[12] === -1 ? "" : str(c[13]);
   const then0 = plan[6], steps = plan[10] || [], hitter = c[8] === -1 ? "" : str(c[8]);
   const cap = s => s[0].toUpperCase() + s.slice(1);
@@ -1660,6 +1663,9 @@ function catchParts(d, st, name){
     // the bar says where it stands after "until yellow" or "until red"; a mean HP there
     // counts the battles where the hitter fell first, and reads above the bar's colour
     steps[steps.length - 1][0] === 0 ? ` That leaves it at about ${c[11]}% HP.` : ""}`;
+  // one that heals (Rest: Snorlax) is weakened again, not once: plan[14] (weaken._mending)
+  const again = plan[14] ? ` It heals itself: each time its bar fills up again, use ${str(c[9])} again${
+    standIn ? ` (or ${str(then0[1])})` : ""} before you throw. If your Pokémon falls asleep, keep choosing the move until it wakes.` : "";
   // ---- the status. A sleep lasts 2-5 turns (STATUS1_SLEEP_TURN); Yawn works a turn late (Cmd_setyawn)
   const asleep = c[14] !== -1 && str(c[14]) === "sleep", yawn = move === "Yawn";
   const status = !who ? "" : `use ${move}${asleep ? "" : " until it lands"}. ${asleep
@@ -1671,7 +1677,9 @@ function catchParts(d, st, name){
   const n = Math.max(1, Math.round(c[4])), turns = Math.round(c[4] + plan[2]);
   const drawn = plan[11] || 0, found = plan[12] || 0;
   const nBalls = `about ${n} ${ball}${n === 1 ? "" : "s"}`;
-  const time = n >= 15 ? `, about ${turns} turns (${Math.max(1, Math.round(turns * TURN_SECONDS / 60))} min)` : "";
+  // (plan[13]: a hurt fighter's walk back to a Pokémon Center is part of what the catch takes)
+  const back = plan[13] ? plan[13][3] : 0;
+  const time = n >= 15 ? `, about ${turns} turns (${Math.max(1, Math.round(turns * TURN_SECONDS / 60)) + back} min${back ? " with the walk to heal after it" : ""})` : "";
   const which = drawn ? `: your ${listOf(drawn.map(([b]) => `${str(b)}s`))}, in that order (the bag has only about ${
       Math.max(1, Math.round(drawn[0][1]))} of the first for this)`
     : found ? ` (the ${n === 1 ? "one" : "ones"} you picked up${found === 2 ? ": the bag has no Poké Balls here" : ""})` : "";
@@ -1704,11 +1712,15 @@ function catchParts(d, st, name){
     ? `No Pokémon Center is on the way, so go back to the one in ${prettyMap(str(heal[2]))} (about ${heal[3]} min there and back), or use a Revive and Potions.`
     : `Your walk passes the Pokémon Center in ${prettyMap(str(heal[2]))}.`}`);
   if (plan[3]) return {lead: `${lv}: throw at once, at full HP: it can end the battle with its first move. ${cap(throws)}.`, steps: [], notes};
+  if (plan[16]) notes.push(`Throw ${listOf(plan[16].map(([b, k]) => `the ${k} ${str(b)}${k === 1 ? "" : "s"}`))} you found first. They work better, and no other catch needs them; the ${n} above do not count them.`);
+  // the one hit is only probably safe (plan[15], weaken._risked): worth it where another can be met.
+  if (plan[15]) notes.push(plan[15] < 2 ? "The hit almost never knocks it out. If it does, find another one."
+    : `The hit is not certain to leave it standing: it knocks it out about ${plan[15]} times in 100. Save first if you like, or just find another one; no ball is lost.`);
   // nothing to prepare, or one thing: a single line
   const simple = !once && !f && !(who && hits) && n < 15;
   if (simple){
-    const first = who ? `Lead with ${who} and ${status}` : hits ? `${hitter}: ${hits}` : "";
-    return {lead: `${lv}: ${first ? `${first} Then throw ${throws}.` : `throw at full HP (nothing your party has is sure to leave it standing, or it heals itself): ${throws}.`}${wall}`,
+    const first = who ? `Lead with ${who} and ${status}` : hits ? `${hitter}: ${hits}${again}` : "";
+    return {lead: `${lv}: ${first ? `${first} Then throw ${throws}.` : `throw at full HP (your party has no hit worth making: each would probably knock it out, does nothing to it, or is healed off): ${throws}.`}${wall}`,
             steps: [], notes};
   }
   const todo = [];
@@ -1716,11 +1728,11 @@ function catchParts(d, st, name){
   if (who && !hits) todo.push(`Lead with ${who} and ${status}`);
   else if (who && lead){ todo.push(`Lead with ${who} and ${status}`); todo.push(`Switch to ${hitter} and ${hits}`); }
   else if (who){
-    todo.push(`Lead with ${hitter} and ${hits}`);
+    todo.push(`Lead with ${hitter} and ${hits}${again}`);
     todo.push(`${c[8] === c[12] ? "Then" : `Switch to ${who} and`} ${status}`.replace(/^Then use/, "Then use"));
   }
-  else if (hits) todo.push(`Lead with ${hitter} and ${hits}`);
-  todo.push(`${who || hits ? "Throw" : "Throw at full HP (nothing your party has is sure to leave it standing, or it heals itself):"} ${throws}.${wall}`);
+  else if (hits) todo.push(`Lead with ${hitter} and ${hits}${again}`);
+  todo.push(`${who || hits ? "Throw" : "Throw at full HP (your party has no hit worth making: each would probably knock it out, does nothing to it, or is healed off):"} ${throws}.${wall}`);
   return {lead: `${lv}.${save ? " " + save : ""}`, steps: todo, notes};
 }
 /* the same as one string, for a tooltip */

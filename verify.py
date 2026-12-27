@@ -3063,6 +3063,8 @@ _bp = next(iter(_ball_plans.values()))       # for what is the route's alone: th
 _stops = {(st["stage"], i): x for st in _routej["stages"] for i, x in enumerate(st["steps"])}
 _order = sorted(_stops)
 _bad_buy, _late_short, _ball_debt, _bag_bad, _master_bad, _dominated = [], [], [], [], [], []
+SHORT_UNTIL = 5              # Mt. Moon: the last section a run is too poor for its balls in
+_spare_seen = 0              # found balls named on a one-chance catch
 _pocket_seen = 0             # passes cut with a ball's price in hand: the pocket money kept
 _short_seen = collections.Counter()      # short catches: {False: after a pass that was cut, True: before any shop}
 _bag_before = {}                         # (run, stage, step, species, nth) -> the named ball in the bag as the catch begins
@@ -3158,7 +3160,7 @@ for _k, _plan in _ball_plans.items():
         # up) or a better one. One thing excuses the shortfall: that pass was cut for that
         # very ball, with less than its price in hand: over the pocket money for a catch
         # that can be made any day (balls.POCKET_YEN), and with nothing kept for one that
-        # cannot (`must`: a one-chance battle, an in-game trade's). A cut of another, dearer
+        # cannot (`must`: a one-chance battle, or the one a later catch's plan fetches). A cut of another, dearer
         # ball does not: a Poké Ball catch is not short because the money did not reach a
         # Great Ball.
         _last = max(((x["stage"], x["step"], kind, x["ball"]) for kind, xs in (("buy", _plan["buys"]), ("cut", _plan["broke"]))
@@ -3166,7 +3168,9 @@ for _k, _plan in _ball_plans.items():
                      and (x["stage"], x["step"]) <= (_c["stage"], _c["step"])), default=None)
         _short_seen[_last is None] += 1
         _is_must = any(c["missing"] and (c["stage"], c["step"], c["species"]) == (_c["stage"], _c["step"], _c["species"])
-                       and (c.get("once") or c.get("trade")) for c in _plan["catches"])
+                       and (c.get("once") or c.get("feeds")) for c in _plan["catches"])
+        # past Mt. Moon the run has the money: nothing later is short at all
+        if _c["stage"] > SHORT_UNTIL: _late_short.append((_k, _c["stage"], _c["step"], _c["species"], _c["missing"], f"short after section {SHORT_UNTIL}"))
         if bool(_c.get("must")) != _is_must: _late_short.append((_k, _c["stage"], _c["step"], _c["species"], "must"))
         if _last and (_last[2] != "cut" or _last[3] != _c["want"] or _hand_at(_last[:2]) >= _BALLS.price(_c["want"])
                       + (0 if _is_must else _BALLS.POCKET_YEN)):
@@ -3230,6 +3234,18 @@ for _k, _plan in _ball_plans.items():
                 if _went_on and _bag[_x] > _for_trades + 0.01:
                     _bag_bad.append((_k, *_key, f"leaves {_x} in the bag that no trade's catch is waiting for"))
             if abs(_bag[_c["ball"]] - _c["left"]) > 1e-6: _bag_bad.append((_k, *_key, f"reports {_c['left']}, holds {_bag[_c['ball']]:.1f}"))
+    # the found balls a line says to throw first are there, and are nobody else's
+    for _x in ("Great", "Ultra"):
+        _there, _lines = 0.0, [(c["stage"], c["step"], c) for c in _plan["catches"]]
+        for _pt in _order:
+            _s = _stops[_pt]
+            _there += _s["kind"] in ("item", "hidden") and _BALLS.FOUND.get(_s["what"]) == _x
+            _there += sum(b["count"] for b in _plan["buys"] if (b["stage"], b["step"]) == _pt and b["ball"] == _x)
+            for _st, _i, _c in _lines:
+                if (_st, _i) != _pt: continue
+                _n_sp = (_c.get("spare") or {}).get(_x, 0)
+                _there -= _c["used"].get(_x, 0) + _n_sp; _spare_seen += _n_sp
+                if _there < -1e-6 or _n_sp and not _c.get("once"): _bag_bad.append((_k, *_pt, _c["species"], _x, "a spare ball the bag has not got to spare"))
     if _bag["Master"] != 1: _master_bad.append((_k, "the bag ends with", _bag["Master"]))
     if collections.Counter((c["stage"], c["step"], c["species"]) for c in _plan["catches"] if c["missing"]) != \
             collections.Counter((c["stage"], c["step"], c["species"]) for c in _plan["short"]):
@@ -3292,7 +3308,7 @@ for _k, _plan in _ball_plans.items():
 check("a battle that cannot be had again (the birds, Snorlax) is marked, begins with its reserve in the bag, and is never short where a shop was passed with money",
       _once_seen > 0 and _reserve_seen > 0 and not _once_bad, f"{_once_seen} seen, {_reserve_seen} with the reserve in the bag, {len(_once_bad)}: {_once_bad[:4]}")
 check("the bag never goes below zero, and every catch names a ball it holds",
-      not _bag_bad, f"{len(_bag_bad)}: {_bag_bad[:4]}")
+      not _bag_bad and _spare_seen > 0, f"{_spare_seen} spare found balls named on a one-chance catch; {len(_bag_bad)}: {_bag_bad[:4]}")
 # The rule on its own: what the visit can't pay for waits for a flight that can, unless
 # the battle comes first or the run walks that stretch; and the money goes to the copy
 # used most, even one needed later, with the chosen six before a helper.
@@ -3793,7 +3809,7 @@ def _wanted_between(run, stg, p, q):
     return want
 _move_of = {v["name"]: k for k, v in E.MOVES.items()}
 _cb_bad, _cb_seen, _fetch_bad, _fetch_seen, _wild_bad, _stand_bad, _sleep_bad = [], 0, [], 0, [], [], []
-_kept_seen = _order_seen = _solo_seen = _steps_seen = _waits_seen = 0
+_kept_seen = _order_seen = _solo_seen = _steps_seen = _waits_seen = _starter_seen = _mend_seen = _risk_seen = 0
 _grinds, _replayed = collections.defaultdict(list), 0      # (run, catcher) -> is its grind said, per line that fetches it
 # What a wild Pokémon can do, by the moves themselves (src/data/battle_moves.h): end the
 # battle or itself (EFFECT_TELEPORT, EFFECT_ROAR, EFFECT_EXPLOSION, EFFECT_MEMENTO,
@@ -3818,17 +3834,18 @@ def _outlasts(sp, level, moves, wild, level_w):
                  for mv in E.default_moveset(wild, level_w) if E.MOVES[mv]["power"] > 0
                  for nat in ("Adamant", "Modest")), default=0)
     return 99 if worst <= 0 else (me["stats"]["hp"] - 1) // worst
-def _top_roll(sp, top, moves, move, wild, level):
+def _top_roll(sp, top, moves, move, wild, level, stage=None):
     """(the hardest one use of `move` can hit the weakest wild one of `level`, its HP),
     the strongest attacker (IVs 31, full effort values, the nature that raises the move's
-    attacking stat, both badge boosts) against the weakest specimen (IVs 0, the nature that
+    attacking stat, the badge boosts of `stage`, both without one) against the weakest specimen (IVs 0, the nature that
     lowers the defense it hits, either ability)."""
     phys = E.move_type_for(E.make_mon(sp, top, moves=moves), move) in E.PHYSICAL_TYPES
     me = E.make_mon(sp, top, ivs_flat=31, evs={"attack": 255, "spAttack": 255}, nature=_NAT("Adamant" if phys else "Modest"), moves=moves)
     worst = hp = 0
+    has = {k: stage is None or _O.badges_for(stage)[k] for k in ("atk", "spatk")}
     for ab in [a for a in E.SPECIES[wild]["abilities"] if a and a != "NONE"] or [None]:
         w = E.make_mon(wild, level, ivs_flat=0, nature=_NAT("Lonely" if phys else "Naughty"), moves=[], ability=ab)
-        worst, hp = max(worst, max(E.damage_rolls(me, w, move, badges={"atk": True, "spatk": True}))), w["stats"]["hp"]
+        worst, hp = max(worst, max(E.damage_rolls(me, w, move, badges=has))), w["stats"]["hp"]
     return worst, hp
 # The foe's HP bar, read here from the decompilation itself (src/battle_interface.c):
 # the bar's width, and the two percentages GetHPBarLevel compares the scaled HP with.
@@ -3854,16 +3871,22 @@ def _step_done(until, hp, maxhp):
 # so a check through it would agree with the planner whatever either did.
 _NO_EFFECT = {(a, b) for a, b in re.findall(r"TYPE_(\w+), TYPE_(\w+), TYPE_MUL_NO_EFFECT", open(os.path.join(
     os.environ.get("LGMAX_POKEFIRERED", os.path.expanduser("~/pokefirered")), "src/battle_main.c")).read())}
-def _step_safe(sp, top, moves, move, wild, level, until):
+def _step_safe(sp, top, moves, move, wild, level, until, stage=None):
     """Can `move`, used `until`, never faint a wild one of `level`? Its hardest hit on the
     weakest specimen (_top_roll) is under every HP the step is used at: any HP from full
     for one use, any HP whose bar is green until yellow, any whose bar is not red until
     red, read off the bar by trying every HP. False Swipe leaves 1 HP whatever it rolls."""
     if E.MOVES[move]["effect"] == "FALSE_SWIPE": return until == 3
     if until == 3: return False
-    worst, hp = _top_roll(sp, top, moves, move, wild, level)
+    worst, hp = _top_roll(sp, top, moves, move, wild, level, stage)
     used_at = [h for h in range(1, hp + 1) if (until == 0 and h == hp) or (until in (1, 2) and not _step_done(until, h, hp))]
     return worst > 0 and all(h - worst >= 1 for h in used_at)
+def _speed_of(rng, sp, level, _seen={}):
+    """A Speed rolled for one Pokémon: any IV, any of the 25 natures (CreateBoxMon)."""
+    iv, nature = rng.randrange(32), rng.randrange(25)
+    if (sp, level, iv, nature) not in _seen:
+        _seen[sp, level, iv, nature] = E.make_mon(sp, level, ivs_flat=iv, nature=nature, moves=[])["stats"]["speed"]
+    return _seen[sp, level, iv, nature]
 _POLICIES = {}
 def _stuns(mv, me):
     """Does the wild one's move paralyse `me` when it lands: a status move with
@@ -3875,8 +3898,10 @@ def _play_policy(steps, wild, wlevel, stage, trials=4000, slowed=False):
     """A weakening played turn by turn, seeded: `steps` [(species, level, moves, move,
     until, name)] in order. Each trial rolls the wild one's IVs (HP, Defense, Sp. Def:
     CreateBoxMon rolls each 0-31), and each turn the wild
-    Pokémon picks a move slot at random and acts before the member that hits (Protect or
-    Detect: the use is wasted); the member then uses its move if it still stands, with
+    Pokémon picks a move slot at random. Who acts first goes by Speed, each side's IV and
+    nature rolled for the battle (GetWhoStrikesFirst: a quarter of it while paralysed, a
+    tie at random); a Protect or Detect goes before either (priority 3) and wastes the use. The
+    member uses its move if it still stands, with
     its accuracy and a damage roll against that specimen under the badge boosts
     of `stage`, until the bar says to stop (_step_done), it faints, or the PP is out (two a
     use against Pressure). A step with nothing to do is passed over; a member coming
@@ -3909,12 +3934,13 @@ def _play_policy(steps, wild, wlevel, stage, trials=4000, slowed=False):
         top = E.make_mon(wild, wlevel, ivs_flat=rng.randrange(32), moves=[])["stats"]["hp"]
         hp, prev, stood, fell, ever, mine, numb = top, None, 0, False, False, {}, set()
         def_iv, spdef_iv = rng.randrange(32), rng.randrange(32)
+        wild_speed = _speed_of(rng, wild, wlevel)
         for n, (name, until, me, by_iv, physical, acc, pp, prof) in enumerate(made):
             if _step_done(until, hp, top) or (prev == name and fell): continue
             rolls = by_iv[def_iv if physical else spdef_iv]
-            def struck():
+            def struck(mv=None):
                 if slowed and rng.random() < 0.25: return True
-                mv = rng.choice(known)
+                mv = mv or rng.choice(known)
                 p = prof[mv]
                 if E.MOVES[mv]["effect"] == "PROTECT": return None
                 if _stuns(mv, me) and rng.random() < (E.MOVES[mv]["accuracy"] or 100) / 100: numb.add(name)
@@ -3930,15 +3956,23 @@ def _play_policy(steps, wild, wlevel, stage, trials=4000, slowed=False):
                     if struck(): stood += 1
                     if mine[name] <= 0: prev, fell, ever = name, True, True; continue
             prev, used = name, 0
+            my_speed = _speed_of(rng, me["species"], me["level"])
             while not _step_done(until, hp, top) and pp >= cost and used < 60:
                 turns += 1 / trials
-                acted = struck()
+                ours, theirs = my_speed // (4 if name in numb else 1), wild_speed // (4 if slowed else 1)
+                ahead = ours > theirs or (ours == theirs and rng.random() < 0.5)
+                picks = rng.choice(known)
+                if E.MOVES[picks]["effect"] == "PROTECT": ahead = False
+                acted = True if ahead else struck(picks)
                 if mine[name] <= 0: fell = ever = True; break
                 pp -= cost
-                if acted is None: continue
-                stood += 1; used += 1; uses[n] += 1 / trials
-                if not (name in numb and rng.random() < 0.25) and rng.random() < acc: hp = max(1, hp - rng.choice(rolls))
-                if until == 0: break
+                if acted is not None:
+                    used += 1; uses[n] += 1 / trials
+                    if not (name in numb and rng.random() < 0.25) and rng.random() < acc: hp = max(1, hp - rng.choice(rolls))
+                if ahead: acted = struck(picks)
+                stood += acted is not None
+                if mine[name] <= 0: fell = ever = True; break
+                if until == 0 and used: break
         ends[hp, top, prev, stood, fell, prev in numb] += 1 / trials
         fell_any += ever / trials
     _POLICIES[key] = (dict(ends), uses, turns, fell_any)
@@ -4036,15 +4070,23 @@ def _replay(sp, level, moves, smove, wild, wlevel, faced, odds, trials=3000, sto
                     if not yawn: sleep = rng.randint(2, 5)
     _REPLAYS[key] = tuple(out)
     return _REPLAYS[key]
-def _knows(run, stg, member, level):
-    """Move consts a section's member is sure to know at `level`: what it starts with or
-    learns by then, and what its line was shown with the section before. A TM or HM the
-    section teaches may not be taught yet."""
+def _knows(run, stg, member, level, step):
+    """Move consts a section's member is sure to know at `level`, at a route step: what it
+    starts with or learns by then, what its line was shown with the section before, and
+    the section's TMs and HMs once it has met a trainer there: its tile shows them for
+    the first fight. A TM the section picks up (moveJoins: the trainers met before it)
+    is taught by the first fight after that, and one that joins in the section by its own."""
+    root, sec = C.line_root(member["species"]), secs[run][str(stg)]
+    joined = _BALLS._handed(_routej).get(root, (-1, 0))
+    since = joined[1] if joined[0] == int(stg) else 0
+    met = [j for j, s in enumerate(_steps_of[int(stg)][:step]) if s["kind"] == "trainer"]
+    taught = {m["name"] for m in member["moves"] if (m.get("src") or "")[:2] in ("TM", "HM")
+              and any(j >= since for j in met) and len(met) > (sec.get("moveJoins") or {}).get(m["name"], 0)}
     before = [int(x) for x, sec in secs[run].items() if sec and int(x) < int(stg)]
     prev = {m["name"] for t in (secs[run][str(max(before))]["team"] if before else [])
             if C.line_root(t["species"]) == C.line_root(member["species"]) for m in t["moves"]}
     return [_move_of[m["name"]] for m in member["moves"]
-            if m["name"] in prev or m.get("src") == "start"
+            if m["name"] in prev or m["name"] in taught or m.get("src") == "start"
             or ((lv := re.match(r"Lv (\d+)", m.get("src") or "")) and int(lv[1]) <= level)]
 _TRIALS = 4000
 # How near the played-out throws must be to the line's. The replay is a seeded Monte
@@ -4123,6 +4165,159 @@ _caught_at = collections.defaultdict(list)
 for (_stg, _i), _x in sorted(_stops.items()):
     if _x["kind"] == "catch" or _BALLS._catches(_x):
         for _n in _x.get("species", []): _caught_at[re.sub(r" \(\d+%\)$", "", _n)].append((_stg, _i))
+def _meet_again(step, wild):
+    """The turns it takes to meet another of a stop's catch: its odds in the encounter
+    table, each battle found at the terrain's rate or with the stop's rod, and the ones
+    of something else run from in a turn (the grind's times: training.py)."""
+    import training as T
+    way = re.search(r"\(([^()]*)\)$", step["what"])[1]
+    odds = rate = 0
+    for enc in E.WILD["encounters"]:
+        if enc["version"] == E.EXCLUDE_VERSION or _BALLS._folder(enc["map"]) != step["map"]: continue
+        for kind, tbl in enc["tables"].items():
+            rod = kind == "fishing_mons" and E.WILD["fishingGroups"].get(way.replace(" ", "_"))
+            if not (rod or kind == {"grass/cave": "land_mons", "surfing": "water_mons"}.get(way)): continue
+            here = sum(s["rate"] for s in tbl["slots"] if s["species"] == wild and (not rod or s["slot"] in rod))
+            if here: odds, rate = odds + here, tbl["encounterRate"]
+    find = T._fish_seconds(way) if "rod" in way else T._steps_per_encounter(rate) * T.SEC_PER_STEP
+    return 100 / odds * (find + 15) / 5
+_RISKED = {}
+def _play_risked(step, wild, stage, ball, levels, again, trials=12000):
+    """(throws, turns that are no throw, the chance the hitter falls, the chance the hit
+    knocks it out, the HP fraction thrown at) of one use of a move and then balls, each
+    battle played: levels, IVs, the hitter's Speed roll, damage, a critical hit at 1 in
+    16 (1 in 8 for the high-critical moves, Cmd_critcalc), and one more wild one looked
+    for after a knock-out (`again` turns)."""
+    key = (step[0], step[1], tuple(step[2]), step[3], wild, stage, ball, tuple(levels), again)
+    if key in _RISKED: return _RISKED[key]
+    rng, has = _random.Random(198), {k: _O.badges_for(stage)[k] for k in ("atk", "spatk")}
+    sp, lvl, moves, mv = step
+    me, rate, acc = E.make_mon(sp, lvl, moves=list(moves)), E.SPECIES[wild]["catchRate"], (E.MOVES[mv]["accuracy"] or 100) / 100
+    ability = next((a for a in E.SPECIES[wild]["abilities"] if a and a != "NONE"), None)
+    crit = 0 if ability in ("BATTLE_ARMOR", "SHELL_ARMOR") or E.MOVES[mv]["effect"] in _SET_AMOUNT else 1 / 8 if (
+        mv in E.HIGH_CRIT_MOVES or E.MOVES[mv]["effect"] in E.HIGH_CRIT_EFFECTS) else 1 / 16
+    def rolled(l, iv, c, _seen={}):
+        k = (key[:6], l, iv, c)
+        if k not in _seen:
+            _seen[k] = E.damage_rolls(me, E.make_mon(wild, l, ivs_flat=iv, moves=[], ability=ability), mv, crit=c, badges=has)
+        return _seen[k]
+    known = {l: E.default_moveset(wild, l) for l, _ in levels}
+    acts = {l: [(m, E.move_profile(E.make_mon(wild, l, moves=known[l], ability=ability), me, m) if E.MOVES[m]["power"] > 0 else None)
+                for m in known[l]] for l, _ in levels}
+    throws = turns = fell = kos = fights = hps = 0
+    for _ in range(trials):
+        down = False
+        while True:
+            fights += 1
+            l = rng.choices([l for l, _ in levels], [s for _, s in levels])[0]
+            top = E.make_mon(wild, l, ivs_flat=rng.randrange(32), moves=[])["stats"]["hp"]
+            hp, iv, mine, numb = top, rng.randrange(32), me["stats"]["hp"], False
+            ours, theirs = _speed_of(rng, sp, lvl), _speed_of(rng, wild, l)
+            quick = ours > theirs or ours == theirs and rng.random() < 0.5
+            def strikes(pick):
+                nonlocal mine, numb
+                m, prof = pick
+                if E.MOVES[m]["effect"] == "PROTECT": return False
+                if prof:
+                    if rng.random() < prof["accuracy"] / 100: mine -= rng.choices(list(prof["dist"]), list(prof["dist"].values()))[0]
+                elif rng.random() < (E.MOVES[m]["accuracy"] or 100) / 100 and _stuns(m, me): numb = True
+                return True
+            used = False
+            while not used and mine > 0:
+                turns += 1
+                pick = rng.choice(acts[l])
+                used = E.MOVES[pick[0]]["effect"] != "PROTECT" if quick else strikes(pick)
+            if mine > 0 and not (numb and rng.random() < 0.25) and rng.random() < acc: hp -= rng.choice(rolled(l, iv, rng.random() < crit))
+            if hp > 0 and quick: strikes(pick)
+            down = down or mine <= 0
+            if hp > 0: break
+            kos += 1; turns += again
+        fell += down; hps += hp / top
+        throws += 1 / _CAPTURE.chance_at(rate, ball, hp, top)
+    _RISKED[key] = (throws / trials, turns / trials, fell / trials, kos / fights, hps / trials)
+    return _RISKED[key]
+_SET_AMOUNT = {"DRAGON_RAGE", "SONICBOOM", "LEVEL_DAMAGE", "PSYWAVE", "SUPER_FANG", "FALSE_SWIPE"}
+_MENDED = {}
+def _play_mending(steps, wild, wlevel, stage, ball, trials):
+    """(throws, turns that are no throw, the chance a hitter fell) of a catch of a wild one
+    that heals itself, each battle played to its catch, balls rolled and all (weaken._mending
+    carries a weight instead). The rules, read again: Rest (Cmd_trysetrest) fills its HP,
+    fails at full HP, and has it lose two turns and move on the third
+    (STATUS1_SLEEP_TURN(3)), unless the Chesto Berry it holds wakes it at once; asleep only
+    Snore works and awake Snore fails; Recover and its like fill half. Yawn (asleep at the
+    end of the next turn), a sleep or a paralysis cost the member turns. The member hits
+    while the bar is above the step's colour, else a ball is thrown."""
+    key = (tuple((s[0], s[1], tuple(s[2]), *s[3:]) for s in steps), wild, wlevel, stage, ball)
+    if key in _MENDED: return _MENDED[key]
+    rng, has = _random.Random(202), _O.badges_for(stage)
+    known, rate = E.default_moveset(wild, wlevel), E.SPECIES[wild]["catchRate"]
+    ability = next((a for a in E.SPECIES[wild]["abilities"] if a and a != "NONE"), None)
+    foe = E.make_mon(wild, wlevel, moves=known, ability=ability)
+    info = open(f"{_PF}/src/data/pokemon/species_info.h").read().split(f"[{wild}] =", 1)[1].split("[SPECIES_", 1)[0]
+    items = re.findall(r"\.item(?:Common|Rare) = (\w+)", info)
+    team = []
+    for sp, lvl, mvs, mv, until, _name in steps:
+        me = E.make_mon(sp, lvl, moves=list(mvs))
+        team.append((me, mv, until, [E.damage_rolls(me, E.make_mon(wild, wlevel, ivs_flat=iv, moves=[], ability=ability), mv,
+                                                     badges={"atk": has["atk"], "spatk": has["spatk"]}) for iv in range(32)],
+                     {m: E.move_profile(foe, me, m) if E.MOVES[m]["power"] > 0 else None for m in known}))
+    balls = turns = fell = 0
+    for _ in range(trials):
+        top = E.make_mon(wild, wlevel, ivs_flat=rng.randrange(32), moves=[])["stats"]["hp"]
+        hp, rest, iv, speed = top, 0, rng.randrange(32), _speed_of(rng, wild, wlevel)
+        pick = rng.random()
+        item = items[0] if items and items[0] == items[-1] else (None if pick < .45 else items[0] if pick < .95 else items[-1]) if items else None
+        queue, lost = list(team), False
+        me = None
+        for _turn in range(3000):
+            if me is None and queue:
+                me, mv, until, by_iv, prof = queue.pop(0)
+                mine, state, count = me["stats"]["hp"], None, 0        # state: None, "yawn", "sleep", "par"
+                uses_left, quick = E.MOVES[mv]["pp"], _speed_of(rng, me["species"], me["level"])
+            def theirs():
+                nonlocal hp, rest, item, mine, state, count
+                if rest: rest -= 1
+                m = rng.choice(known); eff = E.MOVES[m]["effect"]
+                if rest and eff != "SNORE" or not rest and eff == "SNORE": return
+                if eff == "REST":
+                    if hp < top:
+                        hp, rest = top, 3
+                        if item == "ITEM_CHESTO_BERRY": rest, item = 0, None
+                elif eff in ("RESTORE_HP", "SOFTBOILED", "MORNING_SUN", "SYNTHESIS", "MOONLIGHT", "WISH"): hp = min(top, hp + top // 2)
+                elif me is not None:
+                    hits = rng.random() < (prof[m]["accuracy"] if prof[m] else E.MOVES[m]["accuracy"] or 100) / 100
+                    if not hits: return
+                    if prof[m]: mine -= rng.choices(list(prof[m]["dist"]), list(prof[m]["dist"].values()))[0]
+                    elif state is None and eff == "YAWN" and me["ability"] not in ("INSOMNIA", "VITAL_SPIRIT"): state, count = "yawn", 2
+                    elif state in (None, "yawn") and eff == "SLEEP" and me["ability"] not in ("INSOMNIA", "VITAL_SPIRIT"): state, count = "sleep", rng.randint(2, 5)
+                    elif state in (None, "yawn") and _stuns(m, me): state = "par"
+            def ours():
+                nonlocal hp, state, count, uses_left
+                uses_left -= 1
+                if state == "sleep":
+                    count -= 1
+                    if count: return
+                    state = None
+                if state == "par" and rng.random() < 0.25: return
+                if rng.random() < (E.MOVES[mv]["accuracy"] or 100) / 100: hp = max(1, hp - rng.choice(by_iv[iv]))
+            if me is not None and uses_left > 0 and not _step_done(until, hp, top):
+                turns += 1
+                if (quick > speed or quick == speed and rng.random() < 0.5) and state != "par": ours(); theirs()
+                else:
+                    theirs()
+                    if mine > 0: ours()
+            else:
+                balls += 1
+                p = _CAPTURE.chance_at(rate, ball, hp, top, "sleep") if rest else _CAPTURE.chance_at(rate, ball, hp, top)
+                if rng.random() < p: break
+                theirs()
+            if me is not None and state == "yawn":
+                count -= 1
+                if not count: state, count = "sleep", rng.randint(2, 5)
+            if me is not None and mine <= 0: me, lost = None, True
+        fell += lost
+    _MENDED[key] = (balls / trials, turns / trials, fell / trials)
+    return _MENDED[key]
 # A section's fights are solved with a party as its last heal left it. A catch likely to
 # cost it a member (a faint chance of a quarter, or 20 throws with one in front) says to
 # heal before the next trainer, at the Center the walk passes or the last town's.
@@ -4186,6 +4381,8 @@ for run, rows in _packed.items():
                     or bool(_l[20][12]) != (_c["ball"] != "Poke" and not any(
                         b["ball"] == _c["ball"] and (b["stage"], b["step"]) <= (_c["stage"], _c["step"]) for b in _ball_plans[run]["buys"])) \
                     or (_l[20][13] and [_pool[_l[20][13][0]], _pool[_l[20][13][1]], _pool[_l[20][13][2]]]) != _needs_heal(_c, _sec, int(stg)) \
+                    or {_pool[b]: n for b, n in _l[20][16] or []} != {_BALLS.NAME[b]: n for b, n in (_c.get("spare") or {}).items()} \
+                    or bool(_l[20][14]) != bool(_c["mends"]) or bool(_l[20][15]) != bool(_c["risk"]) \
                     or [_l[20][8], _l[20][9] and [_pool[_l[20][9][0]], _l[20][9][1]]] != [
                         round(_c["byFaint"] * 100), [_c["wall"], _c["wallStands"]] if _c["wall"] else 0] \
                     or (_c["wall"] and (_c["wall"] not in _team or not _in_hand(C.line_root(_team[_c["wall"]]["species"])))) \
@@ -4311,7 +4508,10 @@ for run, rows in _packed.items():
             _holds = bool(_wset & _HOLDS) or bool(set(E.SPECIES[_wsp]["abilities"]) & _HOLD_ABILITIES)
             if bool(_wset & _ENDS) != bool(_l[20][3]) or (_l[20][3] and (_l[8] != -1 or _l[12] != -1 or _f)):
                 _wild_bad.append((run, stg, _c["species"], "can end the battle: thrown at once, and only then"))
-            if _wset & _MENDS and _l[8] != -1: _wild_bad.append((run, stg, _c["species"], "weakened though it heals"))
+            # weakened though it heals: only as a line that says to do it again, with no status
+            # beside it (Rest takes a paralysis away)
+            if bool(_l[20][14]) != bool(_wset & _MENDS and _l[8] != -1) or (_l[20][14] and _l[12] != -1):
+                _wild_bad.append((run, stg, _c["species"], "weakened though it heals"))
             # the weakening is at most two steps (slot 20's last field: [until, uses] each), the
             # second one's member and move in slot 20's seventh
             _then, _hit_by, _stat = _l[20][6], [], None
@@ -4335,7 +4535,7 @@ for run, rows in _packed.items():
                                                     if _m["name"] in (e.get("levels") or {})])
                     if not 1 <= _lvl_at <= _reached:
                         _cb_bad.append((run, stg, _c["species"], _pool[_who], _lvl_at, "is no level it has here")); continue
-                    _sp, _top, _moves = _m["species"], _lvl_at, _knows(run, stg, _m, _lvl_at)
+                    _sp, _top, _moves = _m["species"], _lvl_at, _knows(run, stg, _m, _lvl_at, _i)
                     if not _in_hand(C.line_root(_sp)):
                         _cb_bad.append((run, stg, _c["species"], _pool[_who], "not in the party")); continue
                 elif _pool[_who] == _bird.get("name"):
@@ -4345,6 +4545,15 @@ for run, rows in _packed.items():
                         if _caught_at.get(_bird["name"]) else [0]
                     _top, _moves = _lv[-1], [m for m in E.default_moveset(_sp, _lv[0])
                                              if all(m in E.default_moveset(_sp, l) for l in range(_lv[0], _lv[-1] + 1))]
+                    if not _in_hand(C.line_root(_sp)):
+                        _cb_bad.append((run, stg, _c["species"], _pool[_who], "not in the party")); continue
+                elif _names[_pool[_who]] == f"SPECIES_{run.split('/')[-1].upper()}":
+                    # the starter before a section fields it: along until the party first fills
+                    # up, by the page's own lines, with the moves it was given with at Lv 5
+                    _sp, _top, _moves = _names[_pool[_who]], max(6, _sec["level"]), E.default_moveset(_names[_pool[_who]], 5)
+                    if any(C.line_root(t["species"]) == C.line_root(_sp) for x, sec in secs[run].items() if 0 < int(x) <= int(stg) for t in sec["team"]):
+                        _cb_bad.append((run, stg, _c["species"], _pool[_who], "has fought since: its moves are another matter")); continue
+                    _starter_seen += 1
                     if not _in_hand(C.line_root(_sp)):
                         _cb_bad.append((run, stg, _c["species"], _pool[_who], "not in the party")); continue
                 else:
@@ -4357,15 +4566,22 @@ for run, rows in _packed.items():
                 if _status is None:
                     _until = _untils[len(_hit_by)] if len(_hit_by) < len(_untils) else -1
                     # (the level its typical rolls are made at: a fetched one's lowest)
-                    _hit_by.append((_sp, _f["level"] if _f and _pool[_who] == _f["name"] else _top, _moves, _move, _until, _pool[_who]))
+                    _hit_by.append((_sp, _f["level"] if _f and _pool[_who] == _f["name"] else 6 if _pool[_who] not in _team and _pool[_who] != _bird.get("name") else _top, _moves, _move, _until, _pool[_who]))
                     # nor is it a move the wild one's type shrugs off, a set-amount one
                     # included (their scripts run `typecalc` like any other)
                     if any((E.MOVES[_move]["type"], t) in _NO_EFFECT for t in E.SPECIES[_names[_c["species"]]]["types"]):
                         _cb_bad.append((run, stg, _c["species"], _pool[_who], _pool[_mv], "has no effect on it"))
                     # the step cannot faint the weakest one of any level it turns up at
-                    for _lw in _wlv:
+                    if _l[20][15]:
+                        # ... or it probably does not, where another one can be met: one use, on
+                        # its own, of a move with no safe step to it, by a level the section has
+                        _odds_ko = _play_risked((_sp, _top, _moves, _move), _names[_c["species"]], int(stg), "Poke",
+                                                _WEAKEN.wild_levels(_steps_of[int(stg)][_i], _c["species"]), 0)[3]
+                        if _until != 0 or _then or _l[12] != -1 or _stops[(int(stg), _i)]["kind"] == "event" or _odds_ko > _WEAKEN.RISK_MAX + 0.03:
+                            _cb_bad.append((run, stg, _c["species"], _pool[_who], _pool[_mv], round(_odds_ko, 2), "is no risk to take"))
+                    for _lw in _wlv if not _l[20][15] else ():
                         _steps_seen += 1
-                        if not _step_safe(_sp, _top, _moves, _move, _names[_c["species"]], _lw, _until):
+                        if not _step_safe(_sp, _top, _moves, _move, _names[_c["species"]], _lw, _until, int(stg)):
                             _cb_bad.append((run, stg, _c["species"], _pool[_who], _pool[_mv], _lw, _until, "can faint it"))
                 if _status is not None:
                     _lvl = _top if _pool[_who] in _team else (_f or {}).get("level", _top)
@@ -4393,6 +4609,24 @@ for run, rows in _packed.items():
                     and not (_stat and not _solo and _stat[0:2] in [h[:2] for h in _hit_by]):
                 _ball = next(b for b, n in _BALLS.NAME.items() if n == _pool[_l[2]])
                 _shares = _WEAKEN.wild_levels(_steps_of[int(stg)][_i], _c["species"])
+                if _l[20][15]:
+                    _risk_seen += 1
+                    _hs = _hit_by[0]
+                    _th, _tu, _fl, _ko, _hpf = _play_risked(_hs[:4], _wsp, int(stg), _ball, _shares, _meet_again(_steps_of[int(stg)][_i], _wsp))
+                    if abs(_th - _c["throws"]) > 0.04 * _c["throws"] + _FLOOR or abs(_tu - _c["turns"]) > 0.08 * _c["turns"] + 0.3 \
+                            or abs(_fl - _c["byFaint"]) > 0.03 or abs(_ko - _c["risk"]) > 0.02 or abs(100 * _ko - _l[20][15]) > 2.5:
+                        _sleep_bad.append((run, stg, _c["species"], f"a risked hit: line {_c['throws']:.2f} throws {_c['turns']:.1f} turns "
+                                           f"{_c['byFaint']:.2f} faints {_c['risk']:.3f} knock-outs; played out {_th:.2f} {_tu:.1f} {_fl:.2f} {_ko:.3f}"))
+                    continue
+                if _l[20][14]:
+                    _mend_seen += 1
+                    _got_m = [(sh, _play_mending(_hit_by, _wsp, l, int(stg), _ball, max(800, round(5000 * sh)))) for l, sh in _shares]
+                    _th, _tu, _fl = (sum(sh * g[x] for sh, g in _got_m) for x in range(3))
+                    if abs(_th - _c["throws"]) > 0.05 * _c["throws"] + _FLOOR or abs(_tu - _c["turns"]) > 0.08 * _c["turns"] + 0.4 \
+                            or abs(_fl - _c["byFaint"]) > 0.05:
+                        _sleep_bad.append((run, stg, _c["species"], f"healing: line {_c['throws']:.2f} throws {_c['turns']:.1f} turns "
+                                           f"{_c['byFaint']:.2f} faints; played out {_th:.2f} {_tu:.1f} {_fl:.2f}"))
+                    continue
                 _th = _tu = _fa = _by_faint = 0.0
                 _uses = [0.0] * len(_hit_by)
                 for _lw, _share_l in _shares:
@@ -4416,7 +4650,7 @@ for run, rows in _packed.items():
                     _cb_bad.append((run, stg, _c["species"], E.MOVES[_h[3]]["name"], _n_uses, "more uses than the move has PP for"))
             if _l[8] == -1 and (_l[10] or _l[11] != 100): _cb_bad.append((run, stg, _c["species"], "weakened by nobody"))
 check("every catch line is the plan's, and names only moves of Pokémon the run has in hand there that cannot faint the catch at any level it turns up at",
-      _cb_seen > 0 and _steps_seen > 0 and not _cb_bad, f"{_cb_seen} lines, {_steps_seen} steps at a level, {len(_cb_bad)}: {_cb_bad[:4]}")
+      _cb_seen > 0 and _steps_seen > 0 and _mend_seen > 0 and _risk_seen > 0 and not _cb_bad, f"{_cb_seen} lines, {_steps_seen} steps at a level, {_starter_seen} by a starter nobody fields yet, {_mend_seen} on one that heals, {_risk_seen} one hit that is only probably safe, {len(_cb_bad)}: {_cb_bad[:4]}")
 check("a catch likely to cost the section a fighter says to heal before the next trainer, and where",
       sum(_heal_said.values()) > 0 and not any(b[-1] == "not the plan's" for b in _cb_bad), f"{_heal_said[True]} on the way, {_heal_said[False]} back to the last town")
 check("a Pokémon fetched from the PC for a catch is one the route has handed over by that PC, knows its move at the level given, and has a seat the section does not need",
@@ -4447,7 +4681,7 @@ for _wild in ("SPECIES_ARTICUNO", "SPECIES_ZAPDOS", "SPECIES_MOLTRES"):
         _who = {m["name"]: m for m in _duo}
         for _x in _plan["steps"]:
             _m = _who[_x["by"]]
-            if not _step_safe(_m["species"], _m["level"], _m["moves"], _mv_const[_x["move"]], _wild, 50, _x["until"]):
+            if not _step_safe(_m["species"], _m["level"], _m["moves"], _mv_const[_x["move"]], _wild, 50, _x["until"], 0):
                 _duo_bad.append((_wild, b, _x["move"], _x["until"], "can faint it"))
         if len(_plan["steps"]) > 1:
             _duo_then += 1
