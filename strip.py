@@ -40,6 +40,23 @@ def _older(a, b):
     return a != b and any(ev["to"] == b or _older(ev["to"], b) for ev in E.EVOS.get(a, []))
 
 
+def _traded(sec, form, got, stage, names):
+    """{line root: species} of the section's members the player has one trade short of the
+    form it fields. A link trade takes no battle, only a PC with the Pokémon in the party
+    (the Cable Club upstairs: CableClub_EventScript_*, data/scripts/cable_club.inc), so it
+    is made as the section starts, the way its Pokédex evolutions are. A core's Golem had no
+    fight in the section that first seated it: a line there put a "Graveler" in the PC for an
+    in-game trade, and the next section took a "Golem" out. Not one handed over here, which
+    its seat names as caught, nor one a stand-in bird keeps in the PC to the section's end."""
+    fly, line = sec.get("standIn") or {}, lambda n: C.line_root(names[n])
+    kept = {line(n) for n in fly.get("away") or []} \
+        - {line(x["as"]) for e in fly.get("events") or [] for x in e["in"]}
+    return {r: m["species"] for m in sec["team"] if (r := C.line_root(m["species"])) not in kept
+            and got.get(r, (-1, 0))[0] < stage
+            and any(ev["to"] == m["species"] and ev["method"].startswith("TRADE")
+                    for ev in E.EVOS.get(form.get(r), []))}
+
+
 def uses(sec, steps, names, battle_key, wild=False, field=False):
     """line root -> every (step, corner) of the section it fights a trainer at and, as asked,
     leads the wild battles at (anyone else can) or carries a field move at. A fight comes after
@@ -61,8 +78,8 @@ def uses(sec, steps, names, battle_key, wild=False, field=False):
 
 def held(run, route, got, names, battle_key, evolved, stones, picks=None):
     """({stage: its party plan as the player has it}, {stage: {line root: the species the
-    player has as it starts}}, {stage: the same before the section's Pokédex evolutions, which
-    one in the PC can't make until it comes out}). Each seat gains
+    player has as it starts}}, {stage: the same before the section's Pokédex evolutions and
+    trades, which one in the PC can't make until it comes out}). Each seat gains
       joins   the step that hands it over in this section, or None
       was     what it is called until step `until` (None: all section), or None
     and a fill-in kept for later is called by the form the player really has.
@@ -86,7 +103,7 @@ def held(run, route, got, names, battle_key, evolved, stones, picks=None):
         rows = sorted(evolved.get(stage, []), key=lambda x: bool(away(x[1], fielded.get(C.line_root(x[0])))))
         while (row := next((x for x in rows if form.get(C.line_root(x[0])) == x[0]), None)):
             rows.remove(row); form[C.line_root(row[0])] = row[1]
-        forms[stage] = dict(form)
+        forms[stage] = {**form, **_traded(sec, form, got, stage, names)}
         used = uses(sec, steps[stage], names, battle_key, wild=True)
         plan = out[stage] = []
         caught = {}             # line root -> the form this section's stop hands the plan's own over as

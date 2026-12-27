@@ -3767,6 +3767,69 @@ _empty = [(run, s, k) for run, rows in _packed.items() for s, row in rows.items(
 check("every party-change line has somebody to put in the PC or take out", not _empty, f"{len(_empty)}: {_empty[:4]}")
 check("no spare is boxed for a returning Pokémon the party already has room for",
       [_SP.surplus(*x) for x in ((5, 1, 1), (4, 3, 1), (2, 1, 1), (3, 0, 2))] == [1, 2, 0, 0])
+# A Pokémon can't evolve in the PC, so it comes out under the name it went in by, or one that a
+# Pokédex row listed since gives it (the player has it out to train it). Told by the lines alone,
+# so that neither the module that words them nor the player above can explain a change away: a
+# core's Graveler went in the PC in section 19 and a "Golem" came out in section 20, its trade
+# (which needs it in the party) being nobody's step.
+def _renamed_in_pc(rows):
+    """([(section, stop, name taken out, names it went in as, where)], how many were followed)."""
+    bad, seen, box = [], 0, {}      # box: line root -> [where, names it went in as, rows since]
+    root = lambda n: C.line_root(_names[n])
+    for s in sorted(rows, key=int):
+        row, at = rows[s], []
+        si = row.get("si") or []
+        bird = lambda n: si[12] if len(si) > 12 and n == si[0] else n    # the name it goes by now
+        if sw := row.get("sw"): at.append((0 if sw[0] else sw[1], sw[3], sw[4]))
+        at += [(b[0], b[2] + (b[6] if len(b) > 6 else []), b[3]) for b in row.get("bx", [])]
+        at += [(e[0], [bird(n) for n in (e[6] if len(e) > 6 else e[4])], e[3]) for e in (si[11] if si else 0) or [] if e[1] == 0]
+        at += [(b[0] + 0.5, b[2], b[3]) for b in row.get("tb", [])]     # a walk back after the trade
+        for h in row.get("em", []) + row.get("ch", []):
+            kept = h[9][2] if h[9] and h[9][2] != -1 else None          # whose seat the helper has
+            if kept is not None and h[9][3]: at.append((h[9][0], [kept], []))
+            if h[6] and h[6][0] >= 0:
+                at.append((h[6][0], [h[1]], [h[6][2]] if h[6][2] != -1 else [[kept, kept]] if kept is not None else []))
+        grew = [(_pool[d[0]], _pool[d[1]]) for d in row["de"]]
+        for k, outs, ins in sorted(at, key=lambda x: x[0]):
+            for n in (_pool[x[0]] for x in ins):
+                if not (put := box.pop(root(n), None)): continue        # caught into the PC
+                seen += 1
+                names = set(put[1])
+                for _ in put[2] + grew: names |= {b for a, b in put[2] + grew if a in names}
+                if n not in names: bad.append((s, k, n, "went in as", sorted(put[1]), put[0]))
+            for n in (_pool[x] for x in outs):
+                # two of a line in the PC: which of them comes out is another check's
+                had = box.get(root(n), [None, set(), []])
+                box[root(n)] = [(s, k), had[1] | {n}, had[2] + grew]
+        for put in box.values(): put[2].extend(grew)
+    return bad, seen
+_pc_names, _followed = [], 0
+for run, rows in _packed.items():
+    _b, _n = _renamed_in_pc(rows)
+    _pc_names += [(run, *x) for x in _b]; _followed += _n
+_pi = {n: _pool.index(n) for n in ("Geodude", "Graveler", "Golem")}
+_pc_row = lambda outs=(), ins=(), de=(): {"de": [[_pi[a], _pi[b]] for a, b in de],
+                                          "bx": [[1, 0, [_pi[n] for n in outs], [[_pi[n]] * 2 for n in ins], []]]}
+check("a Pokémon comes out of the PC under the name it went in by, or one a Pokédex row since gives it",
+      _followed > 0 and not _pc_names
+      and [len(_renamed_in_pc({"19": _pc_row(a), "20": _pc_row((), b, de)})[0]) for a, b, de in (
+          (["Graveler"], ["Golem"], ()), (["Golem"], ["Golem"], ()), (["Geodude"], ["Graveler"], [("Geodude", "Graveler")]))] == [1, 0, 0],
+      f"{_followed} followed, {len(_pc_names)}: {_pc_names[:4]}")
+# The trade itself, on a made-up section: one in the party is the traded form as the section
+# that fields it starts, and one still a level short, one the section hands over, and one a
+# stand-in bird keeps in the PC all through are not. The played reader trades at a PC, and only
+# who is along: a Graveler in its PC stays one, or this fault would not have shown.
+_gol, _grav, _geo = "SPECIES_GOLEM", "SPECIES_GRAVELER", "SPECIES_GEODUDE"
+_tr = lambda form, since=9, **sec: _STRIP._traded({"team": [{"species": _gol}], **sec}, {_geo: form}, {_geo: (since, 0)}, 19, _names)
+_reader = object.__new__(_PT.Player)
+_reader.names, _reader.pool = _names, _pool
+_reader.party, _reader.box = [_PT.Mon("Graveler", 1)], [_PT.Mon("Graveler", 2)]
+_reader.trade_up({"pp": [[_pi["Golem"], 0, [], 0, 31, -1, 0]]}, {_geo: "Golem"})
+check("a trade evolution is made as the section that fields it starts, by one in the party and not one in the PC",
+      _tr(_grav) == {_geo: _gol} and not _tr(_geo) and not _tr(_grav, 19)
+      and not _tr(_grav, standIn={"away": ["Golem"], "events": []})
+      and (_reader.party[0].name, _reader.box[0].name) == ("Golem", "Graveler"),
+      f"{_tr(_grav)} {_reader.party[0].name} {_reader.box[0].name}")
 check("the played runs raise no other kind of fault", not set(_played) - set(_PT.CHECKS), str(sorted(_played)))
 # Level grinding is a step of the walk (train_stops.py). The guide billed the grind in a card at
 # the top of the section and nowhere else, and a LeafGreen Squirtle run walked into the Route 22

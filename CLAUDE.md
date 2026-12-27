@@ -206,6 +206,9 @@ JSON in `data/`. `tour.py` runs before `sections.py`, so `sections.py` may read 
   last section ended with (`optimize.PARTY`, per-run state that travels with `O.memory()`). A stop
   that lists two forms of a line hands over the one `standin.caught_as` says, for the bill and the
   page alike.
+  A trade evolution takes no battle: one along is traded as the section that fields it starts
+  (`strip._traded`), one in the PC only once it is out. verify.py follows every Pokémon in and out of
+  the PC and fails on a name no Pokédex row gave it (`_renamed_in_pc`).
 - **Poké Balls are planned per run, and come before its TMs and stones.** `balls.plan_run` throws
   under the plan the run has for each catch (`weaken.py`: real moves at real levels, used by what the foe's HP
   bar shows (`GetHPBarLevel`: once, until yellow, until red, or False Swipe to 1 HP; one step or
@@ -238,7 +241,7 @@ JSON in `data/`. `tour.py` runs before `sections.py`, so `sections.py` may read 
   thrown on the route (`balls.RESERVED`). One owner's rule stands outside that choice: Moltres
   is thrown at with Ultra Balls first (`balls.ULTRAS_FOR`), as many as the money left over after
   every TM, stone and other ball buys, and Poké Balls after them, those already in the
-  bag first, the two holding the reserve together. `balls.with_ultras` adds it after the TMs are placed, so it is never in `held_for`. Who can weaken is `inhand.py`'s answer, which must stay
+  bag first, the two holding the reserve together (none bought where the Ultra Balls hold it alone). `balls.with_ultras` adds it after the TMs are placed, so it is never in `held_for`. Who can weaken is `inhand.py`'s answer, which must stay
   computable before the party lines exist (the money is settled in `economy.py`, the lines are
   written in `compact.py`): the section's team where it is surely along, the Fly stand-in, and
   one fetched from the PC between two PCs where that pays for the visit: a kept Pokémon, or a
