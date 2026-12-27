@@ -498,14 +498,14 @@ _STATUS_AT = {"sleep": 1, "paralysis": 2}       # where _odds_key has a status's
 
 
 @functools.lru_cache(maxsize=None)
-def _rolls_by_iv(species, level, moves, move, wild, wlevel, badges):
-    """(the move hits the wild one's Defense, {IV of the defense it hits (DEFENCE_IVS):
+def _rolls_by_iv(species, level, moves, move, wild, wlevel, badges, ivs=None):
+    """(the move hits the wild one's Defense, {IV of the defense it hits (`ivs`, or DEFENCE_IVS):
     ((damage, chance), ...)}): every damage roll of one use, a miss as 0, against a wild
     one of `wlevel` whose IVs are all that value (the damage depends on the one defense)."""
     me = E.make_mon(species, level, moves=list(moves))
     acc = (E.MOVES[move]["accuracy"] or 100) / 100
     has, out = {"atk": badges[0], "spatk": badges[1]}, {}
-    for iv in DEFENCE_IVS:
+    for iv in ivs or DEFENCE_IVS:
         rolls = collections.Counter()
         dmg = E.damage_rolls(me, E.make_mon(wild, wlevel, ivs_flat=iv, moves=[], ability=_abilities(wild)[0]), move, badges=has)
         for r in dmg: rolls[r] += acc / len(dmg)
@@ -519,14 +519,16 @@ def _rolls_by_iv(species, level, moves, move, wild, wlevel, badges):
 # mean is the spread's, 15.5): every IV would be eight times the work of a ball plan
 # for a throw count that moves by less than verify.py's replay over all 32 can tell.
 DEFENCE_IVS = (3, 12, 19, 28)
+# A hit that may knock it out turns on the weakest of them, so that one takes them all.
+EVERY_IV = tuple(range(32))
 
 
 def _classes(by_iv, also=None):
     """[(share, rolls(, the other step's rolls))]: the wild one's IV in one defense
-    (DEFENCE_IVS), with those that give the step (and `also`, a second step that hits
+    (the ones `by_iv` has), with those that give the step (and `also`, a second step that hits
     the same defense) the same rolls as one class."""
-    seen = collections.Counter((by_iv[iv], also[iv]) if also else (by_iv[iv],) for iv in DEFENCE_IVS)
-    return [(n / len(DEFENCE_IVS), *rolls) for rolls, n in seen.items()]
+    seen = collections.Counter((by_iv[iv], also[iv]) if also else (by_iv[iv],) for iv in by_iv)
+    return [(n / len(by_iv), *rolls) for rolls, n in seen.items()]
 
 
 def _use_on(step, rolls, flow, top, blocked):
@@ -1009,7 +1011,7 @@ def _knocks_out(member, move, wild, levels, badges, at):
     the damage rolls, critical hits and misses: `member` (species, moves) at level `at`."""
     out = 0.0
     for l, share in levels:
-        for part, rolls in _classes(_rolls_by_iv(member[0], at, member[1], move, wild, l, badges)[1]):
+        for part, rolls in _classes(_rolls_by_iv(member[0], at, member[1], move, wild, l, badges, EVERY_IV)[1]):
             out += share * part * sum(p * q for top, p in hp_spread(wild, l) for r, q in _crits(member, at, move, wild, l, badges, rolls) if r >= top)
     return out
 
@@ -1041,7 +1043,7 @@ def _risked(species, levels, m, mv, badges, again):
         used = ahead + (1 - ahead) * alive[1] * (1 - stuns * (1 - PARALYSED_MOVES))
         turns += share / (1 - blocked)
         out = 0.0
-        for part, rolls in _classes(_rolls_by_iv(m["species"], m["level"], member[1], mv, species, l, badges)[1]):
+        for part, rolls in _classes(_rolls_by_iv(m["species"], m["level"], member[1], mv, species, l, badges, EVERY_IV)[1]):
             rolls = _crits(member, m["level"], mv, species, l, badges, rolls)
             for top, p in hp_spread(species, l):
                 for r, q in [(r, q * used) for r, q in rolls] + [(0, 1 - used)]:
@@ -1207,6 +1209,8 @@ def _advise(species, levels, party, ball, badges, again):
            "then": tuple({"by": steps[1]["by"], "level": steps[1]["level"], "move": steps[1]["move"],
                           "hits": max(1, round(uses[1])), "until": steps[1]["until"]}.items()) if len(plan) > 1 else None,
            "byFaint": 0.0 if same or not plan else falls,
+           # (one that heals is hit for as long as the balls miss, so that goes by the ball)
+           "byFaintBy": tuple(mend[2].items()) if mend else None,
            "statusBy": None, "statusMove": None, "status": "none", "statusLevel": 0,
            "faint": 0.0, "first": False, "hitsFirst": False, "wall": None, "wallStands": 0,
            "now": flees, "traps": traps, "mends": bool(mend), "risk": max(1e-4, round(risk[3][3], 4)) if risk else 0, "throws": tuple(throws.items()), "turns": turns[ball],

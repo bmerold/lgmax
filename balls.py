@@ -699,7 +699,8 @@ def plan_run(setting, cash):
                 mine.pop("alt", None)
                 # and its turns and its status user's risk are the thrown ball's
                 mine["turns"], mine["faint"] = mine["turnsBy"][held], mine["faintBy"][held]
-                del mine["turnsBy"], mine["faintBy"]
+                if mine["byFaintBy"]: mine["byFaint"] = mine["byFaintBy"][held]
+                del mine["turnsBy"], mine["faintBy"], mine["byFaintBy"]
                 catches.append({**mine, "odds": {b: throws(name, b, st) for b in BALLS}, "stage": stage, "step": i, "species": name,
                                 "ball": held, "want": ball, "throws": total, "used": used, "left": bag[held], "reach": reach[k],
                                 "missing": t if t > 1e-9 else 0,
