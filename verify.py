@@ -3932,6 +3932,7 @@ def _wanted_between(run, stg, p, q):
     return want
 _move_of = {v["name"]: k for k, v in E.MOVES.items()}
 _cb_bad, _cb_seen, _fetch_bad, _fetch_seen, _wild_bad, _stand_bad, _sleep_bad = [], 0, [], 0, [], [], []
+_ko_gaps, _KO_NEAR = [], 0.0005            # a counted chance against the plan's, which is rounded to 0.0001
 _kept_seen = _order_seen = _solo_seen = _steps_seen = _waits_seen = _starter_seen = _mend_seen = _risk_seen = 0
 _grinds, _replayed = collections.defaultdict(list), 0      # (run, catcher) -> is its grind said, per line that fetches it
 # What a wild Pokémon can do, by the moves themselves (src/data/battle_moves.h): end the
@@ -4423,6 +4424,44 @@ def _play_risked(step, wild, stage, ball, levels, again, trials=_RISK_TRIALS):
         throws += 1 / _CAPTURE.chance_at(rate, ball, hp, top)
     _RISKED[key] = (throws / trials, turns / trials, fell / trials, kos / fights, hps / trials)
     return _RISKED[key]
+def _ko_chance(step, wild, stage, levels):
+    """The chance one use of a move knocks a wild one out, counted out over everything that
+    is rolled: the level, its HP and defense IVs, both Speeds (_speed_of's rolls), a move of
+    its own where it goes first (the hitter falls, or is paralysed and loses the turn), the
+    move's accuracy, a critical hit and the damage roll. _play_risked's battle, not sampled:
+    0.4 points on a knock-out chance is what a critical hit rolled against a middling
+    Defense IV alone was out by, and is within the noise of 20,000 battles."""
+    sp, lvl, moves, mv = step
+    has = {k: _O.badges_for(stage)[k] for k in ("atk", "spatk")}
+    me, acc = E.make_mon(sp, lvl, moves=list(moves)), (E.MOVES[mv]["accuracy"] or 100) / 100
+    ability = next((a for a in E.SPECIES[wild]["abilities"] if a and a != "NONE"), None)
+    crit = 0 if ability in ("BATTLE_ARMOR", "SHELL_ARMOR") or E.MOVES[mv]["effect"] in _SET_AMOUNT else 1 / 8 if (
+        mv in E.HIGH_CRIT_MOVES or E.MOVES[mv]["effect"] in E.HIGH_CRIT_EFFECTS) else 1 / 16
+    speeds = lambda who, l: collections.Counter(E.make_mon(who, l, ivs_flat=iv, nature=n, moves=[])["stats"]["speed"]
+                                                for iv in range(32) for n in range(25))
+    ours, total = speeds(sp, lvl), 0.0
+    for l, share in levels:
+        theirs = speeds(wild, l)
+        first = sum(a * b * (1 if x > y else 0.5 if x == y else 0) for x, a in ours.items() for y, b in theirs.items()) / 800 ** 2
+        # its move before ours, a Protect aside (that turn is played again)
+        able = []
+        for m in E.default_moveset(wild, l):
+            if E.MOVES[m]["effect"] == "PROTECT": continue
+            hits = (E.MOVES[m]["accuracy"] or 100) / 100
+            if E.MOVES[m]["power"] > 0:
+                p = E.move_profile(E.make_mon(wild, l, moves=E.default_moveset(wild, l), ability=ability), me, m)
+                able.append(1 - p["accuracy"] / 100 * sum(q for d, q in p["dist"].items() if d >= me["stats"]["hp"]) if p else 1.0)
+            else: able.append(1 - 0.25 * hits if _stuns(m, me) else 1.0)
+        tops = [E.make_mon(wild, l, ivs_flat=iv, moves=[])["stats"]["hp"] for iv in range(32)]
+        out = 0.0
+        for iv in range(32):
+            foe = E.make_mon(wild, l, ivs_flat=iv, moves=[], ability=ability)
+            for c, p in ((True, crit), (False, 1 - crit)):
+                if not p: continue
+                rolls = E.damage_rolls(me, foe, mv, crit=c, badges=has)
+                out += p * sum(r >= t for r in rolls for t in tops) / (len(rolls) * 32 * 32)
+        total += share * out * acc * (first + (1 - first) * sum(able) / len(able))
+    return total
 _SET_AMOUNT = {"DRAGON_RAGE", "SONICBOOM", "LEVEL_DAMAGE", "PSYWAVE", "SUPER_FANG", "FALSE_SWIPE"}
 _MENDED = {}
 def _play_mending(steps, wild, wlevel, stage, ball, trials):
@@ -4812,15 +4851,18 @@ for run, rows in _packed.items():
                     _hs = _hit_by[0]
                     _th, _tu, _fl, _ko, _hpf = _play_risked(_hs[:4], _wsp, int(stg), _ball, _shares,
                                                                  _again := _meet_again(_steps_of[int(stg)][_i], _wsp))
-                    # The knock-outs are held to what so many battles can tell. Finding the
+                    # The knock-outs are counted out, not sampled (_ko_chance). Finding the
                     # next one can take hundreds of turns, so a stray knock-out would swamp
                     # the turns: they are compared with each side's own search taken off, and
                     # the search is the knock-outs' to answer for.
+                    _ko_is = _ko_chance(_hs[:4], _wsp, int(stg), _shares)
+                    _ko_gaps.append(abs(_ko_is - _c["risk"]))
                     _mine_t, _their_t = (t - k / (1 - k) * _again for t, k in ((_tu, _ko), (_c["turns"], _c["risk"])))
                     if abs(_th - _c["throws"]) > 0.04 * _c["throws"] + _FLOOR or abs(_mine_t - _their_t) > 0.08 * abs(_their_t) + 0.3 \
-                            or abs(_fl - _c["byFaint"]) > 0.03 or abs(_ko - _c["risk"]) > 0.002 + 3.5 * math.sqrt(_ko * (1 - _ko) / _RISK_TRIALS) or abs(100 * _ko - _l[20][15]) > 2.5:
+                            or abs(_fl - _c["byFaint"]) > 0.03 or _ko_gaps[-1] > _KO_NEAR \
+                            or abs(_ko - _ko_is) > 0.002 + 3.5 * math.sqrt(_ko * (1 - _ko) / _RISK_TRIALS) or abs(100 * _ko_is - _l[20][15]) > 1.01:
                         _sleep_bad.append((run, stg, _c["species"], f"a risked hit: line {_c['throws']:.2f} throws {_c['turns']:.1f} turns "
-                                           f"{_c['byFaint']:.2f} faints {_c['risk']:.3f} knock-outs; played out {_th:.2f} {_tu:.1f} {_fl:.2f} {_ko:.3f}"))
+                                           f"{_c['byFaint']:.2f} faints {_c['risk']:.3f} knock-outs; played out {_th:.2f} {_tu:.1f} {_fl:.2f} {_ko:.3f}, counted out {_ko_is:.4f}"))
                     continue
                 if _l[20][14]:
                     _mend_seen += 1
@@ -5208,7 +5250,7 @@ for _wild in ("SPECIES_ARTICUNO", "SPECIES_MOLTRES"):
 check("a catch line's throws, turns and the chances its status user and whoever hits faint are what the battle played out gives, at every level it turns up at",
       _replayed > 0 and _levels_seen > 0 and _solo_toy > 0 and (_solo_seen > 0 or "a status user that hits" not in _REAL_CASES) and not _sleep_bad,
       f"{_replayed} replayed ({_levels_seen} over several levels, {_solo_seen} with the status user hitting, and {_solo_toy} made up), {len(_sleep_bad)}: {_sleep_bad[:4]}; "
-      f"largest gap {max(_gaps)[0]:.1%} of the throws ({max(_gaps)[2:]})" if _gaps else "none replayed")
+      f"largest gap {max(_gaps)[0]:.1%} of the throws ({max(_gaps)[2:]}), {max(_ko_gaps, default=0):.5f} on a knock-out" if _gaps else "none replayed")
 # On the solved runs this one passes with nothing to check: no run raises a catcher (the
 # grind seldom pays; the message says how many do). The toy after it is what holds the
 # rule: one candidate per level, the grind's time, said once.
