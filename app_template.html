@@ -1598,7 +1598,9 @@ const bestBall = sc => !sc ? null
    [who to take out of the PC first, its level, the highest it may be at, 1 one the run
    keeps / 0 the catcher, the PC's town, who to leave there | -1, [level it is raised
    from, to, minutes] | 0, 1 as its Pokédex evolution left it, 1 raised above that, 1 it
-   has learnt more moves than it holds, the move it is raised for | -1] | 0,
+   has learnt more moves than it holds, the move it is raised for | -1, the name it was
+   caught under | -1, [town the one left there comes out in again, its level then where it
+   has fallen behind | 0] where one of the six sits out past trainers | 0] | 0,
    0 (once the weakening by level; the bar rules hold at every level),
    [% of battles the status user faints in, 1 it surely moves first, turns that are no
    throw, 1 thrown at once, 1 the weakening comes before the status move, 1 the battle
@@ -1638,9 +1640,12 @@ function catchParts(d, st, name){
     .filter(([w, mv]) => w === f[0] && mv !== -1 && mv != null).map(([, mv]) => str(mv));
   const asIs = !f || f[3] || f[6] ? "" : f[8] ? ", as you raised it" : f[7]
     ? `, as you evolved it for the Pokédex${f[11] != null && f[11] !== -1 ? `; you caught it as ${str(f[11])}` : ""}` : ", just as you caught it";
+  // one of the six sits out for a bird (f[12]): the party lines at both PCs say the same
+  const bench = f && f[12] ? ` ${str(f[5])} stays in that PC, because no fight on the way needs it. Take it out again in place of ${str(f[0])} at the Pokémon Center ${
+    /^Route/.test(f[12][0]) ? "on" : "in"} ${prettyMap(f[12][0])}${f[12][1] ? ` (it is about Lv ${f[12][1]} then, and soon catches up)` : ""}.` : "";
   const fetch = !f ? "" : `At the Pokémon Center ${/^Route/.test(f[4]) ? "on" : "in"} ${prettyMap(f[4])}, take ${str(f[0])} (Lv ${
-    f[1]}${f[2] > f[1] ? `–${f[2]}` : ""}${asIs}) out of the PC if it isn't with you. Party full? Leave ${
-    f[5] !== -1 ? str(f[5]) : coreOn() ? "one that isn't in your six" : "one you won't need before the next PC"} there.${
+    f[1]}${f[2] > f[1] ? `–${f[2]}` : ""}${asIs}) out of the PC if it isn't with you.${bench || ` Party full? Leave ${
+    f[5] !== -1 ? str(f[5]) : coreOn() ? "one that isn't in your six" : "one you won't need before the next PC"} there.`}${
     f[6] ? ` Raise it to Lv ${f[6][1]} first (about ${Math.max(1, f[6][2])} min of grinding): it learns ${
       str(f[10] != null && f[10] !== -1 ? f[10] : c[13])} there.` : ""}${
     f[9] && mustKnow.length ? ` It must still know ${mustKnow.join(" and ")}.` : ""}`;
@@ -3131,11 +3136,12 @@ function renderSecPanel(id, leg){
         if (p[1] === FREE_SEAT) return `<span class="pp-chip r2">Open seat <span>${openSeat(d, p)}</span></span>`;
         const nm = str(p[0]), role = p[1];
         const lab = role === 1 ? `HM: ${(p[2] || []).map(x => str(x)).join(", ")}`
-                  : role === 2 ? (p[3] ? `next — section ${p[3]}` : "not needed here") : role === 3 ? "stand-in for Fly" : "fights here";
+                  : role === 2 ? (p[3] ? `next — section ${p[3]}` : "not needed here") : role === 3 ? "stand-in for Fly" : role === BIRD_CATCHER ? "to catch the bird" : "fights here";
         return `<span class="pp-chip r${role}" title="${role === 2 && !p[3] ? "no fight or field move here" : role === 2
           ? esc(`not needed here; next used in ${p[3]}. ${(STAGE_BY_ID[p[3]] || {}).name || ""} at L${p[4]}`)
           : role === 3 ? esc(`${nm} carries Fly until one of your six can; it never fights`)
           : role === 1 ? esc(`${nm} only carries field moves this stretch`)
+          : role === BIRD_CATCHER ? esc(`${nm} is here to put the bird to sleep or paralyse it; it never fights a trainer`)
           : esc(`${nm} answers opponents this section`)}">${esc(nm)} <span>${esc(lab)}</span></span>`;
       }).join("")}</div>` : ""}</section>` + prep;
 
@@ -3621,6 +3627,18 @@ function openSeat(d, p){
 /* the six-slot plan at a stop, `done` at the stop itself rather than on the walk there;
    while a stand-in is needed, the party as it really is at that point */
 function seatPlan(d, st, when, done){
+  return benchSeats(d, st, when, done, plannedSeats(d, st, when, done));
+}
+/* d.bw = [[stop, stop it is back at, who a core six leaves in the PC, the catcher that has
+   its seat]]: between those two PC visits (d.bx says them) the seat is the catcher's */
+function benchSeats(d, st, when, done, seats){
+  const at = d && st ? secStops(d).indexOf(st) : -1, here = done || when === "pc" || when === "boxed" || when === "done";
+  return ((d && st && d.bw) || []).reduce((rows, [out, back, who, catcher]) =>
+    (at > out || (at === out && here)) && !(at > back || (at === back && here))
+      ? rows.map(p => p[0] === who ? [catcher, BIRD_CATCHER, [], 0, 0, -1] : p) : rows, seats);
+}
+const BIRD_CATCHER = 5;
+function plannedSeats(d, st, when, done){
   const pp = (d && d.pp) || [];
   if (d && st && !(d.si && d.si[9])) return helperSeats(d, pp, st, when, done);
   if (!d || !d.si || !d.si[9] || !st) return pp;
@@ -4801,11 +4819,14 @@ function renderPlayTeam(ctx){
     const as = p[7] != null ? str(p[7]) : nm;      // the section's name for one not evolved yet
     const i = byName[as], t = i != null ? team[i] : null;
     const spr = SPRITES[nm];
-    const roleCls = role === 1 || role === 3 ? " hm" : role === 2 ? " nxt" : " fgt";
+    const roleCls = role === 1 || role === 3 || role === BIRD_CATCHER ? " hm" : role === 2 ? " nxt" : " fgt";
     let body, title;
     if (role === 3){
       body = `<span class="pt-mv"><span class="pt-m">Fly</span><span class="pt-role">stand-in: only flies</span></span>`;
       title = `${nm} — carries Fly until one of your six can; it never fights`;
+    } else if (role === BIRD_CATCHER){
+      body = `<span class="pt-mv"><span class="pt-role">here to catch the bird</span></span>`;
+      title = `${nm} — here to put the bird to sleep or paralyse it; it never fights a trainer`;
     } else if (as !== nm){
       body = `<span class="pt-mv">${hms.map(m => `<span class="pt-m">${esc(m)}</span>`).join("")}<span class="pt-role">your ${esc(as)}${
         p[6] >= 0 ? ` from ${stopNo(ctx.d, p[6])} (L${lvl})` : ", not evolved yet"}</span></span>`;

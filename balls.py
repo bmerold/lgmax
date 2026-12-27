@@ -437,8 +437,23 @@ def _fetches(stops, thrown, hand, names):
                     st = got; break
             row.append((name, st))
         out.append(row)
-    return _seats(stops, out, base, hand)
+    def without(k, j, st, gone):
+        """The plan `st` of a catch, made again for a party that left `gone` in the PC
+        for its catcher; None where the catch is no cheaper than without the catcher."""
+        (stage, i, s), (name, _), f = stops[k], thrown[k][j], st["fetch"]
+        m = next(m for m, *_ in hand.fetch(stage, i) if (m["name"], m["level"]) == (f["name"], f["level"]))
+        levels = weaken.wild_levels(s, name)
+        args = ([x for x in hand.along(stage, i) if x["name"] != gone] + [{**m, "frail": True}],)
+        has, again = _badges(stage), weaken.find_again(s, name)
+        got = weaken.advise(names[name], levels, *args, "Poke", has, again)
+        if f["name"] not in (got["by"], got["statusBy"]) or plan_cost(base[(k, j)]) - plan_cost(got) <= worth: return None
+        return _with_alts({**got, "level": st["level"], "fetch": f}, names[name], levels, *args, has, again)
+    return _seats(stops, out, base, hand, without)
 
+
+# The birds a core six gives up a seat for: one battle each (`setwildbattle` in the
+# scripts.inc of SeafoamIslands_B4F, PowerPlant and MtEmber_Summit), catch rate 3.
+BIRDS = ("Articuno", "Zapdos", "Moltres")
 
 # From this chance of fainting, or this many balls thrown with one member in front, the
 # player's party is not fit for the next trainer without a heal, and the line says so.
@@ -491,21 +506,35 @@ def _rewall(plan, gone):
     return out
 
 
-def _seats(stops, states, base, hand):
+def _seats(stops, states, base, hand, without=None):
     """Who stays in the PC for each fetched Pokémon, now that every catch line is known:
     one of the section's team that nothing between the two PCs needs (inhand.Hand.needed)
     and no catch line there names; else nobody is named, where the stretch needs at most
     five lines with those the catch lines name counted in. A fetch with no such seat is
-    undone: that catch goes back to what the party in hand can do."""
-    def named(stage, lo, hi):
+    undone: that catch goes back to what the party in hand can do. For a legendary bird a
+    core six leaves one of its own behind past trainers too (inhand.Hand.bench)."""
+    benched = []
+    def named(stage, lo, hi, but=None):
         return {n for (stg, i, _), row in zip(stops, states) if stg == stage and lo <= i < hi
-                for _, st in row for plan in (st, *st.get("alt", {}).values())
+                for _, st in row if st is not but for plan in (st, *st.get("alt", {}).values())
                 for n in (plan["by"], plan["statusBy"], (plan["then"] or {}).get("by")) if n}
     for k, ((stage, i, _), row) in enumerate(zip(stops, states)):
         for j, (name, st) in enumerate(row):
             f = st.get("fetch")
             if not f: continue
-            leave = hand.seat(stage, f["step"], f["until"], named(stage, f["step"], f["until"]) - {f["name"]})
+            others = named(stage, f["step"], f["until"]) - {f["name"]}
+            leave = hand.seat(stage, f["step"], f["until"], others)
+            if leave is False and name in BIRDS:
+                b = hand.bench(stage, f["step"], f["until"], others, benched)
+                if not b:
+                    # the one free to sit out may be the one this plan hits with: another does it
+                    b = hand.bench(stage, f["step"], f["until"], named(stage, f["step"], f["until"], st) - {f["name"]}, benched)
+                    st = b and without and without(k, j, st, b["name"])
+                if b and st:
+                    benched.append(b)
+                    row[j] = (name, {**st, "fetch": {**st["fetch"], "leave": b["name"], "bench": b}})
+                    continue
+                st = row[j][1]
             # (`noSeat`: the page says why a long catch is made without its catcher)
             # (`withSeat`: what the catch would have taken with it, for the report)
             if leave is False:

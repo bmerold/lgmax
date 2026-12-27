@@ -150,7 +150,7 @@ def seats(row, at, done, pc=False):
             party = [n for n in party if n not in outs]
             party += [x[1] for x in ins if x[1] not in party]
         of = {p[0]: p for p in row["pp"]}
-        return [seat(of[n]) if n in of else n for n in party]
+        return benched(row, [seat(of[n]) if n in of else n for n in party], at, done, pc)
     out = [seat(p) for p in row["pp"]]
     for e in [*row.get("em", []), *row.get("ch", [])]:
         if not e[9] or at < e[9][0] or (at == e[9][0] > 0 and not done): continue
@@ -158,7 +158,19 @@ def seats(row, at, done, pc=False):
         name = e[1] if e[8] == -1 else e[8]
         if e[9][1] < 0: out.append(name)
         else: out[e[9][1]] = name
-    return out
+    return benched(row, out, at, done, pc)
+
+
+def benched(row, names, at, done, pc):
+    """`names` with each one a core six leaves in the PC for a bird's catcher (`bw`,
+    inhand.Hand.bench) given over to that catcher, from the one PC visit to the other."""
+    here, si = done or pc, row.get("si") or []
+    # (the stand-in is seated under the name it was caught as; `bw` has the one it goes by)
+    names = [si[12] if len(si) > 12 and n == si[0] else n for n in names] if row.get("bw") else names
+    for out, back, who, catcher in row.get("bw", []):
+        if (at > out or (at == out and here)) and not (at > back or (at == back and here)):
+            names = [catcher if n == who else n for n in names]
+    return names
 
 
 def told(row):

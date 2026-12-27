@@ -938,6 +938,22 @@ def main():
                                           _species, _R.battle_key, field=True) for s in order},
                            got, forms, in_pc, _species, pool, S, pc_on_walk, picks).settle()
         if again: return pack_run(solved, purchases, starter, picks, (*idle, again), six=six)
+        # bw = [[stop, stop it is back at, who a core six leaves in the PC, the catcher that has
+        # its seat]] (inhand.Hand.bench): the two PC visits are `bx` lines like any other,
+        # and the fights between, and after until it has caught up, are entered at the
+        # levels the trainers' XP gives without it (the log row's slot 8).
+        for c in ball_plan["catches"]:
+            f = c.get("fetch") or {}
+            if not (b := f.get("bench")): continue
+            row = rows[str(c["stage"])]
+            at, out, came = stop_places(row, c["stage"]), S(b["name"]), S(f["name"])
+            row.setdefault("bw", []).append([at[b["from"]], at[b["until"]], out, came])
+            row.setdefault("bx", []).extend([[at[b["from"]], f["town"], [out], [[came, came]], []],
+                                             [at[b["until"]], b["back"], [came], [[out, out]], []]])
+            row["bx"].sort(key=lambda x: x[0])
+            for leg in row["legs"]:
+                for l in leg["log"]:
+                    if l[1] in b["levels"]: l[8] = [[S(n), lv] for n, lv in b["levels"][l[1]].items()]
         # A Train stop has to stand where its Pokemon is in the party, and who is in the
         # party when is only known from the lines just written (the PC visits, the spare
         # catches, the swap as a section starts). So a player who follows those lines
@@ -947,7 +963,12 @@ def main():
         player = playthrough.Player(rows, per_stage, route_steps_by_stage,
                                     lambda s, row: stop_places(row, s), pc_on_walk, _species, pool,
                                     _R.battle_key)
-        player.play("", starter, picks)
+        # The PC may hold another of the name of one that sat out (a wild Electrode beside the
+        # raised one): the line that takes it out again then says which.
+        for _run, s, k, name, how in player.play("", starter, picks).get("which", []):
+            for b in rows[str(s)].get("bx", []):
+                if how == "not told" and rows[str(s)].get("bw") and b[0] == k and any(k == w[1] and pool[w[2]] == name for w in rows[str(s)]["bw"]):
+                    b[3] = [[*x, 1] if pool[x[0]] == name and len(x) == 2 else x for x in b[3]]
         if player.held != held:
             if held is not None: sys.exit("compact: the Train stops changed who is in the party")
             return pack_run(solved, purchases, starter, picks, idle, player.held, six)
@@ -986,7 +1007,9 @@ def main():
         # in the PC as its Pokédex evolution left it, 1 it was raised above the level it
         # was caught or evolved at, 1 it has learnt more moves than it holds: the line says
         # which to keep, the move it is raised for or -1, the name it was caught under
-        # where the Pokédex evolved it since or -1] or 0 (inhand.Hand.fetch), 0
+        # where the Pokédex evolved it since or -1, [town the one left there comes out in
+        # again, its level by then or 0] where a core six leaves one of its own past
+        # trainers (inhand.Hand.bench) or 0] or 0 (inhand.Hand.fetch), 0
         # (the weakening by level, before the bar rules), [% of
         # battles the status user faints in, 1 it surely moves first, expected turns that
         # are no throw, 1 thrown at once because the wild one can end the battle, 1 the
@@ -1028,7 +1051,8 @@ def main():
                   [f["grind"][0], f["grind"][1], round(f["grind"][2] / 60)] if f["grind"] else 0,
                   1 if f["role"] and not f["kept"] else 0, 1 if f["level"] > f["was"] else 0,
                   1 if f.get("keep") else 0, S(f["learns"]) if f.get("learns") else -1,
-                  S(f["caughtAs"]) if f.get("caughtAs") else -1] if (f := c.get("fetch")) else 0,
+                  S(f["caughtAs"]) if f.get("caughtAs") else -1,
+                  [f["bench"]["back"], f["bench"]["level"]] if f.get("bench") else 0] if (f := c.get("fetch")) else 0,
                  [[lo, n, round(hp * 100)] for lo, n, hp in c["bands"]] if len(c["bands"]) > 1 else 0,
                  [round(c["faint"] * 100), 1 if c["first"] else 0, round(c["turns"], 1),
                   1 if c["now"] else 0, 1 if c["hitsFirst"] else 0, c.get("once", 0),

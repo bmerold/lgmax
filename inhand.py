@@ -435,3 +435,90 @@ class Hand:
         if len(want | six) < SEATS: return None
         if any(self.steps[stage][j]["kind"] == "trainer" for j in range(p, q)): return False
         return spare[0] if spare else False
+
+    def bench(self, stage, p, q, named, earlier=()):
+        """For a legendary bird alone (balls.BIRDS): who of a core six sits out from the PC
+        of step p to the one of step q, past trainers (`seat` says False there), so that a
+        catcher has the seat. {"name", "from", "until", "back": the town it comes out in,
+        "level": what it is by then where that is behind its log, else 0, "levels": {battle id: {name: level}} of the section's
+        fights that go in at other levels than its log says}, or None.
+
+        The one left is never one the stretch needs (`needed`: sent into a fight, leading a
+        wild battle, using a field move) or a catch line names, nor whoever holds the Amulet
+        Coin in this section. So every fight's log stands as it was replayed, as long as
+        nobody goes into one at a lower level: the trainers' XP it misses goes to the five
+        who are there, and it is behind when it comes back. `_benched` replays that to the
+        League, with the benches made before this one (`earlier`), and only a bench that
+        lowers no fighter, and that the levels have caught up with by the next section, is
+        made. Of those, the one that changes the fewest levels; the Fly stand-in first,
+        which is not one of the six and has no XP to miss."""
+        sec = self.run[stage]
+        if not sec.get("approach") or q >= len(self.steps[stage]): return None
+        want = self.needed(stage, p, q) | {C.line_root(_NAME[n]) for n in named}
+        if len(want) >= SEATS: return None
+        how = {"from": p, "until": q, "back": self.towns[stage][q], "stage": stage}
+        fly, away = sec.get("standIn") or {}, _may_be_boxed(sec)
+        bird = fly.get("bird")
+        if bird and bird["name"] in fly.get("start", ()) and not fly.get("events") \
+                and C.line_root(bird["species"]) not in want \
+                and (form := self._dex_form(bird["name"], stage)):
+            # (by the name it has by then: its Pokédex evolution may be behind it)
+            return {**how, "name": E.SPECIES[form[0]]["name"], "root": C.line_root(bird["species"]), "level": 0, "levels": {}}
+        coin = sec.get("amulet") or {}
+        holds = {coin.get("holds")} | {n for m in coin.get("moves") or [] for n in (m["to"], m["from"])}
+        best = None
+        for t in sec["team"]:
+            root = C.line_root(t["species"])
+            if root in want or t["name"] in away | holds or not self._since(stage, p, root): continue
+            one = {**how, "name": t["name"], "root": root}
+            got = self._benched([*earlier, one])
+            if got and (best is None or got[0] < best[0]):
+                best = (got[0], {**one, "level": got[1], "levels": got[2]})
+        return best and best[1]
+
+    def _benched(self, benches):
+        """(how many levels shown change, the last bench's level as it comes back, its
+        section's {battle id: {name: level}} that change), or None where somebody would go
+        into a fight below the level its log was played at, or a later section would start
+        at other levels. Two ledgers are played (core.CoreLedger): the run's own, and one
+        where whoever is in the PC gets nothing of the XP."""
+        import core
+        avail, last = P.full_availability(), benches[-1]
+        six = [r for r in self.run[self.order[-1]]["approach"]["levels"]]
+        mine, theirs = core.CoreLedger(six), core.CoreLedger(six)
+        out, came, slow = {}, None, False
+        for s in [s for s in self.order if s >= min(b["stage"] for b in benches)]:
+            sec = self.run[s]
+            ap, behind = sec["approach"], {r: mine.exp[r] - theirs.exp[r] for r in mine.exp}
+            for r, x in ap["exp"].items():
+                # (a grind as the section starts is the run's; it is not made longer for this)
+                mine.exp[r] = x; theirs.exp[r] = x - behind.get(r, 0.0)
+            mine.pool, theirs.pool = ap.get("pool", 0.0), theirs.pool + ap.get("pool", 0.0) - mine.pool
+            theirs._lv.clear()
+            here = {t["name"]: C.line_root(t["species"]) for t in sec["team"] if C.line_root(t["species"]) in six}
+            core_species = {t["species"] for t in sec["team"] if t["name"] in here}
+            at = {R.battle_key(x["enc"].split(":")[-1]): i for i, x in enumerate(self.steps.get(s, ())) if x.get("enc")}
+            for l in sec["log"]:
+                if not l.get("levels"): continue
+                i = at.get(R.battle_key(l["id"].split(":")[-1]))
+                # a fight the route does not place could be in the stretch
+                off = {b["root"] for b in benches if b["stage"] == s and (i is None or b["from"] <= i < b["until"])}
+                for row in sec.get("training") or []:
+                    if row.get("before") != l["id"]: continue
+                    if here[row["name"]] in off: return None     # it is ground up for this very fight
+                    mine.raise_to(here[row["name"]], row["to"]); theirs.raise_to(here[row["name"]], row["to"])
+                fights = {x.get("by") for x in l["steps"]}
+                now = {n: theirs.level(here[n]) for n in l["levels"] if here[n] not in off}
+                if any(lv < l["levels"][n] for n, lv in now.items() if n in fights): return None
+                if fights & {n for n in here if here[n] in off}: return None
+                if s == last["stage"]:
+                    if now != l["levels"]: out[l["id"]] = now
+                    if came is None and i is not None and i >= last["until"]: came = now.get(last["name"])
+                    slow |= now.get(last["name"], 99) < l["levels"].get(last["name"], 0)
+                elif now != l["levels"] and not any(b["stage"] == s for b in benches): return None
+                xp = core.battle_xp(l["steps"], l["kind"], core_species, avail)
+                mine.credit(xp, {here[n] for n in l["levels"]})
+                theirs.credit(xp, {here[n] for n in now})
+        came = came if slow else 0
+        logged = {l["id"]: l["levels"] for l in self.run[last["stage"]]["log"] if l.get("levels")}
+        return sum(lv != logged[k][n] for k, by in out.items() for n, lv in by.items()), came, out

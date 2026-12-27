@@ -4363,11 +4363,11 @@ for run, rows in _packed.items():
             _in_hand = lambda r: all(r in h[0] or r in h[1] for h in _held[_i:_i + 2])
             _f = _c.get("fetch")
             _lf = _l[18] and [_pool[_l[18][0]], *_l[18][1:5], _pool[_l[18][5]] if _l[18][5] != -1 else None, *_l[18][6:10],
-                              _pool[_l[18][10]] if _l[18][10] != -1 else None, _pool[_l[18][11]] if _l[18][11] != -1 else None]
+                              _pool[_l[18][10]] if _l[18][10] != -1 else None, _pool[_l[18][11]] if _l[18][11] != -1 else None, _l[18][12]]
             _pf = [_f["name"], _f["level"], _f["top"], int(_f["kept"]), _f["town"], _f["leave"],
                    [_f["grind"][0], _f["grind"][1], round(_f["grind"][2] / 60)] if _f["grind"] else 0,
                    int(_f["role"] and not _f["kept"]), int(_f["level"] > _f["was"]), int(bool(_f.get("keep"))), _f.get("learns"),
-                   _f.get("caughtAs")] if _f else 0
+                   _f.get("caughtAs"), [_f["bench"]["back"], _f["bench"]["level"]] if _f.get("bench") else 0] if _f else 0
             if [_l[0], _pool[_l[1]], _pool[_l[2]], _l[6], _l[7], _l[10], _l[15]] != \
                     [_at[_i], _c["species"], _BALLS.NAME[_c["ball"]], *_c["level"], _c["hits"], _c.get("trade", 0)] \
                     or abs(_l[4] - _c["throws"]) > 0.06 or _l[5] != round(_c["left"]) \
@@ -4494,8 +4494,11 @@ for run, rows in _packed.items():
                     if _lr in _need or not (_lr in _held[_p][0] or _lr in _held[_p][1]):
                         _fetch_bad.append((run, stg, _c["species"], _n, "leaves behind", _f["leave"]))
                 # a core run's levels count each trainer's XP for its six: with a trainer between
-                # the PCs, the six it has and whoever else is needed leave a seat, and none is named to leave
-                if run.startswith("core") and any(_steps_of[int(stg)][j]["kind"] == "trainer" for j in range(_p, _q)):
+                # the PCs, the six it has and whoever else is needed leave a seat, and none is named to
+                # leave -- but for a legendary bird, whose bench has a guard of its own below
+                if bool(_f.get("bench")) and _c["species"] not in ("Articuno", "Zapdos", "Moltres"):
+                    _fetch_bad.append((run, stg, _c["species"], _n, "a seat given up for no bird"))
+                if not _f.get("bench") and run.startswith("core") and any(_steps_of[int(stg)][j]["kind"] == "trainer" for j in range(_p, _q)):
                     _six = {C.line_root(t["species"]) for t in _sec["team"]
                             if _BALLS._handed(_routej).get(C.line_root(t["species"]), (-1, 0)) < (int(stg), _q)}
                     if len(_need | _six) >= 6 or _f["leave"]:
@@ -4884,6 +4887,68 @@ for run, rows in _packed.items():
             if (C.line_root(_names[_left]) in _wanted_between(run, stg, _p, _q)
                     or (run.startswith("core") and any(s["kind"] == "trainer" for s in _steps_of[int(stg)][_p:_q]))):
                 _seat_bad.append((run, stg, _p, _q, _left))
+# One of a core six that sits out for a bird's catcher (`bw`, inhand.Hand.bench). Worked out from
+# the page's rows and the published run: it goes in the PC and comes out at PCs the walk passes,
+# by lines of the page (`bx`) that the played run above follows; nothing between wants it; the
+# fights it is missing from are exactly the ones between; and the experience it misses is replayed
+# to the League: nobody is shown at a level that would not be reached, and nobody is sent into a
+# fight below the level the fight was simulated at.
+_bench_bad, _bench_seen, _bench_swaps = [], 0, []
+for run, rows in _packed.items():
+    if not any(row.get("bw") for row in rows.values()): continue
+    if not run.startswith("core"): _bench_bad.append((run, "not a core run")); continue
+    _short = {}                                    # line root -> experience it is behind the run's own
+    _begun = False
+    for stg in sorted(rows, key=int):
+        row, _sec, _bw = rows[stg], secs[run][stg], rows[stg].get("bw", [])
+        if not (_bw or _begun): continue
+        _begun = True
+        _steps, _at = _steps_of[int(stg)], _stops_of(int(stg), row)
+        _gone = []                                 # (line root, name, first step without it, step it is back at)
+        for _o, _b, _w, _c in _bw:
+            _bench_seen += 1
+            _p, _q, _n = _at.index(_o), _at.index(_b), _pool[_w]
+            _r = C.line_root(_names[_n])
+            _bench_swaps.append((run, stg, _n))
+            for _k, _x, _y in ((_p, _w, _c), (_q, _c, _w)):
+                _pc = _SEC.pc_on_walk(_steps[_k])
+                if not _pc or not any(b[0] == _at[_k] and b[1] == _pc[0] and _x in b[2] and _y in [i[0] for i in b[3]]
+                                      for b in row.get("bx", [])):
+                    _bench_bad.append((run, stg, _n, "no line at the PC of step", _k))
+            _h = _held_by[run][int(stg)]
+            if any(_r in _h[j][0] for j in range(_p + 1, _q + 1)) or _r not in _h[_q + 1][0]:
+                _bench_bad.append((run, stg, _n, "not away just between the two"))
+            if _r in _wanted_between(run, stg, _p, _q): _bench_bad.append((run, stg, _n, "wanted between"))
+            _gone.append((_r, _n, _p, _q))
+        _ap = _sec["approach"]
+        _own, _less = _K.CoreLedger(list(_ap["exp"])), _K.CoreLedger(list(_ap["exp"]))
+        # (the order of the six breaks a tie for the next level, as in core.CoreLedger)
+        _own.targets = _less.targets = [C.line_root(t) for t in CORE_TEAMS[run]]
+        _own.exp, _own.pool, _less.pool = dict(_ap["exp"]), _ap["pool"], _ap["pool"] - _short.get("pool", 0.0)
+        _less.exp = {r: x - _short.get(r, 0.0) for r, x in _ap["exp"].items()}
+        _here = {t["name"]: C.line_root(t["species"]) for t in _sec["team"] if C.line_root(t["species"]) in _own.targets}
+        _shown = {l[1]: {_pool[n]: lv for n, lv in l[8]} for L in row["legs"] for l in L["log"] if l[8]}
+        _where = {_SEC.R.battle_key(s["enc"].split(":")[-1]): i for i, s in enumerate(_steps) if s.get("enc")}
+        for l in _sec["log"]:
+            if "levels" not in l: continue
+            _i, _lv = _where.get(_SEC.R.battle_key(l["id"].split(":")[-1])), _shown[l["id"]]
+            _away = {n for _r, n, _p, _q in _gone if _i is None or _p <= _i < _q}
+            if set(_lv) != set(l["levels"]) - _away: _bench_bad.append((run, stg, l["enc"], "who is there"))
+            for b in _sec.get("training", []):
+                if b.get("before") == l["id"]:
+                    if b["name"] in _away: _bench_bad.append((run, stg, l["enc"], b["name"], "ground up while in the PC"))
+                    for _led in (_own, _less): _led.raise_to(_here[b["name"]], b["to"])
+            for n, lv in _lv.items():
+                if _less.level(_here[n]) < lv: _bench_bad.append((run, stg, l["enc"], n, "shown above the level it reaches", lv))
+                if lv < l["levels"][n] and n in {x.get("by") for x in l["steps"]}:
+                    _bench_bad.append((run, stg, l["enc"], n, "fights below the level simulated", lv, l["levels"][n]))
+            _xp = _K.battle_xp(l["steps"], l["kind"], {t["species"] for t in _sec["team"] if t["name"] in _here}, av)
+            _own.credit(_xp, {_here[n] for n in l["levels"]})
+            _less.credit(_xp, {_here[n] for n in _lv})
+        _short = {r: x - _less.exp[r] for r, x in _own.exp.items()}
+        _short["pool"] = _own.pool - _less.pool
+check("one of a core six that sits out for a bird goes in the PC and comes back at the ones the page names, nothing between needs it, and no fight is lower for the experience it missed",
+      not _bench_bad and (_bench_seen > 0 or not _core_built), f"{_bench_seen} seen, {len(_bench_bad)}: {_bench_bad[:4]}")
 check("the Pokémon a fetch would leave in the PC is one no fight, wild lead, field move or catch line wants before the next PC",
       _seat_seen > 0 and not _seat_bad, f"{len(_seat_bad)}: {_seat_bad[:4]}")
 check("a wild Pokémon that can end the battle is thrown at at once, and one that heals is not weakened",

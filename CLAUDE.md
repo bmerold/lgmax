@@ -241,6 +241,13 @@ JSON in `data/`. `tour.py` runs before `sections.py`, so `sections.py` may read 
   its line say which to keep. It is an annotation like `standin.py`: no party, level or
   battle changes. verify.py checks every name against `playthrough.Player.held`, and the seat a
   fetch takes against the section's own log, wild leads, field moves and catch lines.
+  For the three birds only (`balls.BIRDS`) a core run leaves one of the six (or the Fly stand-in) in
+  the PC past trainers, so the catcher has a seat (`inhand.Hand.bench`): one that no fight, wild lead,
+  field move or catch line there needs. The XP it misses is replayed to the League on the ledger, and the
+  bench is made only if nobody goes into a fight below its simulated level and the levels shown are
+  level again by the next section; otherwise the bird is caught without the catcher. Packed as
+  `bw` (the seat, `strip.benched` and the page's `benchSeats`), two `bx` lines (the PC visits) and the
+  log rows' levels.
 - **Game Corner TMs are a store** (`tms.GAME_CORNER_STORE`): the prize room sets no flag, so
   Thunderbolt, Ice Beam, Flamethrower, Shadow Ball and Iron Tail are unlimited from Celadon;
   `economy.py` prices each copy. A section buys one only if it uses it (`drop_idle_buys`): the freed
