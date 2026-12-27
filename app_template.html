@@ -1615,7 +1615,7 @@ const bestBall = sc => !sc ? null
    heals itself: weaken it again each time its bar fills up | 0, the chance in 100 that
    the one hit knocks it out (nobody has a safe one) | 0, [[ball, how many]] found on the
    way and thrown at nothing else: throw them here first | 0, [Ultra Balls to throw
-   first, Poké Balls to have after them, the chance a throw of each] | 0]].
+   first, Poké Balls to have after them, the chance a throw of each, Poké Balls left] | 0]].
    The ball is one the bag holds there, and the weakening is what the party in hand (or
    one fetched from the PC) can really do (weaken.py, inhand.py), never an ideal. The
    Master Ball is never one of them: the guide keeps it for Mewtwo. */
@@ -1676,7 +1676,7 @@ function catchParts(d, st, name){
     steps[steps.length - 1][0] === 0 ? ` That leaves it at about ${c[11]}% HP.` : ""}`;
   // one that heals (Rest: Snorlax) is weakened again, not once: plan[14] (weaken._mending)
   const again = plan[14] ? ` It heals itself: each time its bar fills up again, use ${str(c[9])} again${
-    standIn ? ` (or ${str(then0[1])})` : ""} before you throw. If your Pokémon falls asleep, keep choosing the move until it wakes.` : "";
+    standIn && then0[1] !== c[9] ? ` (or ${str(then0[1])})` : ""} before you throw. If your Pokémon falls asleep, keep choosing the move until it wakes.` : "";
   // ---- the status. A sleep lasts 2-5 turns (STATUS1_SLEEP_TURN); Yawn works a turn late (Cmd_setyawn)
   const asleep = c[14] !== -1 && str(c[14]) === "sleep", yawn = move === "Yawn";
   const status = !who ? "" : `use ${move}${asleep ? "" : " until it lands"}. ${asleep
@@ -1768,7 +1768,7 @@ function catchHtml(d, st, name){
 function ballLines(d, st, cards){
   const rows = catchRows(d, st); if (!rows.length) return [];
   const left = {}, spare = rows.filter(c => c[15]).map(c => `<b>${esc(str(c[1]))}</b>`);
-  rows.forEach(c => { left[str(c[2])] = c[5]; });
+  rows.forEach(c => { left[str(c[2])] = c[5]; if (c[20][17]) left["Poké Ball"] = c[20][17][4]; });
   const bag = Object.entries(left).filter(([, n]) => n).map(([b, n]) => `${n} ${esc(b)}${n === 1 ? "" : "s"}`);
   const none = Object.entries(left).filter(([, n]) => !n).map(([b]) => `${esc(b)}s`);
   return [...rows.filter(c => !c[15] && !cards).map(c => `<b>${esc(str(c[1]))}</b>, ${catchHtml(d, st, str(c[1]))}`),

@@ -760,7 +760,7 @@ def plan_run(setting, cash, mix=None):
                 catches.append({**mine, "odds": {b: throws(name, b, st) for b in BALLS}, "stage": stage, "step": i, "species": name,
                                 "ball": held, "want": ball, "throws": total, "used": used, "left": bag[held], "reach": reach[k],
                                 "missing": t if t > 1e-9 else 0,
-                                **({"mix": {"ultras": mix["ultras"], "backup": mix["backup"],
+                                **({"mix": {"ultras": mix["ultras"], "backup": mix["backup"], "left": bag["Poke"],
                                             "each": {b: st["throws"][b] for b in ("Ultra", "Poke")}}} if mixed else {}),
                                 **({"trade": 1} if trade else {}),
                                 **({"feeds": 1} if (k, j) in setting["feeds"] else {}),

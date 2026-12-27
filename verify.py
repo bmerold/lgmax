@@ -3345,6 +3345,7 @@ for _k, _plan in _ball_plans.items():
     _pt, _x = (_c["stage"], _c["step"]), _c["mix"]
     if _c["species"] != "Moltres": _mix_bad.append((_k, _c["species"], "is not Moltres"))
     _have = _mix_bag[_k]
+    if abs(_have.get("Poke", 0) - _c["used"].get("Poke", 0) - _x["left"]) > 1e-6: _mix_bad.append((_k, "Poké Balls left", _x["left"]))
     _pu, _pp = 1 / _x["each"]["Ultra"], 1 / _x["each"]["Poke"]
     _nu, _np = round(_have.get("Ultra", 0)), math.floor(_have.get("Poke", 0) + 1e-6)
     _tu_, _miss = _in_a_row(_pu, _nu)
@@ -4455,7 +4456,7 @@ for run, rows in _packed.items():
                     or (_l[20][13] and [_pool[_l[20][13][0]], _pool[_l[20][13][1]], _pool[_l[20][13][2]]]) != _needs_heal(_c, _sec, int(stg)) \
                     or {_pool[b]: n for b, n in _l[20][16] or []} != {_BALLS.NAME[b]: n for b, n in (_c.get("spare") or {}).items()} \
                     or _l[20][17] != ([_c["mix"]["ultras"], _c["mix"]["backup"], round(1 / _c["mix"]["each"]["Ultra"], 4),
-                                       round(1 / _c["mix"]["each"]["Poke"], 4)] if _c.get("mix") else 0) \
+                                       round(1 / _c["mix"]["each"]["Poke"], 4), round(_c["mix"]["left"])] if _c.get("mix") else 0) \
                     or bool(_l[20][14]) != bool(_c["mends"]) or bool(_l[20][15]) != bool(_c["risk"]) \
                     or [_l[20][8], _l[20][9] and [_pool[_l[20][9][0]], _l[20][9][1]]] != [
                         round(_c["byFaint"] * 100), [_c["wall"], _c["wallStands"]] if _c["wall"] else 0] \
