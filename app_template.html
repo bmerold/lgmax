@@ -404,6 +404,10 @@ tr.loses{opacity:.62}
 .nextgym{color:var(--ink-2)}
 /* Catch odds: an inline line on catch stops, and the Catching tab's playbooks. */
 .catch-odds{font-size:10.5px;color:var(--ink-3);margin-top:2px;padding-left:26px}
+/* a long catch: numbered steps, each on a line of its own, then what to do if somebody faints */
+.cl-steps{margin:3px 0 2px;padding-left:18px}
+.cl-steps li{margin:2px 0}
+.cl-if{margin-top:3px;font-weight:400;opacity:.9}
 .pb-intro p{font-size:13px;color:var(--ink-2);line-height:1.5;margin:6px 0}
 .pb-tip{background:var(--good-soft);border-left:3px solid var(--good);padding:8px 12px}
 .pb-h{margin:2px 16px 8px}
@@ -1607,75 +1611,117 @@ const bestBall = sc => !sc ? null
    one fetched from the PC) can really do (weaken.py, inhand.py), never an ideal. The
    Master Ball is never one of them: the guide keeps it for Mewtwo. */
 const catchRows = (d, st) => { const at = st ? secStops(d).indexOf(st) : -1; return ((d && d.cb) || []).filter(c => c[0] === at); };
-const timesWord = n => ["", "once", "twice"][n] || `${n} times`;
 const TURN_SECONDS = 5;      // a battle turn (training.SEC_PER_TURN), for a catch's time
-function catchLine(d, st, name){
-  const c = catchRows(d, st).find(c => str(c[1]) === name && !c[15]); if (!c) return "";
+const inBattles = n => `about ${n} battle${n === 1 ? "" : "s"} in 100`;
+/* One catch as the player does it: {lead, steps, notes} in plain words, or null. A catch
+   with nothing to prepare is `lead` alone; a long one (a bird, a fetched catcher, a
+   status and hits) is numbered steps, with "Save first" before them and what to do if
+   somebody faints after them. catchLine joins them for a tooltip; catchHtml lays them out. */
+function catchParts(d, st, name){
+  const c = catchRows(d, st).find(c => str(c[1]) === name && !c[15]); if (!c) return null;
   const lv = c[6] === c[7] ? `Lv ${c[6]}` : `Lv ${c[6]}–${c[7]}`, ball = str(c[2]);
   const f = c[18];
-  // the catcher (inhand.py): as it is in the PC, and the levels it needs first, said once
-  const grind = f && f[6] ? ` and raise it to Lv ${f[6][1]} first (about ${Math.max(1, f[6][2])} min of grinding; it learns ${str(f[10] != null && f[10] !== -1 ? f[10] : c[13])} there)` : "";
-  // the moves the fetched one is there to use, where it has learnt more than four (f[9])
-  const then0 = c[20] && c[20][6];
-  const mustKnow = !f ? [] : [[c[12], c[13]], [c[8], c[9]], then0 ? [then0[0], then0[1]] : [-1, -1]]
-    .filter(([who, mv]) => who === f[0] && mv !== -1 && mv != null).map(([, mv]) => str(mv));
-  const fetch = !f ? "" : `first take ${str(f[0])} (Lv ${f[1]}${f[2] > f[1] ? `–${f[2]}` : ""}${
-    f[3] || f[6] ? "" : f[8] ? ", as you raised it" : f[7] ? ", as you evolved it for the Pokédex" : ", just as you caught it"}) out of the PC ${
-    /^Route/.test(f[4]) ? "on" : "in"} ${prettyMap(f[4])} if it isn't with you (party full? leave ${
-    f[5] !== -1 ? str(f[5]) : coreOn() ? "one that isn't in your six" : "one you won't need before the next PC"} there)${grind}${
-    f[9] && mustKnow.length ? `; it must still know ${mustKnow.join(" and ")}` : ""}. `;
   // c[20] (weaken.py): the plan's own figures, by the field map above catchRows
-  const plan = c[20] || [0, 0, 0, 0, 0, 0, 0, -1, 0, 0, []], who = c[12] === -1 ? "" : str(c[12]), move = c[12] === -1 ? "" : str(c[13]);
-  // plan[10]: the weakening as the player follows it, [[until, uses]] per step. The foe's
-  // HP bar is all that shows (GetHPBarLevel: yellow at half, red at a fifth), so a step
-  // says when to stop, not how often: 0 once, 1 until yellow, 2 until red, 3 False Swipe
-  // to 1 HP. The second step is plan[6] ([who, move, times]); with the first one's aim it
-  // only stands in for a member that fainted.
+  const plan = c[20] || [0, 0, 0, 0, 0, 0, 0, -1, 0, 0, [], 0, 0];
+  const who = c[12] === -1 ? "" : str(c[12]), move = c[12] === -1 ? "" : str(c[13]);
+  const then0 = plan[6], steps = plan[10] || [], hitter = c[8] === -1 ? "" : str(c[8]);
+  const cap = s => s[0].toUpperCase() + s.slice(1);
+  // ---- the catcher (inhand.py): as it is in the PC, and the levels it needs first, said once
+  const mustKnow = !f ? [] : [[c[12], c[13]], [c[8], c[9]], then0 ? [then0[0], then0[1]] : [-1, -1]]
+    .filter(([w, mv]) => w === f[0] && mv !== -1 && mv != null).map(([, mv]) => str(mv));
+  const asIs = !f || f[3] || f[6] ? "" : f[8] ? ", as you raised it" : f[7]
+    ? `, as you evolved it for the Pokédex${f[11] != null && f[11] !== -1 ? `; you caught it as ${str(f[11])}` : ""}` : ", just as you caught it";
+  const fetch = !f ? "" : `At the Pokémon Center ${/^Route/.test(f[4]) ? "on" : "in"} ${prettyMap(f[4])}, take ${str(f[0])} (Lv ${
+    f[1]}${f[2] > f[1] ? `–${f[2]}` : ""}${asIs}) out of the PC if it isn't with you. Party full? Leave ${
+    f[5] !== -1 ? str(f[5]) : coreOn() ? "one that isn't in your six" : "one you won't need before the next PC"} there.${
+    f[6] ? ` Raise it to Lv ${f[6][1]} first (about ${Math.max(1, f[6][2])} min of grinding): it learns ${
+      str(f[10] != null && f[10] !== -1 ? f[10] : c[13])} there.` : ""}${
+    f[9] && mustKnow.length ? ` It must still know ${mustKnow.join(" and ")}.` : ""}`;
+  // ---- the weakening. plan[10]: [[until, uses]] per step. The foe's HP bar is all that
+  // shows (GetHPBarLevel: yellow at half, red at a fifth), so a step says when to stop, not
+  // how often: 0 once, 1 until yellow, 2 until red, 3 False Swipe to 1 HP. The second step
+  // is plan[6] ([who, move, times]); with the first one's aim it only stands in for a
+  // member that fainted.
   const about = n => `about ${n < 1.5 ? "1 use" : `${Math.round(n)} uses`}`;
-  const stepText = (whoIx, mv, [until, uses], more) => `${str(whoIx)} uses ${str(mv)} ${
+  const useText = (mv, [until, uses], more) => `${str(mv)} ${
     until === 0 ? "once"
-    : until === 1 ? `until its HP bar turns yellow, then stops (${about(uses)})`
-    : until === 2 ? `until its HP bar turns red, then stops (${about(uses)}${more ? " more" : ""})`
-    : `until it does no more damage: it is at 1 HP (${about(uses)}${more ? " more" : ""})`}`;
-  const steps = plan[10] || [];
+    : until === 1 ? `until its HP bar turns yellow, then stop (${about(uses)})`
+    : until === 2 ? `until its HP bar turns red, then stop (${about(uses)}${more ? " more" : ""})`
+    : `until it does no more damage: it is then at 1 HP (${about(uses)}${more ? " more" : ""})`}`;
   const standIn = steps.length > 1 && steps[1][0] === steps[0][0];
-  const then = steps.length < 2 ? ""
-    : standIn ? `; if ${str(c[8])} faints first, ${str(plan[6][0])} goes on with ${str(plan[6][1])} until the bar is ${steps[1][0] === 1 ? "yellow" : "red"}`
-    : `; then ${stepText(plan[6][0], plan[6][1], steps[1], true)}`;
-  const hits = c[8] === -1 || !steps.length ? "" : `${stepText(c[8], c[9], steps[0], false)}${then}, to about ${c[11]}% HP`;
-  // a sleep lasts 2-5 turns (STATUS1_SLEEP_TURN) and Yawn works a turn late (Cmd_setyawn)
+  const hits = !hitter || !steps.length ? "" : `use ${useText(c[9], steps[0], false)}${
+    steps.length < 2 ? "" : standIn
+      ? `. If ${hitter} faints first, ${str(then0[0])} goes on with ${str(then0[1])} until the bar is ${steps[1][0] === 1 ? "yellow" : "red"}`
+      : `. Then ${str(then0[0])} uses ${useText(then0[1], steps[1], true)}`}. That leaves it at about ${c[11]}% HP.`;
+  // ---- the status. A sleep lasts 2-5 turns (STATUS1_SLEEP_TURN); Yawn works a turn late (Cmd_setyawn)
   const asleep = c[14] !== -1 && str(c[14]) === "sleep", yawn = move === "Yawn";
-  const until = asleep ? "" : " until it lands";
-  const hit = plan[3] ? "throw at once, at full HP: it can end the battle with its first move"
-    : !who ? hits || "throw at full HP (nothing your party has is sure to leave it standing, or it heals itself)"
-    : !hits ? `lead with ${who} and use ${move}${until}`
-    : plan[4] ? `${hits}; then ${c[8] === c[12] ? `use ${move}${until}` : `switch to ${who} and use ${move}${until}`}`
-    : `lead with ${who} and use ${move}${until}; then switch to ${str(c[8])}: ${hits}`;
-  // what the status user is in for, and what to do about it
-  const after = !who || plan[3] ? "" : ` ${asleep
-      ? `Throw while it sleeps${yawn ? " (it falls asleep at the end of the turn after Yawn)" : ""}; a sleep lasts a few turns only, so when it wakes use ${move} again.`
-      : "Then throw: paralysis lasts the whole battle."} ${who} ${plan[1] ? "moves first" : "moves second, so it takes a hit before each use"}${
-      plan[0] ? ` and faints in about ${plan[0]} battle${plan[0] === 1 ? "" : "s"} in 100: if it does, ${
-        hits && !plan[4] ? `go on without it (${str(c[8])} still makes its hits)` : "send in anyone"} and throw at the awake odds${
-        hits && c[8] === c[12] ? ", from the HP it had got to" : ""} (that is in the count)` : ""}.`;
-  // whoever makes the hits may faint before the last: the balls are then thrown from there
-  const falls = hits && plan[8] && !plan[3] ? ` ${steps.length > 1 && plan[6][0] !== c[8] ? "One of them" : str(c[8])} faints while hitting in about ${
-    plan[8]} battle${plan[8] === 1 ? "" : "s"} in 100: ${steps.length > 1 && plan[6][0] !== c[8] ? "the other still does its part, and you"
-    : "if so, hit no more and"} throw from the HP it is at (that is in the count).` : "";
+  const status = !who ? "" : `use ${move}${asleep ? "" : " until it lands"}. ${asleep
+    ? `Throw while it sleeps${yawn ? " (it falls asleep at the end of the turn after Yawn)" : ""}; a sleep lasts only a few turns, so use ${move} again when it wakes.`
+    : "Paralysis lasts the whole battle."}`;
+  // ---- the balls, with the noun. plan[11]: [[ball, throws]] where the bag runs out of
+  // the first and goes on with a better one it picked up; plan[12]: the ball named is one
+  // the bag holds only from pickups
+  const n = Math.max(1, Math.round(c[4])), turns = Math.round(c[4] + plan[2]);
+  const drawn = plan[11] || 0, found = plan[12] || 0;
+  const nBalls = `about ${n} ${ball}${n === 1 ? "" : "s"}`;
+  const time = n >= 15 ? `, about ${turns} turns (${Math.max(1, Math.round(turns * TURN_SECONDS / 60))} min)` : "";
+  const which = drawn ? `: your ${listOf(drawn.map(([b]) => `${str(b)}s`))}, in that order (the bag has only about ${
+      Math.max(1, Math.round(drawn[0][1]))} of the first for this)`
+    : found ? ` (the ${n === 1 ? "one" : "ones"} you picked up${found === 2 ? ": the bag has no Poké Balls here" : ""})` : "";
+  const throws = `${nBalls}${which} (${oddsPct(c[3])} a throw)${time}`;
   // a long catch: who stands in front while the balls are thrown
-  const wall = !plan[9] || plan[3] ? "" : ` While you throw, keep ${str(plan[9][0])} in front${plan[9][1] === -1 ? " (it cannot be hurt here)"
-    : ` (it stands about ${plan[9][1]} of its attacks)`}${plan[9][1] === -1 ? "." : "; heal it or switch when it is low. The Potions and Revives a long catch takes are not counted."}`;
+  const wall = !plan[9] || plan[3] ? "" : plan[9][1] === -1 ? ` Keep ${str(plan[9][0])} in front while you throw: it cannot be hurt here.`
+    : plan[9][1] < 2 ? ` Keep ${str(plan[9][0])} in front while you throw. Even it faints to an attack or two, so have Revives ready or switch often; they are not counted.`
+    : ` Keep ${str(plan[9][0])} in front while you throw (it stands about ${plan[9][1]} of its attacks); heal it or switch when it is low. The Potions and Revives a long catch takes are not counted.`;
   // a scripted battle (Snorlax, the birds) can't be had again, and no move is safe from a critical hit
   const once = st && str(st[0]) === "event";
-  const save = !once ? "" : c[8] !== -1 ? " Save first: a critical hit can still faint it, and it does not come back."
-    : " Save first: this battle cannot be had again.";
-  // a long catch made awake because the catcher had no seat: say so, it is in the count
-  const alone = plan[7] !== -1 && plan[7] != null && !who
-    ? ` ${str(plan[7])} could paralyse or put it to sleep, but every seat is needed between the two Pokémon Centers here, so it is caught awake (that is in the count).` : "";
-  const n = Math.max(1, Math.round(c[4])), turns = Math.round(c[4] + plan[2]);
-  const time = n >= 15 ? `, about ${turns} turns (${Math.max(1, Math.round(turns * TURN_SECONDS / 60))} min)` : "";
-  const cap = s => s[0].toUpperCase() + s.slice(1);
-  return `${lv}: ${fetch}${fetch ? cap(hit) : hit}.${after}${falls}${alone}${wall} ${ball}s: ~${oddsPct(c[3])} a throw, about ${n}${time}.${save}`.replace(/\.$/, "");
+  const save = !once ? "" : hitter ? "Save first: this battle cannot be had again, and a critical hit can still faint it."
+    : "Save first: this battle cannot be had again.";
+  // ---- what to do when somebody faints. The count of balls is made over these chances.
+  const counted = `The ${n} ball${n === 1 ? "" : "s"} above already allow${n === 1 ? "s" : ""} for this.`;
+  const notes = [];
+  const lead = who && hits && !plan[4];           // the status user goes first, another hits
+  if (who && !plan[3]) notes.push(`${who} ${plan[1] ? "moves first" : "moves second, so it takes a hit before each use"}${
+    !plan[0] ? "." : `. It faints in ${inBattles(plan[0])}: if it does, ${
+      lead ? `go on without it (${hitter} still does its part)` : "send in anyone"} and keep throwing${
+      hits && c[8] === c[12] ? " from the HP it had reached" : ""}. Without ${asleep ? "the sleep" : "the paralysis"} each ball is less likely to work. ${counted}`}`);
+  const two = steps.length > 1 && then0[0] !== c[8];
+  if (hits && plan[8] && !plan[3]) notes.push(`${two ? `${hitter} or ${str(then0[0])}` : hitter} faints while hitting in ${inBattles(plan[8])}: ${
+    two ? "the other still does its part, and then you" : "if so, hit no more and"} throw from wherever its HP bar is. ${counted}`);
+  // a long catch made awake because the catcher had no seat: say so
+  if (plan[7] !== -1 && plan[7] != null && !who)
+    notes.push(`${str(plan[7])} could paralyse it or put it to sleep, but every seat in your party is needed between the two Pokémon Centers here, so it is caught awake. ${counted}`);
+  if (plan[3]) return {lead: `${lv}: throw at once, at full HP: it can end the battle with its first move. ${cap(throws)}.`, steps: [], notes};
+  // nothing to prepare, or one thing: a single line
+  const simple = !once && !f && !(who && hits) && n < 15;
+  if (simple){
+    const first = who ? `Lead with ${who} and ${status}` : hits ? `${hitter}: ${hits}` : "";
+    return {lead: `${lv}: ${first ? `${first} Then throw ${throws}.` : `throw at full HP (nothing your party has is sure to leave it standing, or it heals itself): ${throws}.`}${wall}`,
+            steps: [], notes};
+  }
+  const todo = [];
+  if (fetch) todo.push(fetch);
+  if (who && !hits) todo.push(`Lead with ${who} and ${status}`);
+  else if (who && lead){ todo.push(`Lead with ${who} and ${status}`); todo.push(`Switch to ${hitter} and ${hits}`); }
+  else if (who){
+    todo.push(`Lead with ${hitter} and ${hits}`);
+    todo.push(`${c[8] === c[12] ? "Then" : `Switch to ${who} and`} ${status}`.replace(/^Then use/, "Then use"));
+  }
+  else if (hits) todo.push(`Lead with ${hitter} and ${hits}`);
+  todo.push(`${who || hits ? "Throw" : "Throw at full HP (nothing your party has is sure to leave it standing, or it heals itself):"} ${throws}.${wall}`);
+  return {lead: `${lv}.${save ? " " + save : ""}`, steps: todo, notes};
+}
+/* the same as one string, for a tooltip */
+function catchLine(d, st, name){
+  const p = catchParts(d, st, name); if (!p) return "";
+  return [p.lead, ...p.steps.map((x, i) => `${i + 1}. ${x}`), ...p.notes].join(" ");
+}
+/* and laid out: the lead, the numbered steps each on a line of its own, then the ifs */
+function catchHtml(d, st, name){
+  const p = catchParts(d, st, name); if (!p) return "";
+  return `<span class="cl-lead">${esc(p.lead)}</span>${
+    p.steps.length ? `<ol class="cl-steps">${p.steps.map(x => `<li>${esc(x)}</li>`).join("")}</ol>` : ""}${
+    p.notes.map(x => `<div class="cl-if">${esc(x)}</div>`).join("")}`;
 }
 /* the catch lines of a stop, and what the bag holds after it; `cards`: the species have
    their own cards with their lines (Play's wildBand), so only the bag's are wanted */
@@ -1683,8 +1729,8 @@ function ballLines(d, st, cards){
   const rows = catchRows(d, st); if (!rows.length) return [];
   const left = {}, spare = rows.filter(c => c[15]).map(c => `<b>${esc(str(c[1]))}</b>`);
   rows.forEach(c => { left[str(c[2])] = c[5]; });
-  const bag = Object.entries(left).map(([b, n]) => `${n} ${esc(b)}${n === 1 ? "" : "s"}`);
-  return [...rows.filter(c => !c[15] && !cards).map(c => `<b>${esc(str(c[1]))}</b>, ${esc(catchLine(d, st, str(c[1])))}.`),
+  const bag = Object.entries(left).map(([b, n]) => `${n || "no"} ${esc(b)}${n === 1 ? "" : "s"}`);
+  return [...rows.filter(c => !c[15] && !cards).map(c => `<b>${esc(str(c[1]))}</b>, ${catchHtml(d, st, str(c[1]))}`),
     ...(bag.length ? [`Bag after these catches: about ${listOf(bag)}${spare.length
       ? `, counting one more ${listOf(spare)} in case an in-game trade asks for ${spare.length > 1 ? "them" : "it"}` : ""}.`] : []),
     ...[1, 0].map(money => [money, rows.filter(c => c[16] && c[17] === money)]).filter(([, cs]) => cs.length)
@@ -1692,7 +1738,8 @@ function ballLines(d, st, cards){
         return `Your ${esc(str(cs[0][2]))}s may run out before ${listOf([...new Set(cs.map(c => `<b>${esc(str(c[1]))}</b>`))])}: ${money
         ? "your money did not reach for more at the last shop" : "no shop is open before here"}, so ${gone
         ? "save first, and reset if the balls run out: this battle cannot be had again"
-        : `catch ${new Set(cs.map(c => c[1])).size > 1 ? "them" : "it"} later if they do`}.`; })];
+        : `if they do, come back for ${new Set(cs.map(c => c[1])).size > 1 ? "them" : "it"} later: ${
+          new Set(cs.map(c => c[1])).size > 1 ? "they are" : "it is"} found here any time`}.`; })];
 }
 /* The money model: each run's income by stage vs the run's real purchases. */
 let ECON = _vd().economy || {};
@@ -1868,7 +1915,9 @@ try { MAPZOOM = localStorage.getItem("lgmax-zoom") || "1"; } catch (e) {}
 try { HIDEDONE = localStorage.getItem("lgmax-hidedone") === "1"; } catch (e) {}
 const saveDone = () => { try { runSet("done", JSON.stringify([...DONE])); } catch (e) {} syncTouch(); };
 /* a stop's identity survives re-solves: what it is + where it stands */
-const stopKey = s => [str(s[0]), str(s[1]), s[2], s[3], s[4]].join("|");
+/* A Mart stop (slot 19) adds its section: "Buy 8 Poké Balls" at one door comes again in a
+   later section, and one tick must not mark both. No other stop's key changes. */
+const stopKey = s => [str(s[0]), str(s[1]), s[2], s[3], s[4], ...(s[19] ? ["s" + s[19][5]] : [])].join("|");
 /* A stop's name as shown. One route serves all three starters, so its rival and
    Champion stops are named for the first (tour.py); say the chosen one. A trade
    takes a spare, never the one in the party, which would leave with its held item.
@@ -4941,14 +4990,14 @@ function wildBand(st, d){
     const spr = SPRITES[nm];
     // each species tracks its own catch -- its own checkbox, its own DONE key
     const sk = speciesKey(st, nm.trim()), on = DONE.has(sk);
-    const cl = catchLine(d, st, nm.trim());
+    const cl = catchHtml(d, st, nm.trim());
     return `<div class="foe wild${on ? " caught" : ""}">
       <div class="foe-h">
         <span class="chk sp${on ? " on" : ""}" data-key="${esc(sk)}" title="mark ${esc(nm.trim())} caught">✓</span>
         ${spr ? `<img src="data:image/png;base64,${spr}" alt="">` : ""}
         <span class="foe-n">${esc(nm)}</span>
         ${odds ? `<span class="wild-odds">${esc(odds)}</span>` : ""}</div>
-      ${cl ? `<div class="catch-odds">${esc(cl)}</div>` : ""}
+      ${cl ? `<div class="catch-odds">${cl}</div>` : ""}
     </div>`;
   }).join("");
   return cards ? `<div class="vsband"><div class="foes">${cards}</div></div>` : "";

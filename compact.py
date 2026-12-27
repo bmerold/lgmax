@@ -475,9 +475,12 @@ def main():
         #  renewable, hunt, note, huntHi, teleportLanding, digLanding, boulderPaths,
         #  presses, train, mart]
         # mart (slot 19): 0, or on a Mart stop (balls.py) [shop name, yen, [[ball name,
-        # count, yen], ...], balls more the catches ahead want than the money buys] -- one
-        # run's Poké Ball buy, made where the walk to the next stop passes the shop's
-        # town; the stop stands at the shop's door.
+        # count, yen], ...], balls more the catches ahead want than the money buys,
+        # [the one-chance catch the buy holds a reserve for, how sure in %] or 0, the
+        # section it is in] -- one run's Poké Ball buy, made where the walk to the next
+        # stop passes the shop's town; the stop stands at the shop's door. The section
+        # is part of its tick (the page's stopKey): the same buy at the same door comes
+        # again in a later section.
         # train (slot 18): 0, or on a Train stop (train_stops.py) [index of its row in
         # the section's "tr", [[area, method, fromLevel, toLevel], ...], town] -- where
         # to make the grind, in order; the list is empty where the itinerary names no
@@ -514,10 +517,10 @@ def main():
                 if s.get("train") else 0,
                 [S(s["mart"][0]), s["mart"][1], [[S(b), n, yen] for b, n, yen in s["mart"][2]], s["mart"][3],
                  # the long catch this buy holds a reserve for, and how sure that makes it (balls.SURE)
-                 [S(s["mart"][4]), round(balls.SURE * 100)] if s["mart"][4] else 0]
+                 [S(s["mart"][4]), round(balls.SURE * 100)] if s["mart"][4] else 0, s["mart"][5]]
                 if s.get("mart") else 0]
 
-    def mart_stops(legs, steps, buys, broke):
+    def mart_stops(legs, steps, buys, broke, stage):
         """Put one run's Poké Ball buys of a section into `legs` (in place), each shop as
         a stop of its own just before the route step whose walk passes it (balls.plan_run
         buys there). Like a Train stop it is no route step: the walk is not re-routed, the
@@ -531,7 +534,7 @@ def main():
                     "mart": [balls.shop_name(mart), sum(b["yen"] for b in bs),
                              [[balls.NAME[b["ball"]], b["count"], b["yen"]] for b in bs],
                              sum(x["missing"] for x in broke if (x["step"], x["mart"]) == (i, mart)),
-                             next((b["sure"] for b in bs if b.get("sure")), None)]}
+                             next((b["sure"] for b in bs if b.get("sure")), None), stage]}
             li, si = next((li, si) for li, stops in enumerate(legs) for si, s in enumerate(stops) if s is steps[i])
             legs[li].insert(si, stop)
 
@@ -606,7 +609,7 @@ def main():
         train_stops.insert([stops for _, _, stops in cut], sec,
                            lambda *a: train_stop(stage, *a), steps, held)
         mart_stops([stops for _, _, stops in cut], steps, *([x for x in plan[k] if x["stage"] == stage]
-                                                             for k in ("buys", "broke")))
+                                                             for k in ("buys", "broke")), stage)
         for leg, merged, stops in cut:
             # this leg's maps in the order the walk meets them, with the
             # walk itself as polyline runs per map
@@ -966,7 +969,8 @@ def main():
         # to, minutes of grinding] where this line is the one that raises it or 0, 1 it is
         # in the PC as its Pokédex evolution left it, 1 it was raised above the level it
         # was caught or evolved at, 1 it has learnt more moves than it holds: the line says
-        # which to keep, the move it is raised for or -1] or 0 (inhand.Hand.fetch), 0
+        # which to keep, the move it is raised for or -1, the name it was caught under
+        # where the Pokédex evolved it since or -1] or 0 (inhand.Hand.fetch), 0
         # (the weakening by level, before the bar rules), [% of
         # battles the status user faints in, 1 it surely moves first, expected turns that
         # are no throw, 1 thrown at once because the wild one can end the battle, 1 the
@@ -976,7 +980,10 @@ def main():
         # weakens it faints in before its last hit, [who to keep in front while the balls
         # are thrown, how many of its actions that one stands or -1 for all] or 0,
         # [[until: weaken.ONCE, TO_YELLOW, TO_RED or TO_ONE_HP, expected uses] per
-        # step of the weakening]]]:
+        # step of the weakening], [[ball, throws] in the order thrown] where the bag
+        # runs out of the first and goes on with a better one or 0, 1 the ball thrown is
+        # one the bag holds only from pickups (no shop sold it to the run by then) / 2
+        # and it is thrown because no Poké Ball is left / 0]]:
         # one run's catches outside the Safari Zone, in the order the bag pays for them
         # (balls.plan_run). The weakening is what the party in hand can do (weaken.py); the
         # chance is one in the expected throws of the whole plan (a sleep lasts 2-5 turns),
@@ -991,20 +998,27 @@ def main():
                  round(c["hp"] * 100), S(c["statusBy"]) if c["statusBy"] else -1,
                  S(c["statusMove"]) if c["statusMove"] else -1,
                  S(c["status"]) if c["status"] != "none" else -1, c.get("trade", 0), lack,
-                 1 if lack and any((x["stage"], x["step"]) <= (c["stage"], c["step"]) and x["ball"] in balls.BETTER[c["ball"]]
+                 # (the ball the plan chose for it: a catch thrown with a found Great Ball
+                 # for want of Poké Balls is short because the Poké Ball pass was cut)
+                 1 if lack and any((x["stage"], x["step"]) <= (c["stage"], c["step"]) and x["ball"] in balls.BETTER[c["want"]]
                                    for x in ball_plan["broke"]) else 0,
                  [S(f["name"]), f["level"], f["top"], 1 if f["kept"] else 0, f["town"],
                   S(f["leave"]) if f["leave"] else -1,
                   [f["grind"][0], f["grind"][1], round(f["grind"][2] / 60)] if f["grind"] else 0,
                   1 if f["role"] and not f["kept"] else 0, 1 if f["level"] > f["was"] else 0,
-                  1 if f.get("keep") else 0, S(f["learns"]) if f.get("learns") else -1] if (f := c.get("fetch")) else 0,
+                  1 if f.get("keep") else 0, S(f["learns"]) if f.get("learns") else -1,
+                  S(f["caughtAs"]) if f.get("caughtAs") else -1] if (f := c.get("fetch")) else 0,
                  [[lo, n, round(hp * 100)] for lo, n, hp in c["bands"]] if len(c["bands"]) > 1 else 0,
                  [round(c["faint"] * 100), 1 if c["first"] else 0, round(c["turns"], 1),
                   1 if c["now"] else 0, 1 if c["hitsFirst"] else 0, c.get("once", 0),
                   [S(t["by"]), S(t["move"]), t["hits"]] if (t := c["then"]) else 0,
                   S(c["noSeat"]) if c.get("noSeat") else -1, round(c["byFaint"] * 100),
                   [S(c["wall"]), c["wallStands"]] if c["wall"] else 0,
-                  [[x["until"], x["uses"]] for x in c["steps"]]]])
+                  [[x["until"], x["uses"]] for x in c["steps"]],
+                  [[S(balls.NAME[b]), round(n, 1)] for b, n in c["used"].items()] if len(c["used"]) > 1 else 0,
+                  0 if any(b["ball"] == c["ball"] and (b["stage"], b["step"]) <= (c["stage"], c["step"])
+                           for b in ball_plan["buys"]) or c["ball"] == "Poke"
+                  else 2 if c["want"] != c["ball"] else 1]])
         # the app finds a purchase by its stop, like every other line
         place = functools.lru_cache(maxsize=None)(lambda s: stop_places(rows[str(s)], s))
         for p in purchases:

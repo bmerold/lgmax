@@ -274,6 +274,15 @@ def cost(n, ball):
 
 _HANDED, _PLANS = {}, {}
 KEPT_PLANS = 4               # plans cached: each holds its run, so the cache must stay small
+def reset_caches():
+    """Forget what was worked out under one run's solve (budget.settle calls this first):
+    `_handed` reads progression.full_availability(), which follows the trade mode and the
+    run's commitments, and `_PLANS` holds whole runs. What a catch costs a given party
+    (weaken._advise and below) is a pure function of its arguments and is kept: it is
+    most of a plan's time, and the budget's rounds ask for the same catches again."""
+    _HANDED.clear(); _PLANS.clear()
+
+
 def _handed(route):
     """line root -> (stage, step) of the stop that hands it over, once per route object."""
     hit = _HANDED.get(id(route))
@@ -519,8 +528,10 @@ def plan_run(setting, cash):
     it holds, `stock`)}, made on the walk to that step; broke:
     {stage, step, mart, ball, missing}, the balls a pass wanted and the money in hand
     did not reach (it may have bought none);
-    catches: {stage, step, species, ball, throws, used: {ball: throws taken from the
-    bag, its own first and then a better one}, left: of that ball in the bag after,
+    catches: {stage, step, species, ball: the one thrown, want: the one the plan chose
+    (the bag may hold none of it and go on to a better one a pickup put there), throws,
+    used: {ball: throws taken from the bag, its own first and then a better one}, left:
+    of that ball in the bag after,
     missing: throws the bag could not cover, reach: the balls it could have been (sold
     by a shop passed, or picked up), level: [lowest, highest] the wild one is found
     at, by, move, hits, hp, bands, dist, statusBy, statusMove, status: the weakening
@@ -590,7 +601,7 @@ def plan_run(setting, cash):
                     if use > 0: used[b] = use
                     if t <= 1e-9: break
                 if t > 1e-9: short.append({"stage": stage, "step": i, "species": name, "ball": held,
-                                           "missing": round(t, 2)})
+                                           "want": ball, "missing": round(t, 2)})
                 # in Poké Ball throws, so that a dearer ball is not chosen for missing fewer
                 lacking += t * odds[(k, j, "Poke")] / total
                 thrown_n += total
@@ -601,7 +612,7 @@ def plan_run(setting, cash):
                 mine["turns"], mine["faint"] = mine["turnsBy"][held], mine["faintBy"][held]
                 del mine["turnsBy"], mine["faintBy"]
                 catches.append({**mine, "odds": {b: throws(name, b, st) for b in BALLS}, "stage": stage, "step": i, "species": name,
-                                "ball": held, "throws": total, "used": used, "left": bag[held], "reach": reach[k],
+                                "ball": held, "want": ball, "throws": total, "used": used, "left": bag[held], "reach": reach[k],
                                 "missing": t if t > 1e-9 else 0,
                                 **({"trade": 1} if trade else {}),
                                 **({"once": 1} if (k, j) in setting["once"] else {})})
