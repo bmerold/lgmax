@@ -964,7 +964,7 @@ def advise(species, levels, party, ball="Poke", badges=NO_BADGES, again=None):
     key = (species, tuple(levels), tuple((m["species"], m["name"], m["level"], m.get("top", m["level"]),
                                            tuple(m["moves"]), bool(m.get("frail"))) for m in party), ball, tuple(badges), again)
     out = dict(_advise(*key))
-    return {**out, "throws": dict(out["throws"]), "turnsBy": dict(out["turnsBy"]), "faintBy": dict(out["faintBy"]),
+    return {**out, "throws": dict(out["throws"]), "turnsBy": dict(out["turnsBy"]), "faintBy": dict(out["faintBy"]), "byFaintBy": dict(out["byFaintBy"] or ()),
             "bands": [list(b) for b in out["bands"]], "steps": [dict(x) for x in out["steps"]],
             "then": dict(out["then"]) if out["then"] else None}
 
