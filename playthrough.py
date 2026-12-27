@@ -229,6 +229,13 @@ class Player:
         # stone) is done once it is in hand: a six seated its Vaporeon for six sections before
         # its first fight, and was told to box a "Vaporeon" this player still had as Eevee
         self.evolve(late)
+        # An evolution by trade needs no battle: one along that this section shows traded is
+        # traded by its end. (A Golem no trainer was sent since section 19 was still a Graveler
+        # here in section 25, when the page puts the Golem in the PC for a bird's catcher.)
+        for m in self.party:
+            to = fields.get(self.line(m.name), m.name)
+            if any(ev["method"].startswith("TRADE") and E.SPECIES[ev["to"]]["name"] == to
+                   for ev in E.EVOS.get(self.names[m.name], [])): m.name = to
         held.append((self.roots(), {}))
 
     def evolve(self, rows):
