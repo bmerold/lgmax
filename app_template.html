@@ -1653,7 +1653,10 @@ function catchParts(d, st, name){
   const hits = !hitter || !steps.length ? "" : `use ${useText(c[9], steps[0], false)}${
     steps.length < 2 ? "" : standIn
       ? `. If ${hitter} faints first, ${str(then0[0])} goes on with ${str(then0[1])} until the bar is ${steps[1][0] === 1 ? "yellow" : "red"}`
-      : `. Then ${str(then0[0])} uses ${useText(then0[1], steps[1], true)}`}. That leaves it at about ${c[11]}% HP.`;
+      : `. Then ${str(then0[0])} uses ${useText(then0[1], steps[1], true)}`}.${
+    // the bar says where it stands after "until yellow" or "until red"; a mean HP there
+    // counts the battles where the hitter fell first, and reads above the bar's colour
+    steps[steps.length - 1][0] === 0 ? ` That leaves it at about ${c[11]}% HP.` : ""}`;
   // ---- the status. A sleep lasts 2-5 turns (STATUS1_SLEEP_TURN); Yawn works a turn late (Cmd_setyawn)
   const asleep = c[14] !== -1 && str(c[14]) === "sleep", yawn = move === "Yawn";
   const status = !who ? "" : `use ${move}${asleep ? "" : " until it lands"}. ${asleep
@@ -1730,13 +1733,17 @@ function ballLines(d, st, cards){
   const rows = catchRows(d, st); if (!rows.length) return [];
   const left = {}, spare = rows.filter(c => c[15]).map(c => `<b>${esc(str(c[1]))}</b>`);
   rows.forEach(c => { left[str(c[2])] = c[5]; });
-  const bag = Object.entries(left).map(([b, n]) => `${n || "no"} ${esc(b)}${n === 1 ? "" : "s"}`);
+  const bag = Object.entries(left).filter(([, n]) => n).map(([b, n]) => `${n} ${esc(b)}${n === 1 ? "" : "s"}`);
+  const none = Object.entries(left).filter(([, n]) => !n).map(([b]) => `${esc(b)}s`);
   return [...rows.filter(c => !c[15] && !cards).map(c => `<b>${esc(str(c[1]))}</b>, ${catchHtml(d, st, str(c[1]))}`),
-    ...(bag.length ? [`Bag after these catches: about ${listOf(bag)}${spare.length
+    ...(bag.length || none.length ? [`${bag.length ? `Bag after these catches: about ${listOf(bag)}` : `These catches are expected to use up your ${listOf(none)}`}${spare.length
       ? `, counting one more ${listOf(spare)} in case an in-game trade asks for ${spare.length > 1 ? "them" : "it"}` : ""}.`] : []),
     ...[1, 0].map(money => [money, rows.filter(c => c[16] && c[17] === money)]).filter(([, cs]) => cs.length)
       .map(([money, cs]) => { const gone = cs.some(c => c[20] && c[20][5]);     // a battle that cannot be had again
-        return `Your ${esc(str(cs[0][2]))}s may run out before ${listOf([...new Set(cs.map(c => `<b>${esc(str(c[1]))}</b>`))])}: ${money
+        // (a ball the run only picked up, c[20][12]: no shop sold it, whatever the money)
+        const found = cs.every(c => c[20] && c[20][12]);
+        return `Your ${esc(str(cs[0][2]))}s may run out before ${listOf([...new Set(cs.map(c => `<b>${esc(str(c[1]))}</b>`))])}: ${found
+        ? "you have only the ones you found, and no shop on the way has sold them yet" : money
         ? "your money did not reach for more at the last shop" : "no shop is open before here"}, so ${gone
         ? "save first, and reset if the balls run out: this battle cannot be had again"
         : `if they do, come back for ${new Set(cs.map(c => c[1])).size > 1 ? "them" : "it"} later: ${
