@@ -3969,7 +3969,7 @@ def _stuns(mv, me):
     the move's (BattleScript_EffectParalyze runs `typecalc`) or its ability to paralysis."""
     return E.MOVES[mv]["effect"] == "PARALYZE" and E.MOVES[mv]["power"] == 0 \
         and E.type_mult(E.MOVES[mv]["type"], me["types"]) != 0 and me["ability"] != "LIMBER"
-def _play_policy(steps, wild, wlevel, stage, trials=4000, slowed=False):
+def _play_policy(steps, wild, wlevel, stage, trials=4000, slowed=False, ball=None):
     """A weakening played turn by turn, seeded: `steps` [(species, level, moves, move,
     until, name)] in order. Each trial rolls the wild one's IVs (HP, Defense, Sp. Def:
     CreateBoxMon rolls each 0-31), and each turn the wild
@@ -3987,10 +3987,13 @@ def _play_policy(steps, wild, wlevel, stage, trials=4000, slowed=False):
     stands in front as this begins. A turn whose action is a switch: the switch is made
     before any move (SetActionsAndBattlersTurnOrder puts B_ACTION_SWITCH first,
     src/battle_main.c), then the wild one's move goes at whoever came in. Only a fainted one is
-    replaced between turns, with no move of the wild one's (HandleFaintedMonActions). ->
+    replaced between turns, with no move of the wild one's (HandleFaintedMonActions).
+    `ball`: then the last that hit stays in front, and it is thrown until it catches; after
+    each that misses the wild one moves (a ball is an action before any move too). ->
     ({(HP, max HP, last member that hit, the hits it took part in standing, it fell, it
-     is paralysed): share}, [mean uses per step], mean turns, the chance somebody fell)."""
-    key = (tuple((sp, lvl, tuple(mvs), mv, until, name) for sp, lvl, mvs, mv, until, name in steps), wild, wlevel, stage, slowed)
+     is paralysed): share}, [mean uses per step], mean turns, the chance somebody fell, with
+    `ball` before the catch)."""
+    key = (tuple((sp, lvl, tuple(mvs), mv, until, name) for sp, lvl, mvs, mv, until, name in steps), wild, wlevel, stage, slowed, ball)
     if key in _POLICIES: return _POLICIES[key]
     rng = _random.Random(1980)
     has = _O.badges_for(stage)
@@ -4054,6 +4057,14 @@ def _play_policy(steps, wild, wlevel, stage, trials=4000, slowed=False):
                 if mine[name] <= 0: front, fell, ever = None, True, True; break
                 if until == 0 and used: break
         ends[hp, top, prev, stood, fell, prev in numb] += 1 / trials
+        if ball and front and not ever:
+            at = [hp, top, "paralysis"] if slowed else [hp, top]
+            chance, prof = _CAPTURE.chance_at(E.SPECIES[wild]["catchRate"], ball, *at), next(m[-1] for m in made if m[0] == front)
+            while not ever and rng.random() >= chance:
+                if slowed and rng.random() < 0.25: continue
+                p = prof[rng.choice(known)]
+                if p and rng.random() < p["accuracy"] / 100: mine[front] -= rng.choices(list(p["dist"]), list(p["dist"].values()))[0]
+                ever = mine[front] <= 0
         fell_any += ever / trials
     _POLICIES[key] = (dict(ends), uses, turns, fell_any)
     return _POLICIES[key]
@@ -4176,11 +4187,14 @@ _TRIALS = 4000
 # are rounded to on the page (one decimal).
 _NEAR, _FLOOR = 0.03, 0.05
 _gaps, _levels_seen = [], 0
-def _played_out(hit_by, stat, solo, wild, wlevel, stage, ball, trials):
+def _played_out(hit_by, stat, solo, wild, wlevel, stage, ball, trials, walled=True):
     """(throws, turns that are no throw, the chance the status user faints, the chance a
     member that hits does, [uses per step]) of one catch line against a wild one of one
     level, played out: `hit_by` as _play_policy takes it, `stat` (species, level, moves,
     move, status, it makes the hits itself, the hits come first) or None.
+    `walled`: the line names somebody else to stand in front while the balls are thrown; else
+    the last that hit does, and the chance that it faints runs to the catch (its own
+    battles: a second replay, for that figure alone).
     A paralysis put on before the hits (`stat` leads) is played first: where it lands
     the hits and the throws are made on a wild one that is paralysed (it loses a turn
     in four), and where its user faints first, on one that is not."""
@@ -4192,12 +4206,14 @@ def _played_out(hit_by, stat, solo, wild, wlevel, stage, ball, trials):
     if stat and hit_by and not solo and not stat[6]:
         _t, u, f = _replay(*stat[:4], wild, wlevel, 0, [(1.0, 1.0, 1.0)], trials=max(750, trials * 3 // 4))
         slow, plain = (_play_policy(hit_by, wild, wlevel, stage, trials, slowed=x) for x in (True, False))
+        down = [res[3] if walled else _play_policy(hit_by, wild, wlevel, stage, trials, x, ball)[3] for x, res in ((True, slow), (False, plain))]
         th = (1 - f) * sum(sh / odds_of(hp, top, stat[4]) for (hp, top, *_), sh in slow[0].items()) \
             + f * sum(sh / odds_of(hp, top) for (hp, top, *_), sh in plain[0].items())
-        return (th, u + (1 - f) * slow[2] + f * plain[2], f, (1 - f) * slow[3] + f * plain[3],
+        return (th, u + (1 - f) * slow[2] + f * plain[2], f, (1 - f) * down[0] + f * down[1],
                 [(1 - f) * a + f * b for a, b in zip(slow[1], plain[1])])
     ends, uses, tu, fell = _play_policy(hit_by, wild, wlevel, stage, trials) if hit_by \
         else ({(None, None, None, 0, False, False): 1.0}, [], 0.0, 0.0)
+    if hit_by and not stat and not walled: fell = _play_policy(hit_by, wild, wlevel, stage, trials, ball=ball)[3]
     th = fa = 0.0
     groups = collections.defaultdict(collections.Counter)      # (how the status user starts) -> odds
     for (hp, top_hp, prev, stood, down, numb), share in ends.items():
@@ -4310,6 +4326,10 @@ def _play_risked(step, wild, stage, ball, levels, again, trials=12000):
                 used = E.MOVES[pick[0]]["effect"] != "PROTECT" if quick else strikes(pick)
             if mine > 0 and not (numb and rng.random() < 0.25) and rng.random() < acc: hp -= rng.choice(rolled(l, iv, rng.random() < crit))
             if hp > 0 and quick: strikes(pick)
+            if hp > 0:
+                # it stays in front: a move of the wild one's after every ball that misses
+                chance = _CAPTURE.chance_at(rate, ball, hp, top)
+                while mine > 0 and rng.random() >= chance: strikes(rng.choice(acts[l]))
             down = down or mine <= 0
             if hp > 0: break
             kos += 1; turns += again
@@ -4727,7 +4747,7 @@ for run, rows in _packed.items():
                 for _lw, _share_l in _shares:
                     # (a table's levels share the trials: the noise of the sum stays that of one level)
                     _one = _played_out(_hit_by, _stat, _solo, _names[_c["species"]], _lw, int(stg), _ball,
-                                       _TRIALS if len(_shares) == 1 else max(_TRIALS // 4, round(_TRIALS * _share_l)))
+                                       _TRIALS if len(_shares) == 1 else max(_TRIALS // 4, round(_TRIALS * _share_l)), bool(_l[20][9]))
                     _th += _share_l * _one[0]; _tu += _share_l * _one[1]; _fa += _share_l * _one[2]
                     _by_faint += _share_l * _one[3]
                     _uses = [u + _share_l * x for u, x in zip(_uses, _one[4])]

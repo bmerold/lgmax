@@ -1022,7 +1022,8 @@ def main():
         # weakening comes before the status move, 1 the battle cannot be had again, [who
         # weakens it further after the first, with which move, how many times] or 0, the
         # catcher that had no seat between the two PCs or -1, % of battles a member that
-        # weakens it faints in before its last hit, [who to keep in front while the balls
+        # weakens it faints in (before its last hit where another is named to stand in front
+        # after it, else before the catch), [who to keep in front while the balls
         # are thrown, how many of its actions that one stands or -1 for all] or 0,
         # [[until: weaken.ONCE, TO_YELLOW, TO_RED or TO_ONE_HP, expected uses] per
         # step of the weakening], [[ball, throws] in the order thrown] where the bag

@@ -361,6 +361,26 @@ def _stands(alive, j):
     return alive[last] * (alive[last] / alive[last - 1]) ** (j - last)
 
 
+@functools.lru_cache(maxsize=200_000)
+def _falls_throwing(foe, stood, par, chance):
+    """The chance a member in front, that has stood `stood` wild actions (each no Protect),
+    falls while balls of catch chance `chance` are thrown: the wild one acts after every
+    ball that misses. `foe`: _foe of the two; `par`: it is paralysed (its actions are then
+    counted as `hurt` counts them, a paralysing one among them)."""
+    blocked, hurt, _first, stuns, _calm = foe
+    # of the balls and the actions that can hurt, the next to come is an action:
+    more = (1 - chance) * (1 - blocked) / (chance + (1 - chance) * (1 - blocked))
+    at = stood if par else stood / max(1 - stuns, 1e-9)
+    up = was = _stands_at(hurt, at)
+    if was <= 0: return 1.0
+    out, left, n = 0.0, 1.0, 0
+    while left > 1e-4 and up > 0:
+        n += 1; left *= more
+        now = _stands_at(hurt, at + n)
+        out += left * (up - now) / was; up = now
+    return min(1.0, out)
+
+
 def _status_moves(party, wild, level):
     """[(member, move const)] for the status moves the party can put on the wild one."""
     types, mine, out = E.SPECIES[wild]["types"], _abilities(wild), []
@@ -951,8 +971,10 @@ def advise(species, levels, party, ball="Poke", badges=NO_BADGES, again=None):
       by, byLevel, move, hits: the first step's member, level, move and uses (rounded,
         at least 1); then: None or {by, level, move, hits, until}: the second step's;
       hp: the mean HP fraction the weakening ends on; bands: [[lowest level, hits, hp]];
-      byFaint: the chance a member that weakens faints at it (the next step goes on, or
-        the balls are thrown from where it had got to: that is in the count);
+      byFaint: the chance a member that weakens faints (the next step goes on, or the
+        balls are thrown from where it had got to: that is in the count): before its hits
+        are done where another stands in front after them (`wall`, or the status user), else
+        before the catch;
       statusBy, statusMove, status ("none"), statusLevel: who uses which status move,
         at what level; faint: the chance it faints before its job is done; first: it
         surely moves before the wild Pokémon;
@@ -1043,14 +1065,14 @@ def _crits(member, at, move, wild, l, badges, rolls):
 
 def _risked(species, levels, m, mv, badges, again):
     """One use of a move that may knock the wild one out, then balls: ({ball: throws},
-    turns, the chance the member faints, the chance of the knock-out, the mean HP fraction
+    turns, {ball: the chance the member faints before the catch}, the chance of the knock-out, the mean HP fraction
     the balls are thrown at) of the whole catch. After a knock-out the next one is looked
     for (`again` turns) and it starts over. A member that faints, or is paralysed and
     loses the turn, before its use leaves the balls to be thrown at full HP."""
     member, rate = (m["species"], tuple(m["moves"])), E.SPECIES[species]["catchRate"]
-    ko, falls, turns, hp, throws = 0.0, 0.0, 0.0, 0.0, [0.0] * len(BALLS)
+    ko, turns, hp, throws, falls = 0.0, 0.0, 0.0, [0.0] * len(BALLS), [0.0] * len(BALLS)
     for l, share in levels:
-        blocked, alive, _f, stuns, _calm = _foe(m["species"], m["level"], member[1], species, l)
+        blocked, alive, _f, stuns, _calm = against = _foe(m["species"], m["level"], member[1], species, l)
         ahead = outruns(m["species"], m["level"], species, l)
         # it acts first and stands, or the wild one does and leaves it able to
         used = ahead + (1 - ahead) * alive[1] * (1 - stuns * (1 - PARALYSED_MOVES))
@@ -1063,11 +1085,15 @@ def _risked(species, levels, m, mv, badges, again):
                     w = part * p * q
                     if r >= top: out += w; continue
                     hp += share * w * (top - r) / top
-                    for k, b in enumerate(BALLS): throws[k] += share * w / CAP.chance_at(rate, b, top - r, top)
+                    for k, b in enumerate(BALLS):
+                        chance = CAP.chance_at(rate, b, top - r, top)
+                        throws[k] += share * w / chance
+                        # it stays in front while the balls are thrown
+                        falls[k] += share * w * alive[1] * _falls_throwing(against, 1, False, chance)
         ko += share * out
-        falls += share * ((1 - ahead) * (1 - alive[1]) + ahead * (1 - alive[1]) * (1 - out))
+        for k in range(len(BALLS)): falls[k] += share * ((1 - ahead) * (1 - alive[1]) + ahead * (1 - alive[1]) * (1 - out))
     more = 1 / (1 - ko)
-    return {b: t * more for b, t in zip(BALLS, throws)}, (turns + ko * again) * more, min(1.0, falls * more), ko, hp * more
+    return {b: t * more for b, t in zip(BALLS, throws)}, (turns + ko * again) * more, {b: min(1.0, f * more) for b, f in zip(BALLS, falls)}, ko, hp * more
 
 
 @functools.lru_cache(maxsize=200_000)
@@ -1137,6 +1163,21 @@ def _advise(species, levels, party, ball, badges, again):
                 faint[b] += share * fa
             falls += share * sum(p for (*_x, ever, _par), p in ends if ever)
         return throws, turns, faint, falls
+
+    def fallen(n, status, b):
+        """The chance a member that hits has fainted by the time ball `b` catches it, where
+        the last of them stays in front (nobody, or a lead, has the status move)."""
+        by, k, out = {m["name"]: m for m, _, _ in plans[n]}, BALLS.index(b), 0.0
+        for l, share in levels:
+            f = led(status[0], status[1], l)[0] if status else 1.0
+            for part, slow in ((1 - f, True), (f, False)):
+                if part <= 0: continue
+                at = _STATUS_AT[STATUS[E.MOVES[status[1]]["effect"]]] if slow else 0
+                for (key, prev, j, _fell, ever, par), p in weakened(n, l, slow)[0]:
+                    m = by[prev]
+                    out += share * part * p * (1.0 if ever else _falls_throwing(
+                        _foe(m["species"], m["level"], tuple(m["moves"]), species, l, slow), j, par, key[k][at]))
+        return out
 
     def spread(n, status):
         """((share of the battles, (expected throws per ball of BALLS)), ...) of a plan, by
@@ -1223,7 +1264,7 @@ def _advise(species, levels, party, ball, badges, again):
             chosen = singles[tried[0][1]]
             got = mending(chosen, MENDING_TRIALS)
             if rank_of(got) + TURN_YEN * (len(chosen) - 1) < best[0]: mend = got; plan = chosen; status = None
-    if mend: throws, turns, falls = mend[0], mend[1], mend[2][ball]
+    if mend: throws, turns = mend[0], mend[1]
     # nobody has a safe hit: one that probably leaves it standing, where there is another
     # to meet if it does not, and where that is cheaper than what there is
     risk = None
@@ -1244,6 +1285,12 @@ def _advise(species, levels, party, ball, badges, again):
     steps = [{"by": m["name"], "level": m["level"], "move": E.MOVES[mv]["name"], "until": until, "uses": round(u, 1)}
              for (m, mv, until), u in zip(plan, uses)]
     hits = max(1, round(uses[0])) if plan else 0
+    # Who stands in front while the balls are thrown is told on a long catch (`wall`). On any
+    # other it is the last that hit, and what may befall it until the catch counts too.
+    own = [m for m in party if not m["frail"]]
+    walled = len(lv) == 1 and bool(own) and not flees and throws[ball] >= COMBO_FROM
+    falls_by = falls if risk else mend[2] if mend else \
+        {b: falls if walled or not plan or (status and not status[2]) else fallen(n_best, status, b) for b in BALLS}
     same = bool(status) and bool(plan) and status[0]["name"] == plan[0][0]["name"]
     out = {"by": steps[0]["by"] if plan else None, "move": steps[0]["move"] if plan else None,
            "byLevel": steps[0]["level"] if plan else 0,
@@ -1251,9 +1298,9 @@ def _advise(species, levels, party, ball, badges, again):
            "steps": tuple(tuple(x.items()) for x in steps),
            "then": tuple({"by": steps[1]["by"], "level": steps[1]["level"], "move": steps[1]["move"],
                           "hits": max(1, round(uses[1])), "until": steps[1]["until"]}.items()) if len(plan) > 1 else None,
-           "byFaint": 0.0 if same or not plan else falls,
-           # (one that heals is hit for as long as the balls miss, so that goes by the ball)
-           "byFaintBy": tuple(mend[2].items()) if mend else None,
+           "byFaint": 0.0 if same or not plan else falls_by[ball],
+           # (it stays in front for as long as the balls miss, so that goes by the ball)
+           "byFaintBy": tuple(falls_by.items()) if plan and not same else None,
            "statusBy": None, "statusMove": None, "status": "none", "statusLevel": 0,
            "faint": 0.0, "first": False, "hitsFirst": False, "wall": None, "wallStands": 0,
            "now": flees, "traps": traps, "mends": bool(mend), "risk": max(1e-4, round(risk[3][3], 4)) if risk else 0, "throws": tuple(throws.items()), "turns": turns[ball],
@@ -1265,8 +1312,7 @@ def _advise(species, levels, party, ball, badges, again):
                    status=STATUS[E.MOVES[smv]["effect"]], faint=faint[ball],
                    first=all(foe(holder, l)[2] for l in lv))
     if not (mend or risk or flees) and throws["Poke"] >= COMBO_FROM: out["spread"] = spread(n_best, status)
-    own = [m for m in party if not m["frail"]]
-    if len(lv) == 1 and own and not flees and throws[ball] >= COMBO_FROM:
+    if walled:
         # who stands in front while the balls are thrown: the one that stands the most actions
         stands = lambda x: sum(foe(x, lv[0])[1][1:])
         # best first, so that whoever a fetch leaves in the PC can be passed over (balls._seats)
