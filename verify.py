@@ -3816,6 +3816,12 @@ def _bar_colour(hp, maxhp):
 def _step_done(until, hp, maxhp):
     """Is a step over at this HP? 1: the bar is no longer green; 2: it is red; 3: 1 HP."""
     return hp <= 1 if until == 3 else _bar_colour(hp, maxhp) < 3 if until == 1 else _bar_colour(hp, maxhp) < 2 if until == 2 else False
+# The type pairs with no effect, read here from the game's own table (gTypeEffectiveness,
+# src/battle_main.c) and not from the engine: engine.damage_rolls hands Night Shade,
+# Seismic Toss, Sonic Boom and Dragon Rage their set amount before it looks at a type,
+# so a check through it would agree with the planner whatever either did.
+_NO_EFFECT = {(a, b) for a, b in re.findall(r"TYPE_(\w+), TYPE_(\w+), TYPE_MUL_NO_EFFECT", open(os.path.join(
+    os.environ.get("LGMAX_POKEFIRERED", os.path.expanduser("~/pokefirered")), "src/battle_main.c")).read())}
 def _step_safe(sp, top, moves, move, wild, level, until):
     """Can `move`, used `until`, never faint a wild one of `level`? Its hardest hit on the
     weakest specimen (_top_roll) is under every HP the step is used at: any HP from full
@@ -4296,6 +4302,10 @@ for run, rows in _packed.items():
                     _until = _untils[len(_hit_by)] if len(_hit_by) < len(_untils) else -1
                     # (the level its typical rolls are made at: a fetched one's lowest)
                     _hit_by.append((_sp, _f["level"] if _f and _pool[_who] == _f["name"] else _top, _moves, _move, _until, _pool[_who]))
+                    # nor is it a move the wild one's type shrugs off, a set-amount one
+                    # included (their scripts run `typecalc` like any other)
+                    if any((E.MOVES[_move]["type"], t) in _NO_EFFECT for t in E.SPECIES[_names[_c["species"]]]["types"]):
+                        _cb_bad.append((run, stg, _c["species"], _pool[_who], _pool[_mv], "has no effect on it"))
                     # the step cannot faint the weakest one of any level it turns up at
                     for _lw in _wlv:
                         _steps_seen += 1
@@ -4418,6 +4428,15 @@ for _m in (_ray, _scy):
             if _offered != _allowed: _safe_bad.append((_m["name"], _mvx, _wildx, sorted(_offered), sorted(_allowed)))
 _tb = set(_WEAKEN.safe_untils(_ray["species"], 45, _ray["moves"], "MOVE_THUNDERBOLT", "SPECIES_ARTICUNO", (50,)))
 _ts = set(_WEAKEN.safe_untils(_ray["species"], 45, _ray["moves"], "MOVE_THUNDER_SHOCK", "SPECIES_ARTICUNO", (50,)))
+_immune_toy = [(mv, w) for mv, w, none in (
+    ("MOVE_SEISMIC_TOSS", "SPECIES_HAUNTER", True), ("MOVE_SONIC_BOOM", "SPECIES_GASTLY", True), ("MOVE_NIGHT_SHADE", "SPECIES_DITTO", True),
+    ("MOVE_NIGHT_SHADE", "SPECIES_DODUO", True), ("MOVE_FALSE_SWIPE", "SPECIES_GASTLY", True), ("MOVE_DRAGON_RAGE", "SPECIES_GASTLY", False),
+    ("MOVE_NIGHT_SHADE", "SPECIES_HAUNTER", False), ("MOVE_SEISMIC_TOSS", "SPECIES_SNORLAX", False), ("MOVE_FALSE_SWIPE", "SPECIES_ARTICUNO", False))
+    if bool(_WEAKEN.safe_untils("SPECIES_MEW", 30, [mv], mv, w, (20,))) == none
+    or none != any((E.MOVES[mv]["type"], t) in _NO_EFFECT for t in E.SPECIES[w]["types"])]
+check("a set-amount move (Seismic Toss, Night Shade, Sonic Boom, Dragon Rage) or False Swipe is no weakening move against a type the game's table gives it no effect on",
+      ("NORMAL", "GHOST") in _NO_EFFECT and ("GHOST", "NORMAL") in _NO_EFFECT and ("FIGHTING", "GHOST") in _NO_EFFECT and not _immune_toy,
+      f"{len(_NO_EFFECT)} pairs with no effect; {_immune_toy}")
 check("a weakening step is offered only where its top roll is under every HP the bar lets it be used at, and False Swipe only to 1 HP",
       not _safe_bad and _WEAKEN.TO_YELLOW not in _tb and _WEAKEN.TO_YELLOW in _ts
       and set(_WEAKEN.safe_untils(_scy["species"], 25, _scy["moves"], "MOVE_FALSE_SWIPE", "SPECIES_ARTICUNO", (50,))) == {_WEAKEN.TO_ONE_HP},

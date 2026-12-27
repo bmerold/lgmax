@@ -202,12 +202,30 @@ def _top_hit(species, top, moves, move, wild, level):
     return worst, hp
 
 
+# Moves whose damage is a set amount: the level (Night Shade, Seismic Toss), 40 (Dragon
+# Rage), 20 (Sonic Boom), half the HP left (Super Fang). Each of their scripts still runs
+# `typecalc` first (BattleScript_EffectLevelDamage, EffectDragonRage, EffectSonicboom,
+# EffectSuperFang, data/battle_scripts_1.s), so Seismic Toss does nothing to a Gastly
+# and Night Shade nothing to a Ditto. engine.damage_rolls gives them their amount
+# whatever the types, so the catch planner asks the type chart itself.
+# False Swipe is offered without its damage being looked at, so it is asked here too (a
+# Normal move, nothing to a Ghost).
+SET_AMOUNT = frozenset(E.FIXED_DAMAGE_EFFECTS) | frozenset(E.LEVEL_DAMAGE_EFFECTS) | {"SUPER_FANG", "FALSE_SWIPE"}
+
+
+def no_effect(move, wild):
+    """Is `move` a set-amount move (or False Swipe) of a type the wild one is immune to?"""
+    if E.MOVES[move]["effect"] not in SET_AMOUNT: return False
+    return E.type_mult(E.MOVES[move]["type"], E.SPECIES[wild]["types"]) == 0
+
+
 def safe_untils(species, top, moves, move, wild, levels):
     """The ways `move` can be used on a wild one of any of `levels` without fainting it,
     whatever the game rolls: False Swipe always (it leaves 1 HP, Cmd_adjustnormaldamage);
     once, where its top roll leaves the weakest specimen standing from full; until the
     bar turns yellow, where the top roll is under the least HP a green bar can mean
     (it is only used while the bar is green); until it turns red, the same for yellow."""
+    if no_effect(move, wild): return ()
     if E.MOVES[move]["effect"] == "FALSE_SWIPE": return (TO_ONE_HP,)
     out = {ONCE, TO_YELLOW, TO_RED}
     for l in levels:

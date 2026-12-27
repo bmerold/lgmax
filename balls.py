@@ -67,10 +67,13 @@ BETTER = {"Poke": ("Poke", "Great", "Ultra"), "Great": ("Great", "Ultra"), "Ultr
 # the same figure). A second of play is priced at what a run earns in one: about
 # ¥585,000 (economy.json income, LeafGreen Squirtle with trades) over about 9.5 hours
 # (some 5,500 battle and training turns at 5 s and the route's 24,000 tiles at 0.28 s),
-# ¥17 a second, ¥85 a throw. At that rate, and at half or double it, Poké Balls win every
-# catch: a Great Ball costs three times as much for 1.5x the odds and an Ultra Ball six
-# times for 2x, so the first dearer ball pays at about ¥400 a throw (a Great Ball on an
-# easy catch at full HP), and an Ultra Ball on a legendary bird only above ¥830.
+# ¥17 a second, ¥85 a throw. At that rate Poké Balls win every catch the plans make. A
+# Great Ball costs three times as much and an Ultra Ball six times; their 1.5x and 2x are
+# of a ball bonus, and at catch rate 3 the game's integer odds (capture.chance_at) make
+# them worth more than that: a Great Ball is about 2x and an Ultra Ball about 3x on a
+# bird weakened to yellow (LeafGreen Squirtle's Moltres: 154, 75 and 49 throws). So the
+# first dearer ball pays at about ¥180 a throw (a Great Ball on that Moltres), and on
+# most birds an Ultra Ball pays before a Great one, at ¥450-700.
 YEN_PER_SECOND = 17
 TURN_YEN = round(YEN_PER_SECOND * pc_walk.SEC_PER_TURN)
 # A second catcher is one more Pokémon to keep track of: it is taken only where it saves
