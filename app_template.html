@@ -1615,7 +1615,8 @@ const bestBall = sc => !sc ? null
    heals itself: weaken it again each time its bar fills up | 0, the chance in 100 that
    the one hit knocks it out (nobody has a safe one) | 0, [[ball, how many]] found on the
    way and thrown at nothing else: throw them here first | 0, [Ultra Balls to throw
-   first, Poké Balls to have after them, the chance a throw of each, Poké Balls left] | 0]].
+   first, Poké Balls to have after them, the chance a throw of each, Poké Balls left] | 0,
+   1 the wild one can trap whoever is out | 0]].
    The ball is one the bag holds there, and the weakening is what the party in hand (or
    one fetched from the PC) can really do (weaken.py, inhand.py), never an ideal. The
    Master Ball is never one of them: the guide keeps it for Mewtwo. */
@@ -1637,7 +1638,7 @@ function catchParts(d, st, name){
   const lv = c[6] === c[7] ? `Lv ${c[6]}` : `Lv ${c[6]}–${c[7]}`, ball = str(c[2]);
   const f = c[18];
   // c[20] (weaken.py): the plan's own figures, by the field map above catchRows
-  const plan = c[20] || [0, 0, 0, 0, 0, 0, 0, -1, 0, 0, [], 0, 0, 0, 0, 0, 0];
+  const plan = c[20] || [0, 0, 0, 0, 0, 0, 0, -1, 0, 0, [], 0, 0, 0, 0, 0, 0, 0, 0];
   const who = c[12] === -1 ? "" : str(c[12]), move = c[12] === -1 ? "" : str(c[13]);
   const then0 = plan[6], steps = plan[10] || [], hitter = c[8] === -1 ? "" : str(c[8]);
   const cap = s => s[0].toUpperCase() + s.slice(1);
@@ -1704,10 +1705,12 @@ function catchParts(d, st, name){
   const wall = !plan[9] || plan[3] ? "" : plan[9][1] === -1 ? ` Keep ${str(plan[9][0])} in front while you throw: it cannot be hurt here.`
     : plan[9][1] < 2 ? ` Keep ${str(plan[9][0])} in front while you throw. Even it faints to an attack or two, so have Revives ready or switch often; they are not counted.`
     : ` Keep ${str(plan[9][0])} in front while you throw (it stands about ${plan[9][1]} of its attacks); heal it or switch when it is low. The Potions and Revives a long catch takes are not counted.`;
-  // a scripted battle (Snorlax, the birds) can't be had again, and no move is safe from a critical hit
-  const once = st && str(st[0]) === "event";
-  const save = !once ? "" : hitter ? "Save first: this battle cannot be had again, and a critical hit can still faint it."
-    : "Save first: this battle cannot be had again.";
+  // a scripted battle: Snorlax is gone however it ends, a bird only if it is knocked out
+  // (plan[5], balls.BIRDS), and no move is safe from a critical hit
+  const once = st && str(st[0]) === "event", returns = plan[5] === 2;
+  const save = !once ? "" : returns ? `Save first: if it faints, it is gone for good${hitter ? ", and a critical hit can still faint it" : ""}.`
+    : hitter ? "Save first: this battle cannot be had again, even if you run, and a critical hit can still faint it."
+    : "Save first: this battle cannot be had again, even if you run.";
   // ---- what to do when somebody faints. The count of balls is made over these chances.
   const counted = `The ${n} ball${n === 1 ? "" : "s"} above already allow${n === 1 ? "s" : ""} for this.`;
   const notes = [];
@@ -1719,6 +1722,10 @@ function catchParts(d, st, name){
   const two = steps.length > 1 && then0[0] !== c[8];
   if (hits && plan[8] && !plan[3]) notes.push(`${two ? `${hitter} or ${str(then0[0])}` : hitter} faints ${plan[9] && !plan[14] || plan[4] ? "while hitting" : "before the catch"} in ${inBattles(plan[8])}: ${
     two ? "the other still does its part, and then you" : "if so, hit no more and"} throw from wherever its HP bar is. ${counted}`);
+  // running from a bird (TryRunFromBattle: by Speed, and surer each try; never while it
+  // holds you, IsRunningFromBattleImpossible)
+  if (returns) notes.push(`If the balls run out, run. ${name} flies off, but it is there again at full HP once you leave the area and come back in, so buy more balls first. Running can take a few tries${
+    plan[18] ? `, and you can't run or switch while ${name} has you trapped, which lasts a few turns` : ""}. If your whole party faints, you lose some money, but ${name} is still there.`);
   // a long catch made awake because the catcher had no seat: say so
   if (plan[7] !== -1 && plan[7] != null && !who)
     notes.push(`${str(plan[7])} could paralyse it or put it to sleep, but every seat in your party is needed between the two Pokémon Centers here, so it is caught awake. ${counted}`);
@@ -1775,13 +1782,15 @@ function ballLines(d, st, cards){
     ...(bag.length || none.length ? [`${bag.length ? `Bag after these catches: about ${listOf(bag)}` : `These catches are expected to use up your ${listOf(none)}`}${spare.length
       ? `, counting one more ${listOf(spare)} in case an in-game trade asks for ${spare.length > 1 ? "them" : "it"}` : ""}.`] : []),
     ...[1, 0].map(money => [money, rows.filter(c => c[16] && c[17] === money)]).filter(([, cs]) => cs.length)
-      .map(([money, cs]) => { const gone = cs.some(c => c[20] && c[20][5]);     // a battle that cannot be had again
+      .map(([money, cs]) => { const gone = cs.some(c => c[20] && c[20][5] === 1);     // a battle that cannot be had again
+        const flies = !gone && cs.some(c => c[20] && c[20][5] === 2);      // one that can, after running from it
         // (a ball the run only picked up, c[20][12]: no shop sold it, whatever the money)
         const found = cs.every(c => c[20] && c[20][12]);
         return `Your ${esc(str(cs[0][2]))}s may run out before ${listOf([...new Set(cs.map(c => `<b>${esc(str(c[1]))}</b>`))])}: ${found
         ? "you have only the ones you found, and no shop on the way has sold them yet" : money
         ? "your money did not reach for more at the last shop" : "no shop is open before here"}, so ${gone
-        ? "save first, and reset if the balls run out: this battle cannot be had again"
+        ? "save first, and reset if the balls run out: this battle cannot be had again" : flies
+        ? "if they do, run, buy more, and come back: it is there again at full HP"
         // (no later stop buys for a second visit: balls.plan_run counts only the catches ahead)
         : `if they do, leave ${new Set(cs.map(c => c[1])).size > 1 ? "them" : "it"} for now: ${
           new Set(cs.map(c => c[1])).size > 1 ? "they are" : "it is"} found here any time. The guide does not buy balls for a second visit, so set aside about ${

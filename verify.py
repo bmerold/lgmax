@@ -3284,10 +3284,48 @@ check("every run pays for its Poké Balls, TMs and stones out of one purse, in r
 check("the purse replay sees a purchase made before the money for it is earned",
       _purse_low([(0, 0, 3000), (2, 5, 500)], [(2, 5, 3200)]) == -200
       and _purse_low([(0, 0, 3000), (2, 5, 500)], [(2, 6, 3200), (1, 0, 300)]) == 0)
-# A scripted battle cannot be had again (`setwildbattle`: the legendary birds, and each
-# Snorlax: its script removes it on a win or a run alike). Each is marked (`once`), is
-# bought for with the reserve, and is short only where the last shop pass was cut.
-_once_bad, _once_seen = [], 0
+# What is left of a scripted battle after it, read from the map's own script: followed from
+# its `setwildbattle` with the outcome given, taking the B_OUTCOME branches, for the flags it
+# sets; it is there again if the map's ON_TRANSITION then clears its hide flag (`call_if_unset`
+# on a flag still unset). A lost battle never comes back to the script
+# (CB2_EndScriptedWildBattle, src/battle_setup.c), so it sets only what was set before it.
+_SCRIPTS = {}
+def _script(map_name):
+    """{label: [its lines]} of a map's scripts.inc and the shared static-Pokemon scripts."""
+    if map_name not in _SCRIPTS:
+        blocks, cur = {}, None
+        for f in (f"data/maps/{map_name}/scripts.inc", "data/scripts/static_pokemon.inc"):
+            for ln in open(os.path.join(_PF, f)):
+                ln = ln.split("@")[0].strip()
+                if ln.endswith("::"): cur = blocks.setdefault(ln[:-2], [])
+                elif ln and cur is not None: cur.append(ln.replace(",", " ").split())
+        _SCRIPTS[map_name] = blocks
+    return _SCRIPTS[map_name]
+
+def _there_again(map_name, species, outcome):
+    """Is the scripted `species` of this map there again after its battle ended so? None
+    where the map has no such battle."""
+    blocks = _script(map_name)
+    body = next((b for b in blocks.values() if ["setwildbattle", species] in [x[:2] for x in b]), None)
+    if body is None: return None
+    flags, i = set(), 0
+    while i < len(body):
+        op = body[i]; i += 1
+        if op[0] == "setflag": flags.add(op[1])
+        elif op[0] == "clearflag": flags.discard(op[1])
+        elif op[0] == "waitstate" and outcome == "B_OUTCOME_LOST": break
+        elif op[0] == "goto_if_eq" and op[2] == outcome or op[0] == "goto" and op[1] in blocks: body, i = blocks[op[-1]], 0
+        elif op[0] == "end": break
+    # (its battle's flags carry its own name: a map can show others too)
+    mine = species.split("_", 1)[1]
+    shown = [x for name, b in blocks.items() if name.endswith("_OnTransition") for x in b if x[0] == "call_if_unset"]
+    return any(x[1] not in flags and any(y[0] == "clearflag" and y[1].startswith("FLAG_HIDE") and mine in y[1]
+                                         for y in blocks.get(x[2], [])) for x in shown)
+
+# A scripted battle is one chance (`setwildbattle`: the legendary birds, and each Snorlax).
+# Each is marked (`once`: 1 gone however it ends, 2 there again after a run), is bought for
+# with the reserve, and is short only where the last shop pass was cut.
+_once_bad, _once_seen, _after = [], 0, {}
 _reserves = {}                           # (run, stage, step, species) -> the balls a long one-chance catch begins with
 for _k, _plan in _ball_plans.items():
     _solved = {int(x) for x, sec in secs[_k].items() if sec}
@@ -3300,6 +3338,13 @@ for _k, _plan in _ball_plans.items():
         if not _c.get("once"): continue
         _once_seen += 1
         _pt = (_c["stage"], _c["step"])
+        _where = (_stops[_pt]["map"], next(sp for sp, x in E.SPECIES.items() if x["name"] == _c["species"]))
+        if _where not in _after:
+            _after[_where] = [_there_again(*_where, f"B_OUTCOME_{x}") for x in ("WON", "RAN", "PLAYER_TELEPORTED", "LOST")]
+        _won, _ran, _tele, _lost = _after[_where]
+        # (a win loses it for good either way, which is what "Save first" is for)
+        if _won is not False or _ran != _tele or _ran != _lost or _c["once"] != (2 if _ran else 1):
+            _once_bad.append((_k, *_pt, _c["species"], f"marked {_c['once']}; there again after a win, a run, a teleport, a loss: {_after[_where]}"))
         _last = max(((x["stage"], x["step"], kind, x["ball"]) for kind, xs in (("buy", _plan["buys"]), ("cut", _plan["broke"]))
                      for x in xs if x["ball"] in _BALLS.BETTER[_c["want"]] and (x["stage"], x["step"]) <= _pt), default=None)
         # (the money in hand at that pass, as the guard above works it out)
@@ -3324,9 +3369,9 @@ for _k, _plan in _ball_plans.items():
     _names_once = {c["species"] for c in _plan["catches"] if c.get("once")}
     _once_bad += [(_k, b["stage"], b["step"], b["sure"], "a reserve for a catch that can be tried again")
                   for b in _plan["buys"] if b.get("sure") and b["sure"] not in _names_once]
-check("a battle that cannot be had again (the birds, Snorlax) is marked, "
+check("a one-chance battle is marked as its map's script leaves it (the birds are there again after a run, a Snorlax is not), "
       "and is never short where a shop was passed with money",
-      _once_seen > 0 and len(_reserves) > 0 and not _once_bad, f"{_once_seen} seen, {len(_once_bad)}: {_once_bad[:4]}")
+      _once_seen > 0 and len(_reserves) > 0 and {bool(x[1]) for x in _after.values()} == {True, False} and not _once_bad, f"{_once_seen} seen, {len(_once_bad)}: {_once_bad[:4]}")
 # Moltres alone is thrown at with Ultra Balls first and Poké Balls after (the owner's rule,
 # balls.ULTRAS_FOR), bought with what is left over. Worked out here from the bag walked
 # above, the shops' own scripts and the Money tab's rows (how often the two balls together
@@ -4528,6 +4573,9 @@ for run, rows in _packed.items():
                     or {_pool[b]: n for b, n in _l[20][16] or []} != {_BALLS.NAME[b]: n for b, n in (_c.get("spare") or {}).items()} \
                     or _l[20][17] != ([_c["mix"]["ultras"], _c["mix"]["backup"], round(1 / _c["mix"]["each"]["Ultra"], 4),
                                        round(1 / _c["mix"]["each"]["Poke"], 4), round(_c["mix"]["left"])] if _c.get("mix") else 0) \
+                    or _c.get("once") == 2 and bool(_l[20][18]) != any(     # (Moltres's Fire Spin: the line says you can't run)
+                        E.MOVES[m]["effect"] in ("TRAP", "MEAN_LOOK") for lo in _c["level"]
+                        for m in E.default_moveset(next(k for k, x in E.SPECIES.items() if x["name"] == _c["species"]), lo)) \
                     or bool(_l[20][14]) != bool(_c["mends"]) or bool(_l[20][15]) != bool(_c["risk"]) \
                     or [_l[20][8], _l[20][9] and [_pool[_l[20][9][0]], _l[20][9][1]]] != [
                         round(_c["byFaint"] * 100), [_c["wall"], _c["wallStands"]] if _c["wall"] else 0] \

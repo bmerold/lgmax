@@ -518,8 +518,8 @@ def main():
                  s["train"][2] or 0]
                 if s.get("train") else 0,
                 [S(s["mart"][0]), s["mart"][1], [[S(b), n, yen] for b, n, yen in s["mart"][2]], s["mart"][3],
-                 # the long catch this buy holds a reserve for, and how sure that makes it (balls.SURE)
-                 [S(s["mart"][4]), round(balls.SURE * 100)] if s["mart"][4] else 0, s["mart"][5], s["mart"][6],
+                 # the long catch this buy holds a reserve for, and how sure that makes it (balls.sure_of)
+                 [S(s["mart"][4]), round(balls.sure_of(s["mart"][4]) * 100)] if s["mart"][4] else 0, s["mart"][5], s["mart"][6],
                  [S(s["mart"][7][0]), s["mart"][7][1]] if s["mart"][7] else 0]
                 if s.get("mart") else 0]
 
@@ -1019,7 +1019,8 @@ def main():
         # (the weakening by level, before the bar rules), [% of
         # battles the status user faints in, 1 it surely moves first, expected turns that
         # are no throw, 1 thrown at once because the wild one can end the battle, 1 the
-        # weakening comes before the status move, 1 the battle cannot be had again, [who
+        # weakening comes before the status move, 1 the battle cannot be had again however it ends / 2 it can
+        # after running from it, but not once it is won (balls.BIRDS), [who
         # weakens it further after the first, with which move, how many times] or 0, the
         # catcher that had no seat between the two PCs or -1, % of battles a member that
         # weakens it faints in (before its last hit where another is named to stand in front
@@ -1036,7 +1037,8 @@ def main():
         # the one hit knocks it out, where no member has a safe one / 0, [[ball, how many]]
         # of the found ones nothing else throws, to throw first / 0, [Ultra Balls the bag has
         # for it, Poké Balls to follow them, the chance a throw of each, Poké Balls left] where it is thrown at
-        # with both (balls.with_ultras: the ball named is the Ultra Ball) or 0]]:
+        # with both (balls.with_ultras: the ball named is the Ultra Ball) or 0, 1 the wild one can trap
+        # whoever is out: no running or switching while it does / 0]]:
         # one run's catches outside the Safari Zone, in the order the bag pays for them
         # (balls.plan_run). The weakening is what the party in hand can do (weaken.py); the
         # chance is one in the expected throws of the whole plan (a sleep lasts 2-5 turns),
@@ -1077,7 +1079,8 @@ def main():
                   if (h := balls.heal_after(route, c, {t["name"] for t in (solved.get(c["stage"]) or solved.get(str(c["stage"])))["team"]})) else 0,
                   1 if c["mends"] else 0, max(1, round(100 * c["risk"])) if c["risk"] else 0,
                   [[S(balls.NAME[b]), n] for b, n in c["spare"].items()] if c.get("spare") else 0,
-                  [x["ultras"], x["backup"], *(round(1 / x["each"][b], 4) for b in ("Ultra", "Poke")), round(x["left"])] if (x := c.get("mix")) else 0]])
+                  [x["ultras"], x["backup"], *(round(1 / x["each"][b], 4) for b in ("Ultra", "Poke")), round(x["left"])] if (x := c.get("mix")) else 0,
+                  1 if c["traps"] else 0]])
         # the app finds a purchase by its stop, like every other line
         place = functools.lru_cache(maxsize=None)(lambda s: stop_places(rows[str(s)], s))
         for p in purchases:
@@ -1217,21 +1220,25 @@ def main():
          "Woken by the Poké Flute, so it acts on turn one. It knows Rest, which undoes "
          "any weakening, so the guide throws at it as it is; a sleep or paralysis "
          "move still helps, if its stop on your route names one. Save first: it is "
-         "gone if it faints."),
+         "gone if it faints, and also if you run."),
         ("SPECIES_ARTICUNO", 50, "Seafoam Islands B4F",
          "Catch rate 3: the odds double at half HP or less and not before. Paralysis "
          "lasts the whole battle and has to land once; a sleep lasts two to five "
          "turns and its user has to live to renew it. Its stop on your route says "
          "who gets it to half, who the catcher is and how often that one faints. "
-         "The money for its Poké Balls is set aside before your TMs. Save first."),
+         "The money for its Poké Balls is set aside before your TMs. Save first: "
+         "it is gone if it faints. If you run, it is back once you leave and return."),
         ("SPECIES_ZAPDOS", 50, "Power Plant",
          "Catch rate 3: the odds double at half HP or less and not before. Its stop "
          "on your route says who gets it there and who the catcher is; its Drill "
-         "Peck hits hard, and a Detect turn makes a status move fail. Save first."),
+         "Peck hits hard, and a Detect turn makes a status move fail. Save first: "
+         "it is gone if it faints. If you run, it is back once you leave and return."),
         ("SPECIES_MOLTRES", 50, "Mt. Ember summit (Sevii Islands)",
          "Catch rate 3: the odds double at half HP or less and not before. Its Fire "
-         "Spin can keep whoever is out from switching for a few turns: throw until "
-         "it lets go. Its stop on your route names the catcher. Save first."),
+         "Spin can keep whoever is out from switching or running for a few turns: "
+         "throw until it lets go. Its stop on your route names the catcher. Save "
+         "first: it is gone if it faints. If you run, it is back once you leave and "
+         "return."),
         ("SPECIES_MEWTWO", 70, "Cerulean Cave B1F",
          "Catch rate 3 at L70 — the hardest catch in the game, and past the end of "
          "this route. The guide keeps the Master Ball from Silph Co.'s President "

@@ -38,7 +38,7 @@ passes a mart when a stop's path enters the mart's town (the map its door leads 
 At each such pass the plan buys what the catches will throw up to the next pass, in a
 later section, that sells the same ball, minus what the bag holds, rounded up: one trip
 to the counter a section, not one a stop. A one-chance catch (`setting`'s `once`: a
-scripted battle, which is gone if it is beaten or run from) of LONG throws or more is
+scripted battle, gone for good if it is won, and Snorlax's if it is run from) of LONG throws or more is
 bought for with a reserve (`stock`): the average runs out more than one time in three,
 and its balls are kept in the bag for it. The balls come first: a buy may take all the
 money in hand, and what the plan spends is held back from the run's TMs and stones
@@ -494,6 +494,11 @@ def _fetches(stops, thrown, hand, names):
 
 # The birds a core six gives up a seat for: one battle each (`setwildbattle` in the
 # scripts.inc of SeafoamIslands_B4F, PowerPlant and MtEmber_Summit), catch rate 3.
+# Knocked out, one is gone for good (B_OUTCOME_WON sets FLAG_FOUGHT_<bird>). Run from, it is
+# not: EventScript_MonFlewAway only takes it off the map, and with that flag unset the map's
+# ON_TRANSITION shows it again the next time it is entered. Nor if the whole party faints:
+# CB2_EndScriptedWildBattle (src/battle_setup.c) goes to the white out, not back to the script.
+# A Snorlax hides itself before its battle starts, so it is gone however that ends.
 BIRDS = ("Articuno", "Zapdos", "Moltres")
 
 # From this chance of fainting, or this many balls thrown with one member in front, the
@@ -639,10 +644,10 @@ def setting(route, hand):
     for k in range(len(stops)):
         seen |= {b for sold in passes[k].values() for b in sold} | ({found[k]} if found[k] else set())
         reach.append([b for b in BALLS if b in seen])
-    # One chance: a scripted battle (`setwildbattle`: the legendary birds, and each
-    # Snorlax, which Route12_EventScript_Snorlax and Route16's remove on a win or a run
-    # alike). It cannot be tried again, so it is bought for with a reserve (`stock`) and
-    # its balls are kept in the bag for it.
+    # One chance: a scripted battle (`setwildbattle`). There is one of each: a Snorlax is
+    # gone after its battle however it ends, a bird if it is knocked out (BIRDS), and there
+    # is no shop near one to go on from after running. So it is bought for with a reserve
+    # (`stock`, `sure_of`) and its balls are kept in the bag for it.
     once = {(k, j) for k, (stage, _, s) in enumerate(stops) for j, (n, trade) in enumerate(thrown[k])
             if s["kind"] == "event" and not trade and stage in hand.run}
     # A plan that fetches a catcher counts on having caught it: the catch that hands it
@@ -683,7 +688,8 @@ def plan_run(setting, cash, mix=None):
     (weaken.advise)(, fetch: {name, level, top, kept, step, town, leave}: the Pokémon
     to take out of the PC for it, inhand.Hand.fetch)(, noSeat: the catcher it would
     have fetched, had the stretch a seat for it)(, trade: 1 on the one more caught
-    for an in-game trade)(, once: 1 on a battle that cannot be had again)}; short:
+    for an in-game trade)(, once: 1 on a one-chance catch, 2 where it is there again
+    after running from it: BIRDS)}; short:
     {stage, step, species, ball, want, missing(, must: 1 on a one-chance catch or one
     that hands over a catcher)}, catches the bag can't cover.
     mix (with_ultras): the catch thrown at with Ultra Balls first and Poké Balls after:
@@ -801,7 +807,7 @@ def plan_run(setting, cash, mix=None):
                                             "each": {b: st["throws"][b] for b in ("Ultra", "Poke")}}} if mixed else {}),
                                 **({"trade": 1} if trade else {}),
                                 **({"feeds": 1} if (k, j) in setting["feeds"] else {}),
-                                **({"once": 1} if (k, j) in setting["once"] else {})})
+                                **({"once": 2 if name in BIRDS else 1} if (k, j) in setting["once"] else {})})
         return ({"buys": buys, "catches": catches, "short": short, "broke": broke},
                 spent + TURN_YEN * thrown_n + SHORT_YEN * lacking)
 
