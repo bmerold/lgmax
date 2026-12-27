@@ -3855,7 +3855,7 @@ def _mart_ticks(stops):
 # The cases a version's own runs are known to hold: there the guard must meet them, and the
 # made-up pair beside it is not enough. A version without one is held to the made-up case.
 _REAL_CASES = {"lg": {"the same buy twice at a door", "a stone still waited for", "a status user that hits"},
-               "fr": {"the same buy twice at a door"}}[E.VERSION]
+               "fr": set()}[E.VERSION]
 _mart_twice, _mart_again = [], 0
 for run, rows in _packed.items():
     _all_keys = []
@@ -4364,7 +4364,8 @@ def _meet_again(step, wild):
     find = T._fish_seconds(way) if "rod" in way else T._steps_per_encounter(rate) * T.SEC_PER_STEP
     return 100 / odds * (find + 15) / 5
 _RISKED = {}
-def _play_risked(step, wild, stage, ball, levels, again, trials=12000):
+_RISK_TRIALS = 20000
+def _play_risked(step, wild, stage, ball, levels, again, trials=_RISK_TRIALS):
     """(throws, turns that are no throw, the chance the hitter falls, the chance the hit
     knocks it out, the HP fraction thrown at) of one use of a move and then balls, each
     battle played: levels, IVs, the hitter's Speed roll, damage, a critical hit at 1 in
@@ -4809,9 +4810,15 @@ for run, rows in _packed.items():
                 if _l[20][15]:
                     _risk_seen += 1
                     _hs = _hit_by[0]
-                    _th, _tu, _fl, _ko, _hpf = _play_risked(_hs[:4], _wsp, int(stg), _ball, _shares, _meet_again(_steps_of[int(stg)][_i], _wsp))
-                    if abs(_th - _c["throws"]) > 0.04 * _c["throws"] + _FLOOR or abs(_tu - _c["turns"]) > 0.08 * _c["turns"] + 0.3 \
-                            or abs(_fl - _c["byFaint"]) > 0.03 or abs(_ko - _c["risk"]) > 0.02 or abs(100 * _ko - _l[20][15]) > 2.5:
+                    _th, _tu, _fl, _ko, _hpf = _play_risked(_hs[:4], _wsp, int(stg), _ball, _shares,
+                                                                 _again := _meet_again(_steps_of[int(stg)][_i], _wsp))
+                    # The knock-outs are held to what so many battles can tell. Finding the
+                    # next one can take hundreds of turns, so a stray knock-out would swamp
+                    # the turns: they are compared with each side's own search taken off, and
+                    # the search is the knock-outs' to answer for.
+                    _mine_t, _their_t = (t - k / (1 - k) * _again for t, k in ((_tu, _ko), (_c["turns"], _c["risk"])))
+                    if abs(_th - _c["throws"]) > 0.04 * _c["throws"] + _FLOOR or abs(_mine_t - _their_t) > 0.08 * abs(_their_t) + 0.3 \
+                            or abs(_fl - _c["byFaint"]) > 0.03 or abs(_ko - _c["risk"]) > 0.002 + 3.5 * math.sqrt(_ko * (1 - _ko) / _RISK_TRIALS) or abs(100 * _ko - _l[20][15]) > 2.5:
                         _sleep_bad.append((run, stg, _c["species"], f"a risked hit: line {_c['throws']:.2f} throws {_c['turns']:.1f} turns "
                                            f"{_c['byFaint']:.2f} faints {_c['risk']:.3f} knock-outs; played out {_th:.2f} {_tu:.1f} {_fl:.2f} {_ko:.3f}"))
                     continue

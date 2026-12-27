@@ -1046,21 +1046,23 @@ def _knocks_out(member, move, wild, levels, badges, at):
     the damage rolls, critical hits and misses: `member` (species, moves) at level `at`."""
     out = 0.0
     for l, share in levels:
-        for part, rolls in _classes(_rolls_by_iv(member[0], at, member[1], move, wild, l, badges)[1]):
-            out += share * part * sum(p * q for top, p in hp_spread(wild, l) for r, q in _crits(member, at, move, wild, l, badges, rolls) if r >= top)
+        for part, rolls in _classes(_crits(member, at, move, wild, l, badges, _rolls_by_iv(member[0], at, member[1], move, wild, l, badges)[1])):
+            out += share * part * sum(p * q for top, p in hp_spread(wild, l) for r, q in rolls if r >= top)
     return out
 
 
-def _crits(member, at, move, wild, l, badges, rolls):
-    """`rolls` with the critical hits a move makes at its own rate (Cmd_critcalc) in: the
+def _crits(member, at, move, wild, l, badges, by_iv):
+    """`by_iv` (_rolls_by_iv's: {defense IV: rolls}) with the critical hits a move makes at its own rate (Cmd_critcalc) in: the
     other weakenings stop far enough above 0 HP for one (safe_untils), this one does not."""
     me = E.make_mon(member[0], at, moves=list(member[1]))
-    foe = E.make_mon(wild, l, moves=[], ability=_abilities(wild)[0])
-    if E.MOVES[move]["effect"] in SET_AMOUNT: return rolls
-    p = E.crit_chance(move, foe["ability"])
-    acc = (E.MOVES[move]["accuracy"] or 100) / 100
-    hard = E.damage_rolls(me, foe, move, crit=True, badges={"atk": badges[0], "spatk": badges[1]})
-    return [(r, q * (1 - p) if r else q) for r, q in rolls] + [(r, acc * p / len(hard)) for r in hard]
+    if E.MOVES[move]["effect"] in SET_AMOUNT: return by_iv
+    acc, out = (E.MOVES[move]["accuracy"] or 100) / 100, {}
+    for iv, rolls in by_iv.items():
+        foe = E.make_mon(wild, l, ivs_flat=iv, moves=[], ability=_abilities(wild)[0])
+        p = E.crit_chance(move, foe["ability"])
+        hard = E.damage_rolls(me, foe, move, crit=True, badges={"atk": badges[0], "spatk": badges[1]})
+        out[iv] = tuple([(r, q * (1 - p) if r else q) for r, q in rolls] + [(r, acc * p / len(hard)) for r in hard])
+    return out
 
 
 def _risked(species, levels, m, mv, badges, again):
@@ -1078,8 +1080,8 @@ def _risked(species, levels, m, mv, badges, again):
         used = ahead + (1 - ahead) * alive[1] * (1 - stuns * (1 - PARALYSED_MOVES))
         turns += share / (1 - blocked)
         out = 0.0
-        for part, rolls in _classes(_rolls_by_iv(m["species"], m["level"], member[1], mv, species, l, badges)[1]):
-            rolls = _crits(member, m["level"], mv, species, l, badges, rolls)
+        for part, rolls in _classes(_crits(member, m["level"], mv, species, l, badges,
+                                           _rolls_by_iv(m["species"], m["level"], member[1], mv, species, l, badges)[1])):
             for top, p in hp_spread(species, l):
                 for r, q in [(r, q * used) for r, q in rolls] + [(0, 1 - used)]:
                     w = part * p * q
