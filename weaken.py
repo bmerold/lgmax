@@ -24,7 +24,7 @@ again the page says to save. Where the rule stops is not one figure: every damag
 and miss of every use is followed with the badge
 boosts the player holds at that stage and no more (`badges`: the Boulder Badge's Attack,
 the Volcano Badge's Sp. Atk, optimize.badges_for), over each HP IV the wild one may have
-and across the IVs of the defense the move hits (`_policy`, DEFENCE_IVS: a sturdy one's
+and across the IVs of the defense the move hits (`_policy`, EVERY_IV: a sturdy one's
 bar turns yellow a hair above half more often), and each ending is priced at the ROM's
 own integer odds (capture.chance_at),
 so the cliff at half HP for catch rate 3 is real: a bar just turned yellow can still be
@@ -498,14 +498,14 @@ _STATUS_AT = {"sleep": 1, "paralysis": 2}       # where _odds_key has a status's
 
 
 @functools.lru_cache(maxsize=None)
-def _rolls_by_iv(species, level, moves, move, wild, wlevel, badges, ivs=None):
-    """(the move hits the wild one's Defense, {IV of the defense it hits (`ivs`, or DEFENCE_IVS):
+def _rolls_by_iv(species, level, moves, move, wild, wlevel, badges):
+    """(the move hits the wild one's Defense, {IV of the defense it hits:
     ((damage, chance), ...)}): every damage roll of one use, a miss as 0, against a wild
     one of `wlevel` whose IVs are all that value (the damage depends on the one defense)."""
     me = E.make_mon(species, level, moves=list(moves))
     acc = (E.MOVES[move]["accuracy"] or 100) / 100
     has, out = {"atk": badges[0], "spatk": badges[1]}, {}
-    for iv in ivs or DEFENCE_IVS:
+    for iv in EVERY_IV:
         rolls = collections.Counter()
         dmg = E.damage_rolls(me, E.make_mon(wild, wlevel, ivs_flat=iv, moves=[], ability=_abilities(wild)[0]), move, badges=has)
         for r in dmg: rolls[r] += acc / len(dmg)
@@ -515,11 +515,10 @@ def _rolls_by_iv(species, level, moves, move, wild, wlevel, badges, ivs=None):
 
 
 # The wild one's IV in the defense a move hits is 0-31, each as likely (CreateBoxMon,
-# src/pokemon.c). A weakening is followed for one IV out of each quarter of them (their
-# mean is the spread's, 15.5): every IV would be eight times the work of a ball plan
-# for a throw count that moves by less than verify.py's replay over all 32 can tell.
-DEFENCE_IVS = (3, 12, 19, 28)
-# A hit that may knock it out turns on the weakest of them, so that one takes them all.
+# src/pokemon.c), and a weakening is followed for all of them, those with the same rolls
+# together (_classes). At catch rate 3 a ball's chance has few steps, and the one at half HP
+# is just under where the bar turns yellow: four IVs spread over the range put 4% too few
+# throws on a Zapdos hit until yellow.
 EVERY_IV = tuple(range(32))
 
 
@@ -711,7 +710,7 @@ def _policy(wild, level, steps, badges, slowed=False):
       (expected uses of each step's move), expected turns the hitting takes, the mean
       HP fraction it ends on).
     Followed over every damage roll and miss of each use, each HP IV the wild one may
-    have (hp_spread) and IVs of the defense a move hits across its spread (_classes): "until yellow"
+    have (hp_spread) and each IV of the defense a move hits (_classes): "until yellow"
     ends a hair above half more often against a sturdy one. The two IVs are rolled
     apart, so a second step that hits the other defense starts from the first one's
     endings over all of its classes; one that hits the same defense is followed class
@@ -928,7 +927,9 @@ def _mending(wild, level, steps, badges, trials):
 
 _ITEM = {"Poke": "ITEM_POKE_BALL", "Great": "ITEM_GREAT_BALL", "Ultra": "ITEM_ULTRA_BALL"}
 COMBO_FROM = 20         # expected throws from which a second weakening step is looked for
-STRONG, LIGHT = 3, 2    # of each kind of step: the hardest hitters tried
+# Of each kind of step, the hardest hitters tried. The strongest three can be moves that go
+# badly together: Shock Wave and then Surf, not among them, saves 8 throws on one Zapdos.
+STRONG, LIGHT = 4, 2
 # A hit no member can make safely is still worth making on a catch that can be tried again:
 # most of the time it leaves the wild one standing, and a knock-out costs only the walk to
 # the next one (`again`). Up to this chance of one, at the highest level the member may have.
@@ -1019,7 +1020,7 @@ def _knocks_out(member, move, wild, levels, badges, at):
     the damage rolls, critical hits and misses: `member` (species, moves) at level `at`."""
     out = 0.0
     for l, share in levels:
-        for part, rolls in _classes(_rolls_by_iv(member[0], at, member[1], move, wild, l, badges, EVERY_IV)[1]):
+        for part, rolls in _classes(_rolls_by_iv(member[0], at, member[1], move, wild, l, badges)[1]):
             out += share * part * sum(p * q for top, p in hp_spread(wild, l) for r, q in _crits(member, at, move, wild, l, badges, rolls) if r >= top)
     return out
 
@@ -1051,7 +1052,7 @@ def _risked(species, levels, m, mv, badges, again):
         used = ahead + (1 - ahead) * alive[1] * (1 - stuns * (1 - PARALYSED_MOVES))
         turns += share / (1 - blocked)
         out = 0.0
-        for part, rolls in _classes(_rolls_by_iv(m["species"], m["level"], member[1], mv, species, l, badges, EVERY_IV)[1]):
+        for part, rolls in _classes(_rolls_by_iv(m["species"], m["level"], member[1], mv, species, l, badges)[1]):
             rolls = _crits(member, m["level"], mv, species, l, badges, rolls)
             for top, p in hp_spread(species, l):
                 for r, q in [(r, q * used) for r, q in rolls] + [(0, 1 - used)]:
