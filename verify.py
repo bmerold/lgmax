@@ -3067,6 +3067,7 @@ SHORT_UNTIL = 5              # Mt. Moon: the last section a run is too poor for 
 _spare_seen = 0              # found balls named on a one-chance catch
 _pocket_seen = 0             # passes cut with a ball's price in hand: the pocket money kept
 _short_seen = collections.Counter()      # short catches: {False: after a pass that was cut, True: before any shop}
+_without = {}                            # run -> (its plan without Moltres's Ultra Balls, the TMs and stones it buys)
 _mix_bag = {}                            # run -> the bag as the catch thrown at with Ultra and Poké Balls begins
 _bag_before = {}                         # (run, stage, step, species, nth) -> the named ball in the bag as the catch begins
 _ballbuys = _per_run("ballBuys", "coreBallBuys")
@@ -3156,7 +3157,9 @@ for _k, _plan in _ball_plans.items():
     # come out of what the TMs leave, and never go into it. The guard on them is below)
     _mix_c = next((c for c in _plan["catches"] if c.get("mix")), None)
     if _mix_c: _kept = collections.Counter()
-    for _b in _BALLS.plan(_routej, secs[_k], _cash)["buys"] if _mix_c else (): _kept[(_b["stage"], _b["step"])] += _b["yen"]
+    # (both worked out here, while this run's plan is still kept: balls.KEPT_PLANS)
+    if _mix_c: _without[_k] = _BALLS.plan(_routej, secs[_k], _cash), EC.purchases(graph, _routej, _k.split("/")[-1], secs[_k], CORE_TEAMS.get(_k, ()))
+    for _b in _without[_k][0]["buys"] if _mix_c else (): _kept[(_b["stage"], _b["step"])] += _b["yen"]
     if EC.held(graph, _routej, _k.split("/")[-1], secs[_k]) != [(st, i, y) for (st, i), y in sorted(_kept.items())] \
             or sum(y for *_, y in EC.earned(graph, _routej, _k.split("/")[-1], secs[_k])) != sum(y for *_, y in _cash) - sum(_kept.values()):
         _bad_buy.append((_k, "the money held is not the plan's buys"))
@@ -3359,12 +3362,11 @@ for _k, _plan in _ball_plans.items():
                 and "Ultra" in _sold_at(m, [_stops[q]["what"] for q in _order if q < p])]
     for _b in _ultra_buys:
         if (_b["stage"], _b["step"]) != _sellers[-1][0]: _mix_bad.append((_k, "bought at", _b["mart"], "the last shop is", _sellers[-1]))
-    _who = _k.split("/")[-1]
-    _cash, _was_plan = EC.cash(graph, _routej, _who, secs[_k]), _BALLS.plan(_routej, secs[_k], EC.cash(graph, _routej, _who, secs[_k]))
+    _cash, (_was_plan, _was_shop) = EC.cash(graph, _routej, _k.split("/")[-1], secs[_k]), _without[_k]
     _shop = [(x[0], x[1], x[2] * b.get("unitYen", b["yen"])) for keys, rows in _shop_rows.items() if keys[0] != "ballBuys"
              for b in rows.get(_k, []) for x in b["at"] if x[-1] == EC.BUY]
     # (what the TMs' own planner buys on the plan without the Ultra Balls)
-    if sorted(_shop) != sorted(EC.purchases(graph, _routej, _who, secs[_k], CORE_TEAMS.get(_k, ()))):
+    if sorted(_shop) != sorted(_was_shop):
         _mix_bad.append((_k, "changes a TM or stone"))
     def _after(buys, p, _cash=_cash, _shop=_shop):
         return sum(y for st, i, y in _cash if (st, i) < p) - sum(y for st, i, y in _shop if (st, i) <= p) \
@@ -5037,9 +5039,24 @@ check("a wild Pokémon that can end the battle is thrown at at once, and one tha
       _cb_seen > 0 and not _wild_bad, f"{len(_wild_bad)}: {_wild_bad[:4]}")
 check("a status move is used in an order that can work: no sleep before another's hits, none after a hit that leaves a status, and its user moves first only where the line says so",
       _order_seen > 0 and not _stand_bad, f"{_order_seen} seen, {len(_stand_bad)}: {_stand_bad[:4]}")
+# Whether a run's status user also makes the hits hangs on who it has along (no FireRed run
+# does), so one made-up party of one is always played out as well, the same way.
+_solo_toy = 0
+for _wild in ("SPECIES_ARTICUNO", "SPECIES_MOLTRES"):
+    _one = _mk("SPECIES_RAICHU", 60, ["MOVE_THUNDER_WAVE", "MOVE_QUICK_ATTACK", "MOVE_SLAM"])
+    _plan = _WEAKEN.advise(_wild, ((50, 1.0),), [_one], "Poke")
+    if not (_plan["by"] and _plan["by"] == _plan["statusBy"]): continue
+    _solo_toy += 1
+    _as = lambda move: (_one["species"], _one["level"], _one["moves"], move)
+    _th, _tu, _fa, _, _uses = _played_out([(*_as(_mv_const[x["move"]]), x["until"], _one["name"]) for x in _plan["steps"]],
+                                          (*_as("MOVE_THUNDER_WAVE"), "paralysis", True, _plan["hitsFirst"]), True, _wild, 50, 0, "Poke", 4 * _TRIALS)
+    if abs(_th - _plan["throws"]["Poke"]) > _NEAR * _plan["throws"]["Poke"] + _FLOOR or abs(_tu - _plan["turns"]) > 0.06 * _plan["turns"] + 0.4 \
+            or abs(_fa - _plan["faint"]) > 0.04:
+        _sleep_bad.append(("made up", _wild, f"line {_plan['throws']['Poke']:.2f} throws {_plan['turns']:.1f} turns {_plan['faint']:.2f} faint; "
+                           f"played out {_th:.2f} {_tu:.1f} {_fa:.2f}"))
 check("a catch line's throws, turns and the chances its status user and whoever hits faint are what the battle played out gives, at every level it turns up at",
-      _replayed > 0 and _levels_seen > 0 and _solo_seen > 0 and not _sleep_bad,
-      f"{_replayed} replayed ({_levels_seen} over several levels, {_solo_seen} with the status user hitting), {len(_sleep_bad)}: {_sleep_bad[:4]}; "
+      _replayed > 0 and _levels_seen > 0 and _solo_toy > 0 and not _sleep_bad,
+      f"{_replayed} replayed ({_levels_seen} over several levels, {_solo_seen} with the status user hitting, and {_solo_toy} made up), {len(_sleep_bad)}: {_sleep_bad[:4]}; "
       f"largest gap {max(_gaps)[0]:.1%} of the throws ({max(_gaps)[2:]})" if _gaps else "none replayed")
 # On the solved runs this one passes with nothing to check: no run raises a catcher (the
 # grind seldom pays; the message says how many do). The toy after it is what holds the
