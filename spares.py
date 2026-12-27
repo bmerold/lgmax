@@ -340,8 +340,8 @@ class Run:
         """What the player calls the party's own Pokémon of a line at the PC visit of step `i`
         in section `s`, where its seat shows `seat`. The seat has the section's form from its
         first stop, but a level-up evolution comes with the first battle the section trains it
-        for (strip.held): until it has fought a trainer or led a wild battle here it is what it
-        came in as. A core's Rhyhorn was put in the PC for a trade as the section that fields
+        for (strip.held): until it has fought a trainer, led a wild battle or used a field
+        move here, which the page names it for, it is what it came in as. A core's Rhyhorn was put in the PC for a trade as the section that fields
         its Rhydon started, and the line said to put "Rhydon" in. `leads`: the section's wild
         leads, {pool index of a map: line root}."""
         # one caught here, or whose stone is bought here, changes name at a stop its seat
@@ -350,7 +350,7 @@ class Run:
         if i >= 0:
             pc = (i, self.pcs[s][i][1])
             mine = {self.pool[m] for m, lead in leads.items() if lead == r}
-            if any(u[1] == standin.NEVER and u < pc for u in self.needs[s].get(r, ())) \
+            if any(u < pc for u in self.needs[s].get(r, ())) \
                     or any(p[0] in mine and (j, c) < pc for j in range(i + 1)
                            for c, p in enumerate(self.steps[s][j]["path"])): return seat
         return self.S(self.now(r, s, self.pool[seat]))

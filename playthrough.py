@@ -189,7 +189,12 @@ class Player:
             turn = pc[1] if pc else END
             def present(lo, hi):
                 for c, root, move in needs:
-                    if lo <= c < hi and not self.along(root): self.say("absent", k, move, root)
+                    if not lo <= c < hi: continue
+                    # the page names the user by the section's form, as it does a fighter: a
+                    # Graveler seated as Golem only to push Victory Road's boulders fought
+                    # nobody, and the next section put a "Golem" in the PC
+                    if m := self.along(root): m.name = fields.get(root, m.name)
+                    else: self.say("absent", k, move, root)
                 for c, p in enumerate(step["path"]):
                     if not lo <= c < hi or p[0] not in leads: continue
                     w = leads[p[0]]
