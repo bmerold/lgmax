@@ -21,10 +21,12 @@ a yellow one can (more than 9 pixels, a fifth): it is only ever used while the b
 that colour (`safe_untils`). A critical hit (1 in 16 a hit, Cmd_critcalc) may still faint
 it: in grass the next one is a few steps away, and before a battle that can't be had
 again the page says to save. Where the rule stops is not one figure: every damage roll
-and miss of every use is followed against a typical specimen (IVs 15) with the badge
+and miss of every use is followed with the badge
 boosts the player holds at that stage and no more (`badges`: the Boulder Badge's Attack,
 the Volcano Badge's Sp. Atk, optimize.badges_for), over each HP IV the wild one may have
-(`_policy`), and each ending is priced at the ROM's own integer odds (capture.chance_at),
+and across the IVs of the defense the move hits (`_policy`, DEFENCE_IVS: a sturdy one's
+bar turns yellow a hair above half more often), and each ending is priced at the ROM's
+own integer odds (capture.chance_at),
 so the cliff at half HP for catch rate 3 is real: a bar just turned yellow can still be
 a hair above half.
 The member that weakens may faint too, and the rule is priced over that: it stands one of
@@ -32,6 +34,11 @@ the wild Pokémon's actions for every use it makes, and where it faints the next
 goes on or the balls are thrown from the HP it had reached. A move has the PP for its
 uses, at two a use against Pressure (the birds), with the uses a Protect or Detect
 wastes counted.
+A wild one's own paralysing move (Zapdos's Thunder Wave, an Oddish's Stun Spore: `_foe`)
+leaves whoever stands in front paralysed: a quarter of its turns are lost
+(CANCELLER_PARALYSED) and it moves second. And a wild one a lead has paralysed loses a
+quarter of its own (`slowed`). What a wild one's sleep move, confusion or stat drops do
+to the member in front is not followed.
 
 Status. Sleep lasts (Random() & 3) + 2 turns and the Pokémon moves on the turn it wakes
 (STATUS1_SLEEP_TURN, CANCELLER_ASLEEP, src/battle_util.c), so one use of a sleep move is
@@ -113,7 +120,6 @@ STATUS = {"SLEEP": "sleep", "PARALYZE": "paralysis", "YAWN": "sleep"}
 SLEEP_THROWS = {"SLEEP": (1, 2, 3, 4), "YAWN": (2, 3, 4, 5)}
 SLEEP_THROWS_SECOND = (2, 3, 4, 5)
 BLOCKED_BY = frozenset({"PROTECT"})     # the wild Pokémon's Protect/Detect: the status move fails
-CHAIN_ROUNDS = 5000     # of the last state's own equation: each round is one more sleep cycle
 ACTIONS_CAP = 40        # wild actions followed; a user still standing after them has nothing to fear
 FLEES = frozenset({"TELEPORT", "ROAR", "EXPLOSION", "MEMENTO", "PERISH_SONG"})
 HEALS = frozenset({"RESTORE_HP", "SOFTBOILED", "REST", "MORNING_SUN", "SYNTHESIS", "MOONLIGHT", "WISH", "SWALLOW"})
@@ -232,32 +238,74 @@ def _pp_lasts(uses, blocked, n):
     return sum(math.comb(uses, k) * (1 - blocked) ** k * blocked ** (uses - k) for k in range(n, uses + 1))
 
 
+# A paralysed Pokémon cannot move one turn in four (CANCELLER_PARALYSED, src/battle_util.c:
+# `Random() % 4 == 0`), and its Speed is quartered (GetWhoStrikesFirst, src/battle_main.c: `speedBattler1 /= 4`).
+PARALYSED_MOVES = 0.75
+
+
+def _survival(hp, hit):
+    """(the chance a Pokémon with `hp` still stands after j draws from `hit`
+    ({damage: chance}), j = 0..), followed until it is all but sure to have fallen."""
+    left, alive = {hp: 1.0}, [1.0]
+    hit = list(hit.items())
+    while alive[-1] > 1e-6 and len(alive) <= ACTIONS_CAP:
+        nxt = {}
+        for h, p in left.items():
+            for dmg, q in hit:
+                if h > dmg: nxt[h - dmg] = nxt.get(h - dmg, 0.0) + p * q
+        left = nxt; alive.append(sum(left.values()))
+    return tuple(alive)
+
+
 @functools.lru_cache(maxsize=None)
-def _foe(species, level, moves, wild, wlevel):
-    """What standing in front of a wild one of `wlevel` awake costs a status user ->
-    (the chance an action of it is Protect or Detect, (the chance the user still stands
-    after j actions that are not, j = 0..), does the user surely move first)."""
+def _foe(species, level, moves, wild, wlevel, slowed=False):
+    """What standing in front of a wild one of `wlevel` awake costs a member -> (
+      the chance an action of it is Protect or Detect,
+      (the chance the member still stands after j actions that are not, j = 0..),
+      does the member surely move first,
+      the chance such an action paralyses the member: a status move of the wild one's own
+        (Thunder Wave, Stun Spore, Glare: a wild Zapdos knows Thunder Wave), which does
+        no damage,
+      (the standing chances while none of them has: after j actions that neither were a
+        Protect nor paralysed it)).
+    `slowed`: the wild one is paralysed itself, so a quarter of its turns it does
+    nothing (PARALYSED_MOVES) and it is slower.
+    A paralysing move works on the member unless its type is immune to the move's
+    (`typecalc`, BattleScript_EffectParalyze) or its ability to paralysis (Limber)."""
     me = E.make_mon(species, level, moves=list(moves))
     known = E.default_moveset(wild, wlevel)
     foe = E.make_mon(wild, wlevel, moves=known, ability=_abilities(wild)[0])
-    hard = [mv for mv in known if E.MOVES[mv]["effect"] not in BLOCKED_BY]
-    hit = collections.Counter()
-    for mv in hard:
-        prof = E.move_profile(foe, me, mv) if E.MOVES[mv]["power"] > 0 else None
+    acts = PARALYSED_MOVES if slowed else 1.0
+    blocked = stuns = 0.0
+    other = collections.Counter()
+    if slowed: other[0] += 1 - PARALYSED_MOVES
+    for mv in known:
+        share, move = acts / len(known), E.MOVES[mv]
+        if move["effect"] in BLOCKED_BY: blocked += share; continue
+        if move["effect"] == "PARALYZE":
+            works = E.type_mult(move["type"], me["types"]) != 0 and not A.immune_to_status(me["ability"], "paralysis")
+            lands = (move["accuracy"] or 100) / 100 if works else 0.0
+            stuns += share * lands; other[0] += share * (1 - lands)
+            continue
+        prof = E.move_profile(foe, me, mv) if move["power"] > 0 else None
         lands = (prof["accuracy"] / 100) if prof else 0.0
-        hit[0] += (1 - lands) / len(hard)
-        for dmg, p in (prof["dist"] if prof else {}).items(): hit[dmg] += lands * p / len(hard)
-    hp, alive = {me["stats"]["hp"]: 1.0}, [1.0]
-    if not hard: hit[0] = 1.0
-    while alive[-1] > 1e-6 and len(alive) <= ACTIONS_CAP:
-        nxt = collections.Counter()
-        for h, p in hp.items():
-            for dmg, q in hit.items():
-                if h > dmg: nxt[h - dmg] += p * q
-        hp = nxt; alive.append(sum(hp.values()))
+        other[0] += share * (1 - lands)
+        for dmg, p in (prof["dist"] if prof else {}).items(): other[dmg] += share * lands * p
+    if not known: other[0] = 1.0
+    free = 1 - blocked                       # an action that is no Protect
+    hit = {d: p / free for d, p in other.items()}
+    hit[0] = hit.get(0, 0.0) + stuns / free
+    calm = {d: p / (free - stuns) for d, p in other.items()} if free - stuns > 1e-12 else {0: 1.0}
     slow = E.make_mon(species, level, ivs_flat=0, moves=list(moves))["stats"]["speed"]
     quick = E.make_mon(wild, wlevel, ivs_flat=31, nature=_QUICK, moves=[])["stats"]["speed"]
-    return 1 - len(hard) / len(known) if known else 0.0, tuple(alive), slow > quick
+    return (blocked, _survival(me["stats"]["hp"], hit), slow > (quick // 4 if slowed else quick),
+            stuns / free, _survival(me["stats"]["hp"], calm) if stuns else None)
+
+
+def _stands_at(alive, x):
+    """_stands between two whole numbers of actions."""
+    j = int(x)
+    return _stands(alive, j) if x - j < 1e-9 else _stands(alive, j) * (1 - (x - j)) + _stands(alive, j + 1) * (x - j)
 
 
 def _stands(alive, j):
@@ -289,81 +337,102 @@ def _add(*terms):
     return tuple(sum(wt * v[i] for wt, v in terms) for i in range(3))
 
 
+class _Tabs:
+    """One status user's turn chain (_tabs): `values[j]`, and the pieces another chain
+    steps into when the user is paralysed."""
+    __slots__ = ("acc", "ea", "slept", "drowsy", "struck", "values")
+
+
 @functools.lru_cache(maxsize=None)
-def _chain(effect, acc, first, blocked, alive, pa, px):
-    """[(expected throws, expected turns that are no throw, the chance the user faints)]
-    by j: from the turn the status user, standing after j wild actions that hit or
-    missed, uses its move on the wild Pokémon awake. `effect`: SLEEP, YAWN or PARALYZE,
-    `acc`: its accuracy; `first`: the user moves first; `blocked`: the chance a wild
-    action is Protect or Detect (the move fails and nothing hits); `alive`: _foe's;
-    `pa`, `px`: a throw's odds awake and with the status.
+def _tabs(effect, acc, first, blocked, alive, pa, px, stuns=0.0, hurt=None):
+    """The chain of turns from the one a status user, standing after j wild actions that
+    hit or missed, uses its move on the wild Pokémon awake. `effect`: SLEEP, YAWN or
+    PARALYZE, `acc`: its accuracy; `first`: the user moves first; `blocked`: the chance
+    a wild action is Protect or Detect (the move fails and nothing hits); `alive`:
+    _foe's; `pa`, `px`: a throw's odds awake and with the status.
+    `stuns`: the chance a wild action that is no Protect paralyses the user (_foe);
+    `alive` are then its standing chances while it is not paralysed, and `hurt` the ones
+    once it is. A paralysed user goes on in a chain of its own (`_tabs` of `hurt`): its
+    move comes off three times in four and it moves second. It steps into that chain
+    at the j it has stood: the action that paralysed it did no damage.
     Every action the user stands through is one more off `alive`, so the states only
-    move forward and the values are filled in from the last. The last state followed
-    leads back to itself: a user still standing there goes on as it was, falling at
-    the last rate seen (none for one the wild Pokémon cannot hurt), so its value is
-    the fixed point of its own equation."""
+    move forward, and a state's value leads back to itself only through turns that
+    change nothing (a Protect, a wake-up that was one): it is linear in itself, and is
+    solved from two evaluations. The last state followed stands for all after it: a
+    user still standing there goes on falling at the last rate seen (none for one the
+    wild Pokémon cannot hurt)."""
+    par = _tabs(effect, acc * PARALYSED_MOVES, False, blocked, hurt, pa, px) if stuns else None
     last = len(alive) - 1
     safe = alive[last] > 1e-6                   # still standing after the actions followed
     tail = 1.0 if not safe else 0.0 if last == 0 else 1 - alive[last] / alive[last - 1]
-    awake, fainted = (1 / pa, 0.0, 0.0), (1 / pa, 0.0, 1.0)
-    turn, throw, zero = (0.0, 1.0, 0.0), (1.0, 0.0, 0.0), (0.0, 0.0, 0.0)
-    value = {last: awake if safe else fainted}
+    fainted, held = (1 / pa, 0.0, 1.0), (1 / px, 0.0, 0.0)
+    turn, throw = (0.0, 1.0, 0.0), (1.0, 0.0, 0.0)
+    value, me = {}, _Tabs()
+    me.acc = acc
     def ea(j): return value[min(j, last)]
     def falls(j): return tail if j >= last else 1 - alive[j + 1] / alive[j]
+    def acted(j, go, dead=fainted):
+        """An action that is no Protect, on the user standing at j: it is paralysed,
+        faints, or stands one action on. `go(j, chain)` is what follows."""
+        f = falls(j)
+        out = _add(((1 - stuns) * f, dead), ((1 - stuns) * (1 - f), go(j + 1, me)))
+        # (its table counts every action, the paralysing ones among them: the j it stood,
+        # none of them such, weigh as j / (1 - stuns) there)
+        return _add((1, out), (stuns, go(round(j / max(1 - stuns, 1e-9)), par))) if stuns else out
     def struck(j):
-        """An action that is no Protect: the user faints, or stands one action on."""
-        return _add((falls(j), fainted), (1 - falls(j), ea(j + 1)))
+        """...after which the user uses its move again."""
+        return acted(j, lambda j2, t: t.ea(j2))
     def asleep(j, n):
-        """(value, share that comes back to the same state j) of n throws at the asleep
-        odds with the user standing; on the last it wakes and acts, and a Protect then
-        leaves the user where it was."""
-        v, back = _add((1 - blocked, struck(j))), blocked
-        for _ in range(n): v, back = _add((1, throw), (1 - px, v)), (1 - px) * back
-        return v, back
-    def spread(pairs):
-        return _add(*((1 / len(pairs), v) for v, _ in pairs)), sum(b for _, b in pairs) / len(pairs)
+        """n throws at the asleep odds with the user standing; then it wakes and acts,
+        and a Protect leaves the user where it was."""
+        v = _add((blocked, ea(j)), (1 - blocked, struck(j)))
+        for _ in range(n): v = _add((1, throw), (1 - px, v))
+        return v
+    def slept(j, spans):
+        return _add(*((1 / len(spans), asleep(j, n)) for n in spans))
     def asleep_alone(n):
         """The same with the user fainted: the next member throws, then it is awake."""
         return ((1 - (1 - px) ** n) / px + (1 - px) ** n / pa, 0.0, 1.0)
-    def settled(j, pairs):
-        """Sleep that starts with the user at a later state: nothing comes back to here."""
-        v, back = spread(pairs)
-        return _add((1, v), (back, ea(j)))
     spans = SLEEP_THROWS.get(effect, ())
-    alone = _add(*((1 / len(spans), asleep_alone(n)) for n in spans)) if spans else zero
+    alone = _add(*((1 / len(spans), asleep_alone(n)) for n in spans)) if spans else (0.0, 0.0, 0.0)
+    gone = _add((1, throw), (1 - pa, alone))
+    gone = (gone[0], gone[1], 1.0)
+    def drowsy(j):
+        """Yawn has landed and the user stands at j: the next turn is a throw awake, the
+        wild Pokémon acts, and it falls asleep as that turn ends whether the user still
+        stands or not."""
+        return _add((1, throw), ((1 - pa) * blocked, slept(j, spans)),
+                    ((1 - pa) * (1 - blocked), acted(j, lambda j2, t: t.slept(j2, spans), alone)))
     def state(j):
-        f, back = falls(j), 0.0
         if effect == "PARALYZE":
-            held = (1 / px, 0.0, 0.0)
             hit = _add((acc, held), (1 - acc, struck(j))) if first else \
-                _add((f, fainted), ((1 - f) * acc, held), ((1 - f) * (1 - acc), ea(j + 1)))
+                acted(j, lambda j2, t: _add((t.acc, held), (1 - t.acc, t.ea(j2))))
         elif effect == "SLEEP":
-            if first:
-                slept, back = spread([asleep(j, n) for n in spans])
-                hit, back = _add((acc, slept), (1 - acc, struck(j))), acc * back
-            else:
-                hit = _add((f, fainted), ((1 - f) * (1 - acc), ea(j + 1)),
-                           ((1 - f) * acc, settled(j + 1, [asleep(j + 1, n) for n in SLEEP_THROWS_SECOND])))
+            hit = _add((acc, slept(j, spans)), (1 - acc, struck(j))) if first else \
+                acted(j, lambda j2, t: _add((t.acc, t.slept(j2, SLEEP_THROWS_SECOND)), (1 - t.acc, t.ea(j2))))
         else:
-            # Yawn: the wild Pokémon acts this turn and the next, which is a throw awake,
-            # and falls asleep as that one ends whether the user still stands or not
-            f2 = falls(j + 1)
-            drowsy = _add((1, throw), ((1 - pa) * blocked, settled(j + 1, [asleep(j + 1, n) for n in spans])),
-                          ((1 - pa) * (1 - blocked) * f2, alone),
-                          ((1 - pa) * (1 - blocked) * (1 - f2), settled(j + 2, [asleep(j + 2, n) for n in spans])))
-            gone = _add((1, throw), (1 - pa, alone))
-            gone = (gone[0], gone[1], 1.0)
-            hit = _add((acc * f, gone), (acc * (1 - f), drowsy), (1 - acc, struck(j))) if first else \
-                _add((f, fainted), ((1 - f) * acc, drowsy), ((1 - f) * (1 - acc), ea(j + 1)))
-        # A Protect turn is a turn lost and the same state again, and so is a wake-up
-        # that was a Protect (`back`): v = turn + blocked * v + (1 - blocked) * (hit + back * v)
-        share = (1 - blocked) * (1 - back)
-        return _add((1 / share, turn), ((1 - blocked) / share, hit))
-    for _ in range(CHAIN_ROUNDS if safe else 0):
-        was, value[last] = value[last], state(last)
-        if max(abs(a - b) for a, b in zip(was, value[last])) < 1e-9: break
-    for j in range(last - 1, -1, -1): value[j] = state(j)
-    return tuple(ea(j) for j in range(last + 1))
+            # Yawn: the wild Pokémon acts this turn too, drowsy or not
+            hit = _add((acc, acted(j, lambda j2, t: t.drowsy(j2), gone)), (1 - acc, struck(j))) if first else \
+                acted(j, lambda j2, t: _add((t.acc, t.drowsy(j2)), (1 - t.acc, t.ea(j2))))
+        # a Protect turn is a turn lost and the same state again
+        return _add((1, turn), (blocked, ea(j)), (1 - blocked, hit))
+    def solve(j):
+        """value[j] = state(j), which is a + c * value[j]."""
+        value[j] = (0.0, 0.0, 0.0); a = state(j)
+        value[j] = (1.0, 1.0, 1.0); c = state(j)[0] - a[0]
+        value[j] = tuple(x / (1 - c) for x in a)
+    me.ea, me.slept, me.drowsy, me.struck = ea, slept, drowsy, struck
+    if safe: solve(last)
+    else: value[last] = fainted
+    for j in range(last - 1, -1, -1): solve(j)
+    me.values = tuple(ea(j) for j in range(last + 1))
+    return me
+
+
+def _chain(effect, acc, first, blocked, alive, pa, px, stuns=0.0, hurt=None):
+    """[(expected throws, expected turns that are no throw, the chance the user faints)]
+    by j, the wild actions the user has stood (_tabs)."""
+    return _tabs(effect, acc, first, blocked, alive, pa, px, stuns, hurt).values
 
 
 @functools.lru_cache(maxsize=None)
@@ -384,84 +453,225 @@ def _odds_key(rate, hp, top):
 _STATUS_AT = {"sleep": 1, "paralysis": 2}       # where _odds_key has a status's odds
 
 
-@functools.lru_cache(maxsize=100_000)
-def _policy(wild, level, steps, badges):
-    """What a weakening does to a wild one of `level`, played by what the player sees.
-    `steps`: ((species, name, level, moves, move, until), ...), in order: each member
-    uses its move until the bar says so (`until`), it faints or the move's PP is out,
-    and a step with nothing to do is passed over (so a second member with the same
-    `until` only steps in for one that fell). -> (
-      ((odds key, the last member that hit, the wild actions it has stood, it fell,
-        somebody fell), share), ...): how the hitting ends;
-      (expected uses of each step's move), expected turns the hitting takes, the mean
-      HP fraction it ends on).
-    Followed over every damage roll and miss of each use, against a typical specimen
-    (IVs 15) for the damage and each HP IV for the HP it has (hp_spread). Whoever hits is
-    taken to move second (a bird outruns the lot): it stands one wild action for each
-    use it makes, and one more coming in after another that still stands; coming in for
-    one that fainted is free. A Protect or Detect turn wastes a use and no more."""
-    rate = E.SPECIES[wild]["catchRate"]
-    typical = E.make_mon(wild, level, moves=[], ability=_abilities(wild)[0])
-    has, blocked = {"atk": badges[0], "spatk": badges[1]}, _blocked(wild, level)
-    made = []
-    for sp, name, lvl, moves, mv, until in steps:
-        me = E.make_mon(sp, lvl, moves=list(moves))
-        acc = (E.MOVES[mv]["accuracy"] or 100) / 100
+@functools.lru_cache(maxsize=None)
+def _rolls_by_iv(species, level, moves, move, wild, wlevel, badges):
+    """(the move hits the wild one's Defense, {IV of the defense it hits (DEFENCE_IVS):
+    ((damage, chance), ...)}): every damage roll of one use, a miss as 0, against a wild
+    one of `wlevel` whose IVs are all that value (the damage depends on the one defense)."""
+    me = E.make_mon(species, level, moves=list(moves))
+    acc = (E.MOVES[move]["accuracy"] or 100) / 100
+    has, out = {"atk": badges[0], "spatk": badges[1]}, {}
+    for iv in DEFENCE_IVS:
         rolls = collections.Counter()
-        dmg = E.damage_rolls(me, typical, mv, badges=has)
+        dmg = E.damage_rolls(me, E.make_mon(wild, wlevel, ivs_flat=iv, moves=[], ability=_abilities(wild)[0]), move, badges=has)
         for r in dmg: rolls[r] += acc / len(dmg)
         if acc < 1: rolls[0] += 1 - acc
-        made.append((name, until, tuple(rolls.items()), _foe(sp, lvl, tuple(moves), wild, level)[1],
-                     min(HIT_CAP, pp_uses(mv, wild))))
-    ends, uses, turns, frac = collections.Counter(), [0.0] * len(steps), 0.0, 0.0
-    for top, part in hp_spread(wild, level):
-        # (HP, the last member that hit, the actions it stood, it fell, somebody fell) -> share
-        flow = {(top, None, 0, False, False): part}
-        for n, (name, until, rolls, alive, cap) in enumerate(made):
-            nxt, start = collections.Counter(), collections.defaultdict(collections.Counter)
-            for (hp, prev, j, fell, ever), p in flow.items():
-                if _stops(until, hp, top) or (prev == name and fell):
-                    nxt[hp, prev, j, fell, ever] += p
-                elif prev == name: start[j, j, 0, ever][hp] += p
-                elif prev is None or fell: start[0, 0, 0, ever][hp] += p
-                else:
-                    # the action it comes in on is a Protect or Detect as often as any
-                    start[1, 0, 1, ever][hp] += p * (1 - blocked)
-                    if blocked: start[0, 0, 1, ever][hp] += p * blocked
-            for (base, stood, swap, ever), left in start.items():
-                turns += swap * sum(left.values())
-                i = 0
-                while left:
-                    mass = sum(left.values())
-                    # the PP may be out before the next use (the Protect turns spent some)
-                    had = _pp_lasts(cap, blocked, i)
-                    has_pp = _pp_lasts(cap, blocked, i + 1) / had if had > 0 else 0.0
-                    if has_pp < 1:
-                        for hp, p in left.items(): nxt[hp, name, base + i, False, ever] += p * (1 - has_pp)
-                        left = collections.Counter({hp: p * has_pp for hp, p in left.items()})
-                        mass *= has_pp
-                    if mass < 1e-12:
-                        for hp, p in left.items(): nxt[hp, name, base + i, False, ever] += p
-                        break
-                    i += 1
-                    turns += mass / (1 - blocked)
-                    # (before its first use it has stood `stood` for sure: the action it
-                    # came in on is still to be stood)
-                    was = _stands(alive, stood if i == 1 else base + i - 1)
-                    up = _stands(alive, base + i) / was if was > 0 else 0.0
-                    uses[n] += mass * up
-                    after = collections.Counter()
-                    for hp, p in left.items():
-                        if up < 1: nxt[hp, name, base + i - 1, True, True] += p * (1 - up)
-                        for r, q in rolls: after[max(1, hp - r)] += p * up * q
-                    left = collections.Counter()
-                    for hp, p in after.items():
-                        if until == ONCE or _stops(until, hp, top): nxt[hp, name, base + i, False, ever] += p
-                        else: left[hp] += p
-            flow = nxt
-        for (hp, prev, j, fell, ever), p in flow.items():
-            ends[_odds_key(rate, hp, top), prev, j, fell, ever] += p
-            frac += p * hp / top
+        out[iv] = tuple(sorted(rolls.items()))
+    return E.move_type_for(me, move) in E.PHYSICAL_TYPES, out
+
+
+# The wild one's IV in the defense a move hits is 0-31, each as likely (CreateBoxMon,
+# src/pokemon.c). A weakening is followed for one IV out of each quarter of them (their
+# mean is the spread's, 15.5): every IV would be eight times the work of a ball plan
+# for a throw count that moves by less than verify.py's replay over all 32 can tell.
+DEFENCE_IVS = (3, 12, 19, 28)
+
+
+def _classes(by_iv, also=None):
+    """[(share, rolls(, the other step's rolls))]: the wild one's IV in one defense
+    (DEFENCE_IVS), with those that give the step (and `also`, a second step that hits
+    the same defense) the same rolls as one class."""
+    seen = collections.Counter((by_iv[iv], also[iv]) if also else (by_iv[iv],) for iv in DEFENCE_IVS)
+    return [(n / len(DEFENCE_IVS), *rolls) for rolls, n in seen.items()]
+
+
+def _use_on(step, rolls, flow, top, blocked, scale=1.0):
+    """One step of a weakening on a wild one whose full HP is `top` -> (the flow after
+    it, expected uses, expected turns). `step`: (name, until, the member's standing
+    chances (_foe), the chance a wild action paralyses it, its standing chances until
+    one does, the uses its PP allows, [the chance the PP lasts for an i-th use]);
+    `rolls`: ((damage, chance), ...) of one use; `flow`: {(HP, the last member that hit,
+    the actions it stood, it fell, somebody fell, it is paralysed): share}, each times
+    `scale`."""
+    name, until, hurt, stuns, calm, cap, lasts = step
+    limit = {ONCE: 0, TO_YELLOW: bar_floor(GREEN, top), TO_RED: bar_floor(YELLOW, top), TO_ONE_HP: 2}[until]
+    # a paralysed member's use: lost one turn in four
+    lost = tuple((r, q * PARALYSED_MOVES) for r, q in rolls) + ((0, 1 - PARALYSED_MOVES),)
+    nxt, start, uses, turns = {}, {}, 0.0, 0.0
+    def end(key, p): nxt[key] = nxt.get(key, 0.0) + p
+    get = nxt.get
+    def begin(group, hp, p):
+        if p > 0:
+            g = start.setdefault(group, {})
+            g[hp] = g.get(hp, 0.0) + p
+    for (hp, prev, j, fell, ever, par), p in flow.items():
+        p *= scale
+        if hp < limit or (prev == name and fell): end((hp, prev, j, fell, ever, par), p)
+        elif prev == name: begin((j, 0, ever, par), hp, p)
+        elif prev is None or fell: begin((0, 0, ever, False), hp, p)
+        else:
+            # it comes in while another stands, and the wild one acts: a Protect or
+            # Detect as often as any turn, a paralysing move, or a hit
+            free, s1 = p * (1 - blocked), _stands(calm, 1)
+            begin((0, 1, ever, False), hp, p * blocked)
+            begin((0, 1, ever, True), hp, free * stuns)
+            begin((1, 1, ever, False), hp, free * (1 - stuns) * s1)
+            if s1 < 1:
+                end((hp, name, 0, True, True, False), free * (1 - stuns) * (1 - s1))
+                turns += free * (1 - stuns) * (1 - s1)
+    # (a share this small is not followed through its uses: it ends as it stands)
+    cutoff = 1e-7 * scale * sum(flow.values())
+    tiny = cutoff * 1e-2                     # nor is so small a share of one HP
+    for (base, swap, ever, par0), left in start.items():
+        turns += swap * sum(left.values())
+        calmly, stunned = ({}, left) if par0 else (left, {})
+        i, fallen = 0, ({}, {})              # fallen: {HP: share} of the member down, by `par`
+        # Where the paralysed ones stand in `hurt`, on average: that table counts every
+        # action, a paralysing one (no damage) among them, so the c actions one stood
+        # before it was paralysed (none of them such) weigh as c / (1 - stuns) there,
+        # and each action after it as one.
+        mean = float(base)
+        while calmly or stunned:
+            mass = sum(calmly.values()) + sum(stunned.values())
+            # the PP may be out before the next use (the Protect turns spent some); and
+            # what is left of a share after many uses is not followed further
+            has_pp = lasts[i + 1] / lasts[i] if i <= cap and lasts[i] > 0 else 0.0
+            if has_pp < 1 or mass < cutoff:
+                out = 1.0 if mass < cutoff else 1 - has_pp
+                for group, par in ((calmly, False), (stunned, True)):
+                    for hp, p in group.items(): end((hp, name, round(mean) if par else base + i, False, ever, par), p * out)
+                if out >= 1: break
+                calmly = {hp: p * has_pp for hp, p in calmly.items()}
+                stunned = {hp: p * has_pp for hp, p in stunned.items()}
+                mass *= has_pp
+            i += 1
+            turns += mass / (1 - blocked)
+            went = ({}, {})                  # after this use: not paralysed, paralysed
+            joined = stayed = 0.0            # the paralysed after this action: new, and from before
+            for group, par, alive in ((calmly, False, calm), (stunned, True, hurt)):
+                if not group: continue
+                was = _stands_at(alive, mean) if par else _stands(alive, base + i - 1)
+                up = (_stands_at(alive, mean + 1) if par else _stands(alive, base + i)) / was if was > 0 else 0.0
+                # this turn's action: it paralyses the member (no damage), or the member
+                # stands it or falls; then the use is made
+                hit_p = 0.0 if par else stuns
+                stay, down = (1 - hit_p) * up, (1 - hit_p) * (1 - up)
+                whole = sum(group.values())
+                uses += whole * (hit_p + stay)
+                if par: stayed = whole * stay
+                else: joined = whole * hit_p
+                mine, dealt, into, fall = went[par], (lost if par else rolls), went[1], fallen[par]
+                for hp, p in group.items():
+                    if down > 0: fall[hp] = fall.get(hp, 0.0) + p * down
+                    if hit_p:
+                        w = p * hit_p
+                        for r, q in lost:
+                            h = hp - r if hp > r else 1
+                            into[h] = into.get(h, 0.0) + w * q
+                    w = p * stay
+                    if w > 0:
+                        for r, q in dealt:
+                            h = hp - r if hp > r else 1
+                            mine[h] = mine.get(h, 0.0) + w * q
+            if joined + stayed > 0:
+                mean = (stayed * (mean + 1) + joined * (base + i - 1) / max(1 - stuns, 1e-9)) / (joined + stayed)
+            calmly, stunned = {}, {}
+            once = until == ONCE
+            for group, par, keep in ((went[0], False, calmly), (went[1], True, stunned)):
+                stood = round(mean) if par else base + i
+                for hp, p in group.items():
+                    if once or hp < limit or p < tiny:
+                        key = (hp, name, stood, False, ever, par)
+                        nxt[key] = get(key, 0.0) + p
+                    else: keep[hp] = p
+        # (the actions a member that fell had stood are nobody's business any more)
+        for par in (False, True):
+            for hp, p in fallen[par].items(): end((hp, name, 0, True, True, par), p)
+    return nxt, uses, turns
+
+
+def _made(wild, level, step, slowed):
+    """A step as _use_on takes it."""
+    sp, name, lvl, moves, mv, until = step
+    blocked, hurt, _first, stuns, calm = _foe(sp, lvl, tuple(moves), wild, level, slowed)
+    cap = min(HIT_CAP, pp_uses(mv, wild))
+    return (name, until, hurt, stuns, calm or hurt, cap, tuple(_pp_lasts(cap, blocked, i) for i in range(cap + 2)))
+
+
+@functools.lru_cache(maxsize=20_000)
+def _first(wild, level, step, badges, slowed):
+    """The first step of a weakening, from full HP -> {rolls: (share of the wild ones the
+    step has these rolls against, {full HP: (flow after it, uses, turns)})}, the flows
+    weighed by the share of that full HP (hp_spread) and not by the class's. Kept: every
+    plan that begins with the step shares it."""
+    blocked = _foe(step[0], step[2], tuple(step[3]), wild, level, slowed)[0]
+    made = _made(wild, level, step, slowed)
+    by_iv = _rolls_by_iv(step[0], step[2], tuple(step[3]), step[4], wild, level, badges)[1]
+    return {rolls: (share, {top: _use_on(made, rolls, {(top, None, 0, False, False, False): part}, top, blocked)
+                            for top, part in hp_spread(wild, level)})
+            for share, rolls in _classes(by_iv)}
+
+
+@functools.lru_cache(maxsize=100_000)
+def _policy(wild, level, steps, badges, slowed=False):
+    """What a weakening does to a wild one of `level`, played by what the player sees.
+    `steps`: ((species, name, level, moves, move, until), ...), at most two, in order:
+    each member uses its move until the bar says so (`until`), it faints or the move's
+    PP is out, and a step with nothing to do is passed over (so a second member with
+    the same `until` only steps in for one that fell). `slowed`: the wild one is
+    paralysed already (a lead's Thunder Wave or Stun Spore) and loses a quarter of its
+    turns. -> (
+      ((odds key, the last member that hit, the wild actions it has stood, it fell,
+        somebody fell, it is paralysed), share), ...): how the hitting ends;
+      (expected uses of each step's move), expected turns the hitting takes, the mean
+      HP fraction it ends on).
+    Followed over every damage roll and miss of each use, each HP IV the wild one may
+    have (hp_spread) and IVs of the defense a move hits across its spread (_classes): "until yellow"
+    ends a hair above half more often against a sturdy one. The two IVs are rolled
+    apart, so a second step that hits the other defense starts from the first one's
+    endings over all of its classes; one that hits the same defense is followed class
+    by class. Whoever hits is taken to move second (a bird outruns the lot): it stands
+    one wild action for each use it makes, and one more coming in after another that
+    still stands; coming in for one that fainted is free. A Protect or Detect turn
+    wastes a use and no more. A paralysing move of the wild one's (_foe) leaves the
+    member that hits paralysed: from then on a quarter of its turns are lost like a
+    miss (and "once" is that one turn, landed or not)."""
+    rate, tops = E.SPECIES[wild]["catchRate"], hp_spread(wild, level)
+    uses, turns, flows = [0.0] * len(steps), 0.0, []           # flows: [(share, {top: flow})]
+    if not steps: flows = [(1.0, {top: {(top, None, 0, False, False, False): part} for top, part in tops})]
+    else:
+        first = _first(wild, level, steps[0], badges, slowed)
+        for share, by_top in first.values():
+            uses[0] += share * sum(u for _f, u, _t in by_top.values())
+            turns += share * sum(t for _f, _u, t in by_top.values())
+        flows = [(share, {top: f for top, (f, _u, _t) in by_top.items()}) for share, by_top in first.values()]
+    if len(steps) > 1:
+        (phys1, iv1), (phys2, iv2) = (_rolls_by_iv(sp, lvl, tuple(mvs), mv, wild, level, badges) for sp, _n, lvl, mvs, mv, _u in steps)
+        blocked, made = _foe(steps[1][0], steps[1][2], tuple(steps[1][3]), wild, level, slowed)[0], _made(wild, level, steps[1], slowed)
+        if phys1 != phys2:
+            # the other defense: its IV is rolled apart, so the first step's endings are one flow
+            merged = {top: {} for top, _ in tops}
+            for share, by_top in flows:
+                for top, flow in by_top.items():
+                    for key, p in flow.items(): merged[top][key] = merged[top].get(key, 0.0) + share * p
+            todo = [(share, rolls, merged, 1.0) for share, rolls in _classes(iv2)]
+        else:
+            # the same defense: the second step's rolls go with the first one's, IV by IV
+            todo = [(share, rolls2, first[rolls1][1], 1.0) for share, rolls1, rolls2 in _classes(iv1, iv2)]
+            todo = [(share, rolls2, {top: f for top, (f, _u, _t) in by_top.items()}, 1.0) for share, rolls2, by_top, _ in todo]
+        flows = []
+        for share, rolls, by_top, _ in todo:
+            after = {}
+            for top, flow in by_top.items():
+                after[top], u, t = _use_on(made, rolls, flow, top, blocked)
+                uses[1] += share * u; turns += share * t
+            flows.append((share, after))
+    ends, frac = collections.defaultdict(float), 0.0
+    for share, by_top in flows:
+        for top, flow in by_top.items():
+            for (hp, prev, j, fell, ever, par), p in flow.items():
+                ends[_odds_key(rate, hp, top), prev, j, fell, ever, par] += share * p
+                frac += share * p * hp / top
     return tuple(ends.items()), tuple(uses), turns, frac
 
 
@@ -469,34 +679,32 @@ def _price(ends, hitters, bi, status=None):
     """(expected throws, expected turns of the status move, the chance the status user
     faints) of the ball BALLS[bi] after a weakening that ends as `ends` (_policy).
     `hitters`: the names that hit; `status`: None or (effect, accuracy, moves first,
-    blocked, alive, the user's name, lead: it uses its move before anybody hits).
+    blocked, alive, the user's name, lead: it uses its move before anybody hits, the
+    chance a wild action paralyses it, its standing chances until one does: _foe).
     A status user that is the one that hits uses its move with the actions its hits
-    cost it already taken, and where it fell hitting the balls are thrown awake. Any
-    other has faced one action coming in after a hitter that still stands (none after
-    one that fainted, or where it leads); that one was a Protect with chance `blocked`."""
+    cost it already taken (paralysed, if the hitting left it so), and where it fell
+    hitting the balls are thrown awake. Any other has faced one action coming in after
+    a hitter that still stands (none after one that fainted, or where it leads); that
+    one was a Protect with chance `blocked`."""
     th = tu = fa = 0.0
     if not status:
         return sum(p / key[bi][0] for (key, *_), p in ends), 0.0, 0.0
-    effect, acc, first, blocked, alive, holder, lead = status
-    same, last, at = holder in hitters, len(alive) - 1, _STATUS_AT[STATUS[effect]]
-    for (key, prev, j, fell, _ever), p in ends:
+    effect, acc, first, blocked, alive, holder, lead, stuns, calm = status
+    same, at = holder in hitters, _STATUS_AT[STATUS[effect]]
+    for (key, prev, j, fell, _ever, par), p in ends:
         pa, px = key[bi][0], key[bi][at]
         if same and fell:
             th += p / pa; fa += p
             continue
-        chain = _chain(effect, acc, first, blocked, alive, pa, px)
+        tabs = _tabs(effect, acc, first, blocked, calm, pa, px, stuns, alive) if stuns else \
+            _tabs(effect, acc, first, blocked, alive, pa, px)
         if same:
-            t, u, f = chain[min(j, last)]
-            th += p * t; tu += p * u; fa += p * f
-            continue
-        faced = 0 if lead or prev is None or fell else 1
-        for i in range(faced + 1):
-            took = math.comb(faced, i) * (1 - blocked) ** i * blocked ** (faced - i)
-            stood = _stands(alive, i)
-            t, u, f = chain[min(i, last)]
-            th += p * took * ((1 - stood) / pa + stood * t)
-            tu += p * took * stood * u
-            fa += p * took * ((1 - stood) + stood * f)
+            # (paralysed while it hit: its own chain, at the actions it has stood)
+            mine = _tabs(effect, acc * PARALYSED_MOVES, False, blocked, alive, pa, px).values if par else tabs.values
+            t, u, f = mine[min(j, len(mine) - 1)]
+        elif lead or prev is None or fell: t, u, f = tabs.values[0]
+        else: t, u, f = _add((blocked, tabs.values[0]), (1 - blocked, tabs.struck(0)))
+        th += p * t; tu += p * u; fa += p * f
     return th, tu, fa
 
 
@@ -583,12 +791,27 @@ def _advise(species, levels, party, ball, badges):
     flees, heals, traps = wild_ways(species, lv)
     party = [dict(zip(("species", "name", "level", "top", "moves", "frail"), m)) for m in party]
     def foe(m, l): return _foe(m["species"], m["level"], tuple(m["moves"]), species, l)
-    bi = BALLS.index(ball)
 
     @functools.lru_cache(maxsize=None)
-    def weakened(n, l):
+    def weakened(n, l, slowed=False):
         return _policy(species, l, tuple((m["species"], m["name"], m["level"], tuple(m["moves"]), mv, until)
-                                         for m, mv, until in plans[n]), badges)
+                                         for m, mv, until in plans[n]), badges, slowed)
+
+    def led(holder, smv, l):
+        """A paralysis put on before anybody hits -> (the chance its user faints before
+        the move lands, the turns that takes). Neither depends on the ball."""
+        blocked, alive, first, stuns, calm = foe(holder, l)
+        _t, u, f = _chain(E.MOVES[smv]["effect"], (E.MOVES[smv]["accuracy"] or 100) / 100, first, blocked,
+                          calm if stuns else alive, 1.0, 1.0, stuns, alive if stuns else None)[0]
+        return f, u
+
+    def blend(n, l, status):
+        """[(share, _policy's answer)]: how the hitting goes. After a lead whose paralysis
+        landed the wild Pokémon loses a quarter of its turns; where the lead fainted
+        first it loses none."""
+        if not (status and status[2] and plans[n]): return [(1.0, weakened(n, l))]
+        f, _u = led(status[0], status[1], l)
+        return [(1 - f, weakened(n, l, True)), (f, weakened(n, l))]
 
     def total(n, status):
         """Share-weighted (throws by ball, turns by ball, the chance the status user
@@ -598,19 +821,33 @@ def _advise(species, levels, party, ball, badges):
         hitters = {m["name"] for m, _, _ in plans[n]}
         throws, turns, faint, falls = {b: 0.0 for b in BALLS}, {b: 0.0 for b in BALLS}, {b: 0.0 for b in BALLS}, 0.0
         for l, share in levels:
-            ends, _uses, took, _frac = weakened(n, l)
             st = None
             if holder:
-                blocked, alive, first = foe(holder, l)
+                blocked, alive, first, stuns, calm = foe(holder, l)
                 st = (E.MOVES[smv]["effect"], (E.MOVES[smv]["accuracy"] or 100) / 100, first, blocked, alive,
-                      holder["name"], lead)
+                      holder["name"], lead, stuns, calm)
+            if lead and hitters:
+                # paralysis first: it is on for the hits and the throws, or its user fainted
+                # and both are made on a wild Pokémon that is awake and well
+                at = _STATUS_AT[STATUS[st[0]]]
+                f, u = led(holder, smv, l)
+                slow, plain = weakened(n, l, True), weakened(n, l)
+                for k, b in enumerate(BALLS):
+                    throws[b] += share * ((1 - f) * sum(p / key[k][at] for (key, *_), p in slow[0])
+                                          + f * sum(p / key[k][0] for (key, *_), p in plain[0]))
+                    # a change of member between the status move and the hits is a turn
+                    turns[b] += share * (u + (1 - f) * slow[2] + f * plain[2] + 1)
+                    faint[b] += share * f
+                falls += share * sum(w * p for w, res in ((1 - f, slow), (f, plain)) for (*_x, ever, _par), p in res[0] if ever)
+                continue
+            ends, _uses, took, _frac = weakened(n, l)
             for k, b in enumerate(BALLS):
                 th, tu, fa = _price(ends, hitters, k, st)
                 throws[b] += share * th
                 # a change of member between the hits and the status move is a turn
                 turns[b] += share * (took + tu + (1 if holder and hitters and holder["name"] not in hitters else 0))
                 faint[b] += share * fa
-            falls += share * sum(p for (_k, _prev, _j, _fell, ever), p in ends if ever)
+            falls += share * sum(p for (*_x, ever, _par), p in ends if ever)
         return throws, turns, faint, falls
 
     def cost(t): return t[0][ball] * (E.ITEMS[_ITEM[ball]]["price"] + TURN_YEN) + t[1][ball] * TURN_YEN
@@ -653,8 +890,8 @@ def _advise(species, levels, party, ball, badges):
                 if cand[:2] < best[:2]: best = cand
     _, _, n_best, status, (throws, turns, faint, falls) = best
     plan = plans[n_best]
-    uses = [sum(share * weakened(n_best, l)[1][k] for l, share in levels) for k in range(len(plan))]
-    mean_hp = round(sum(share * weakened(n_best, l)[3] for l, share in levels), 3)
+    uses = [sum(share * w * res[1][k] for l, share in levels for w, res in blend(n_best, l, status)) for k in range(len(plan))]
+    mean_hp = round(sum(share * w * res[3] for l, share in levels for w, res in blend(n_best, l, status)), 3)
     steps = [{"by": m["name"], "level": m["level"], "move": E.MOVES[mv]["name"], "until": until, "uses": round(u, 1)}
              for (m, mv, until), u in zip(plan, uses)]
     hits = max(1, round(uses[0])) if plan else 0

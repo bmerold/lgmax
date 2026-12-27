@@ -517,7 +517,7 @@ def main():
                 if s.get("train") else 0,
                 [S(s["mart"][0]), s["mart"][1], [[S(b), n, yen] for b, n, yen in s["mart"][2]], s["mart"][3],
                  # the long catch this buy holds a reserve for, and how sure that makes it (balls.SURE)
-                 [S(s["mart"][4]), round(balls.SURE * 100)] if s["mart"][4] else 0, s["mart"][5]]
+                 [S(s["mart"][4]), round(balls.SURE * 100)] if s["mart"][4] else 0, s["mart"][5], s["mart"][6]]
                 if s.get("mart") else 0]
 
     def mart_stops(legs, steps, buys, broke, stage):
@@ -534,7 +534,10 @@ def main():
                     "mart": [balls.shop_name(mart), sum(b["yen"] for b in bs),
                              [[balls.NAME[b["ball"]], b["count"], b["yen"]] for b in bs],
                              sum(x["missing"] for x in broke if (x["step"], x["mart"]) == (i, mart)),
-                             next((b["sure"] for b in bs if b.get("sure")), None), stage]}
+                             next((b["sure"] for b in bs if b.get("sure")), None), stage,
+                             # the pocket money a cut pass left (balls.POCKET_YEN); 0 where it took everything
+                             max((x["pocket"] for x in broke if (x["step"], x["mart"]) == (i, mart)
+                                  and x["pocket"] >= balls.price(x["ball"])), default=0)]}
             li, si = next((li, si) for li, stops in enumerate(legs) for si, s in enumerate(stops) if s is steps[i])
             legs[li].insert(si, stop)
 
@@ -687,6 +690,7 @@ def main():
     from sections import pc_on_walk
     def line(i): return C.line_root(_species[pool[i]])
 
+    STONE_WARN = re.compile(r" — teach .+ BEFORE using the stone")
     _grind = {}      # id(a run's solved sections) -> (them, its evolution grind plans)
     def pack_run(per_stage, purchases, starter, picks, idle=(), held=None, six=()):
         """`picks`: the run's one-time choices by display name. `idle`: (section, line root) of each fill-in that stays in the PC (spares.py).
@@ -702,17 +706,28 @@ def main():
         grind = _grind[id(solved)][1]
         # A Pokédex evolution the ball plan later takes out of the PC as its catcher holds
         # more moves than four by then: its evolution row says which one to keep.
-        keep_note = {}
+        keep_note, catcher = {}, {}
         for c in ball_plan["catches"]:
             f = c.get("fetch")
+            if f and f.get("caughtAs"):
+                for mv in balls.used_by(c, f["name"]):
+                    catcher.setdefault(C.line_root(_species[f["caughtAs"]]), {}).setdefault(mv, f["level"])
             if f and f.get("keep") and f.get("caughtAs"):
                 # one row per move it is fetched to use: a line that sleeps one catch and
                 # paralyses or weakens the next keeps each
                 for mv in balls.used_by(c, f["name"]):
                     keep_note.setdefault(C.line_root(_species[f["caughtAs"]]), {}).setdefault(mv, (c["species"], c["stage"]))
         def noted(r, stage):
-            ks = keep_note.get(C.line_root(_species[r["to"]]), {}) if r["to"] in _species else {}
-            return " ".join(x for x in [r.get("note")] + [
+            root = C.line_root(_species[r["to"]]) if r["to"] in _species else None
+            ks, note = keep_note.get(root, {}), r.get("note")
+            # sections.dex_evolutions tells a stone evolution that learns nothing more to
+            # be taught its attacks first. One the ball plan fetches is used for the moves
+            # it has at that level, and is never sent to fight: the row says that instead.
+            if note and STONE_WARN.search(note) and catcher.get(root):
+                (mv, lv), *more = catcher[root].items()
+                note = STONE_WARN.sub(f": the guide only uses this one to catch others, at Lv {lv} with "
+                                      + " and ".join([mv] + [m for m, _ in more]) + ", so it needs no other move first", note)
+            return " ".join(x for x in [note] + [
                 f"Keep {mv} when it asks which move to forget: the guide catches {wild} with it."
                 for mv, (wild, at) in ks.items() if stage <= at] if x) or None
         got = strip.handed_over(route, _avail, _species, starter)

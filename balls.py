@@ -83,6 +83,11 @@ weaken.TURN_YEN = TURN_YEN
 # one): the bag holds enough for it SURE times in 100, not just the average. A catch is
 # close to geometric, so that is ln(1 - SURE) / ln(1 - 1/mean) throws.
 LONG, SURE = 20, 0.85
+# What a pass leaves in the purse where the balls are for catches that can be made any
+# day: two Potions and four Antidotes (src/data/items.h: 300 and 100 each), the least a
+# walk through Viridian Forest or Mt. Moon wants. The Poké Balls of a catch that can't
+# be had again, or that an in-game trade needs, may still take everything.
+POCKET_YEN = 2 * E.ITEMS["ITEM_POTION"]["price"] + 4 * E.ITEMS["ITEM_ANTIDOTE"]["price"]
 RESERVED = "Mewtwo"          # the one Master Ball is kept for it (Cerulean Cave, after the League)
 OAK_BALLS = 5
 OAK_STOP = "Deliver the Parcel — Pokédex from Oak"
@@ -353,7 +358,7 @@ def _fetches(stops, thrown, hand, names):
     the run the most over all its catches, with the time of its grind (`grind`, at
     YEN_PER_SECOND) taken off once. One that the run raised anyway wins a tie. A second
     is taken where it saves SECOND_CATCHER_YEN over the first. A stretch between two PCs
-    fetches one Pokémon, the first catch's."""
+    fetches one Pokémon: the one that saves its catches the most together."""
     base, options = {}, {}
     worth = FETCH_TURNS * TURN_YEN
     for k, (stage, i, s) in enumerate(stops):
@@ -401,14 +406,24 @@ def _fetches(stops, thrown, hand, names):
         return one if one and adds[one] - bill[one] > least else None
     helper = pick((), 0)
     helpers = {helper, pick((helper,), SECOND_CATCHER_YEN)} - {None} if helper else set()
-    out, fetched = [], {}                  # fetched: (stage, PC step) -> the one name a stretch brings
+    # A stretch brings the one that saves its catches the most together (the first
+    # catch's own best may do little for the bird at the end of the cave).
+    saved = {}                             # (stage, PC step) -> {name: what it saves the stretch}
+    for (k, j), opts in options.items():
+        mine = {}
+        for sv, key, kept, got in opts:
+            if kept or key in helpers: mine[key[0]] = max(mine.get(key[0], 0), sv)
+        if not mine: continue
+        at = saved.setdefault((stops[k][0], opts[0][3]["fetch"]["step"]), {})
+        for n, sv in mine.items(): at[n] = at.get(n, 0) + sv
+    fetched = {at: max(sorted(by), key=by.get) for at, by in saved.items()}
+    out = []
     for k, (stage, i, s) in enumerate(stops):
         row = []
         for j, (name, _) in enumerate(thrown[k]):
             st = base[(k, j)]
             for sv, key, kept, got in sorted(options.get((k, j), []), key=lambda o: (-o[0], o[1])):
-                at = (stage, got["fetch"]["step"])
-                if (kept or key in helpers) and fetched.setdefault(at, key[0]) == key[0]:
+                if (kept or key in helpers) and fetched[stage, got["fetch"]["step"]] == key[0]:
                     st = got; break
             row.append((name, st))
         out.append(row)
@@ -522,12 +537,13 @@ def setting(route, hand):
 def plan_run(setting, cash):
     """{"buys": [...], "catches": [...], "short": [...], "broke": [...]} for one run of
     one version's route, over its `setting`. `cash`: [(stage, step, yen)] the run is
-    paid. The balls come first: a buy may take all the money in hand, and the TMs and
-    stones are planned on what is left (held_for).
+    paid. The balls come first, and the TMs and stones are planned on what is left
+    (held_for): a buy for a catch that can't be had again, or that an in-game trade
+    needs, may take all the money in hand; any other leaves POCKET_YEN of it.
     buys: {stage, step, mart, ball, count, yen(, sure: the one-chance catch whose reserve
     it holds, `stock`)}, made on the walk to that step; broke:
-    {stage, step, mart, ball, missing}, the balls a pass wanted and the money in hand
-    did not reach (it may have bought none);
+    {stage, step, mart, ball, missing, pocket: the yen it left in the purse}, the balls
+    a pass wanted and the money in hand did not reach (it may have bought none);
     catches: {stage, step, species, ball: the one thrown, want: the one the plan chose
     (the bag may hold none of it and go on to a better one a pickup put there), throws,
     used: {ball: throws taken from the bag, its own first and then a better one}, left:
@@ -539,7 +555,8 @@ def plan_run(setting, cash):
     to take out of the PC for it, inhand.Hand.fetch)(, noSeat: the catcher it would
     have fetched, had the stretch a seat for it)(, trade: 1 on the one more caught
     for an in-game trade)(, once: 1 on a battle that cannot be had again)}; short:
-    {stage, step, species, ball, missing}, catches the bag can't cover."""
+    {stage, step, species, ball, want, missing(, must: 1 on a one-chance catch or a
+    trade's)}, catches the bag can't cover."""
     stops, thrown, states, passes, found, reach = (setting[k] for k in ("stops", "thrown", "states", "passes", "found", "reach"))
     # what is in hand before a step (celadon.in_hand's rule)
     purse = [sum(yen for st, x, yen in cash if (st, x) < (stage, i)) for stage, i, _ in stops]
@@ -563,8 +580,11 @@ def plan_run(setting, cash):
             # what the bag keeps back for trades past that pass is not there to throw before it
             past = sum(odds[(k, j, ball)] for k, j in kept_back - setting["once"]
                        if k >= end and chosen.get((k, j), "Poke") == ball)
+            # (what must be had: the one-chance catches with their reserve, the trades')
+            must = sum(odds[x] for x in mine if x[:2] in setting["once"] or thrown[x[0]][x[1]][1]) + past \
+                + (extra[long] if long else 0)
             return sum(odds[x] for x in mine) + past + (extra[long] if long else 0), \
-                long and extra[long] > 0 and states[long[0]][long[1]][0]
+                long and extra[long] > 0 and states[long[0]][long[1]][0], must
         bag = {b: 0.0 for b in (*BALLS, "Master")}
         buys, catches, short, broke, spent, thrown_n, lacking = [], [], [], [], 0, 0.0, 0.0
         for k, (stage, i, s) in enumerate(stops):
@@ -574,15 +594,19 @@ def plan_run(setting, cash):
             if found[k]: bag[found[k]] += 1
             for mart, sold in passes[k].items():
                 for ball in sorted(sold):
-                    wanted, sure = need(ball, k)
+                    wanted, sure, must = need(ball, k)
                     want = math.ceil(wanted - bag[ball] - 1e-9)
-                    n = min(want, max(0, purse[k] - spent) // price(ball))
+                    money = max(0, purse[k] - spent)
+                    # everything for what must be had, and the rest down to the pocket
+                    n = min(want, max(min(math.ceil(must - bag[ball] - 1e-9), money // price(ball)),
+                                      max(0, money - POCKET_YEN) // price(ball)))
                     if n > 0:
                         bag[ball] += n; spent += n * price(ball)
                         buys.append({"stage": stage, "step": i, "mart": mart, "ball": ball,
                                      "count": n, "yen": n * price(ball), **({"sure": sure} if sure else {})})
                     if want > n:
-                        broke.append({"stage": stage, "step": i, "mart": mart, "ball": ball, "missing": want - n})
+                        broke.append({"stage": stage, "step": i, "mart": mart, "ball": ball, "missing": want - n,
+                                      "pocket": purse[k] - spent})
             for j, ((name, st), (_, trade)) in enumerate(zip(states[k], thrown[k])):
                 ball = chosen.get((k, j), "Poke")
                 # what the bag keeps back for the trades' catches still ahead (`kept_back`)
@@ -600,8 +624,10 @@ def plan_run(setting, cash):
                     use = min(t, max(0.0, have(b))); bag[b] -= use; t -= use
                     if use > 0: used[b] = use
                     if t <= 1e-9: break
+                # (`must`: a catch the pocket money is not kept from, POCKET_YEN)
                 if t > 1e-9: short.append({"stage": stage, "step": i, "species": name, "ball": held,
-                                           "want": ball, "missing": round(t, 2)})
+                                           "want": ball, "missing": round(t, 2),
+                                           **({"must": 1} if trade or (k, j) in setting["once"] else {})})
                 # in Poké Ball throws, so that a dearer ball is not chosen for missing fewer
                 lacking += t * odds[(k, j, "Poke")] / total
                 thrown_n += total

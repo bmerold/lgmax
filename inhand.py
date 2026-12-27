@@ -24,7 +24,9 @@ sure:
       (GiveBoxMonInitialMoveset, src/pokemon.c), so it needs no training. One an
       in-game trade asks for is left out: the PC may not hold it any more. One the
       guide evolves for the Pokédex is in the PC in the form and at the level that
-      left it (`_dex_form`): a Pokémon the run raised anyway;
+      left it (`_dex_form`): a Pokémon the run raised anyway. That is by the rows the
+      page shows (stones.dex_rows): a stone evolution waits for its stone, so a
+      Weepinbell is no Victreebel until the Leaf Stone is in hand;
     * raised: any of the caught ones, levelled up to where it learns a sleep or
       paralysis move by itself (`_raise_to`): the catcher. The levels are a grind the
       catch line states and the plan pays for (training_cost.grind_seconds, the time
@@ -49,6 +51,7 @@ import field_moves as FM
 import progression as P
 import route_order as R
 import standin
+import stones
 import strip
 import training_cost as TC
 import weaken
@@ -147,8 +150,12 @@ class Hand:
         self._loose = {}                # stage -> line roots of the fights the route does not place
         self.corner = {s: {i: pc_on_walk(self.steps[s][i])[1] for i in self.pcs[s]} for s in self.order}
         self._uses = {}
+        # The Pokédex evolutions, in the sections the page makes them in: a stone one is
+        # moved to where its stone is bought or found (stones.dex_rows, as compact.py)
+        by_str = {str(k): v for k, v in self.run.items()}
+        self.dex = stones.dex_rows(by_str, *stones.plan(by_str, route), route)
         # names the PC may not hold as caught: evolved for the Pokédex, or traded away
-        self.gone = {r["from"] for sec in self.run.values() for r in sec.get("dexEvos") or []}
+        self.gone = {r["from"] for rows in self.dex.values() for r in rows}
         self.gone |= {E.SPECIES[want]["name"] for _sp, want, *_ in P.INGAME_TRADES}
         self.kept = self._kept()
 
@@ -198,8 +205,10 @@ class Hand:
 
     def _dex_form(self, name, stage):
         """(species const, level, evolved, moves) of the one caught as `name`, as `stage`
-        starts: the Pokédex evolutions the sections before it make (`dexEvos`: from, to,
-        how) take it up its line, and a "level it to N" leaves it at N.
+        starts: the Pokédex evolutions the page makes in the sections before it
+        (`self.dex`: from, to, how) take it up its line, and a "level it to N" leaves it
+        at N. None where a row of this very section evolves it: where in the section is
+        the page's business, so its form at a stop is not sure.
         Its moves are its own: what a wild one of any level it is caught at knows
         (GiveBoxMonInitialMoveset, `_wild_moves`), then every move its form's level-up
         list gave it above the highest of those levels
@@ -209,9 +218,10 @@ class Hand:
         sp, level, moves = _NAME[name], lo, list(_wild_moves(_NAME[name], lo, hi))
         known = hi                    # the level its moves are known from
         for st in self.order:
-            # where in its section an evolution is made is the page's business: not this one's
-            if st >= stage: break
-            rows = list(self.run[st].get("dexEvos") or [])
+            rows = list(self.dex.get(st) or [])
+            if st >= stage:
+                if st == stage and any(r["from"] == cur for r in rows): return None
+                break
             while (row := next((r for r in rows if r["from"] == cur), None)):
                 rows.remove(row)
                 to = re.search(r"level it to (\d+)", row.get("how") or "")
@@ -283,7 +293,7 @@ class Hand:
                     if C.line_root(u["species"]) == root), None)
         # evolved since for the Pokédex, or due to evolve on the way to its next section
         if t["name"] in {r["from"] for s2 in self.order if s < s2 <= stage
-                         for r in self.run[s2].get("dexEvos") or []}: return None
+                         for r in self.dex.get(s2) or []}: return None
         if nxt and nxt["species"] != t["species"]: return None
         keeps = {m["name"] for m in nxt["moves"]} if nxt else None
         return {"species": t["species"], "name": t["name"], "level": t["level"],
@@ -357,8 +367,8 @@ class Hand:
             m = self._as_caught(name, nth)
             if not m and not nth and name not in wanted:
                 # evolved for the Pokédex: the run raised it, and it is in the PC as that left it
-                sp, level, evolved, moves = self._dex_form(name, stage)
-                form = E.SPECIES[sp]["name"]
+                sp, level, evolved, moves = self._dex_form(name, stage) or (None, 0, False, ())
+                form = E.SPECIES[sp]["name"] if sp else None
                 if evolved and form not in wanted and form not in here.values() \
                         and not any(form == o["name"] for o, _, _ in out):
                     m = {"species": sp, "name": form, "level": level, "top": level,

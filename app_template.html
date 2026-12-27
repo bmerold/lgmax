@@ -1612,6 +1612,7 @@ const bestBall = sc => !sc ? null
    Master Ball is never one of them: the guide keeps it for Mewtwo. */
 const catchRows = (d, st) => { const at = st ? secStops(d).indexOf(st) : -1; return ((d && d.cb) || []).filter(c => c[0] === at); };
 const TURN_SECONDS = 5;      // a battle turn (training.SEC_PER_TURN), for a catch's time
+const POCKET_YEN = 1000;     // what a Poké Ball buy for catches that can wait leaves in the purse (balls.POCKET_YEN)
 const inBattles = n => `about ${n} battle${n === 1 ? "" : "s"} in 100`;
 /* One catch as the player does it: {lead, steps, notes} in plain words, or null. A catch
    with nothing to prepare is `lead` alone; a long one (a bird, a fetched catcher, a
@@ -3863,7 +3864,8 @@ function rtRow(s, n, st, d, sid){
           ${trainAfter(s) ? `<div class="rt-fly">${trainAfter(s)}</div>` : ""}
           <div class="rt-fly">${trainWhere(s) ? `Fastest place you have reached: ${trainWhere(s)}` : "Grind in the first wild grass you reach"}</div>`
         : kind === "mart" && s[19] ? `<span class="note">${esc(str(s[19][0]))} · ${yen(s[19][1])}</span>
-          <div class="rt-fly">${s[19][3] ? `All the money you have here buys: the catches up to the next shop are expected to take about ${s[19][3]} more.`
+          <div class="rt-fly">${s[19][6] ? `This leaves ${yen(s[19][6])} for Potions and Antidotes: the catches up to the next shop are expected to take about ${s[19][3]} more, and those Pokémon can wait.`
+            : s[19][3] ? `All the money you have here buys: the catches up to the next shop are expected to take about ${s[19][3]} more.`
             : "Enough for the catches up to the next shop that sells them."}${!s[19][4] ? ""
             : s[19][3] ? ` (The plan wanted a reserve for ${esc(str(s[19][4][0]))} too: enough to catch it ${s[19][4][1]} times in 100, not just on an average day.)`
             : ` That counts a reserve for ${esc(str(s[19][4][0]))}: enough to catch it ${s[19][4][1]} times in 100, not just on an average day.`}</div>`
@@ -4610,7 +4612,9 @@ function playDesc(ctx, row){
   }
   if (kind === "mart" && st[19])
     return `Go into the <b>${esc(str(st[19][0]))}</b> (the pin is its door) and buy ${listOf(st[19][2].map(b =>
-      `<b>${b[1]} ${esc(str(b[0]))}${b[1] === 1 ? "" : "s"}</b>`))} for ${yen(st[19][1])}. ${st[19][3]
+      `<b>${b[1]} ${esc(str(b[0]))}${b[1] === 1 ? "" : "s"}</b>`))} for ${yen(st[19][1])}. ${st[19][6]
+      ? `That leaves you ${yen(st[19][6])} for Potions and Antidotes. The catches up to the next shop are expected to take about ${st[19][3]} more balls than this: a Pokémon you run out on is found again any day, so come back for it later.`
+      : st[19][3]
       ? `That is all the money you have here: the catches up to the next shop are expected to take about ${st[19][3]} more, so some may have to wait.`
       : "That covers what your party's catches are expected to throw up to the next shop that sells them."}${nextBit}`;
   if (kind === "heal")
@@ -6192,7 +6196,7 @@ function ballsNote(){
   return `<div class="money-note"><b>Poké Balls come first.</b> The guide buys ${n} balls for ${yen(cost)} at the
     marts on the way: what each catch is expected to throw after what your party can do to weaken it. That money
     is set aside before the TMs and stones, which are planned on what is left. Early on the money in hand may not
-    reach: the catch's stop then says so. Poké Balls are the cheapest way to make any catch
+    reach: a buy for a Pokémon you can find again any day leaves you ${yen(POCKET_YEN)} for Potions and Antidotes, and the catch's stop says where the balls may run out. Poké Balls are the cheapest way to make any catch
     (an Ultra Ball costs six times as much for twice the odds), so they are what the guide buys wherever the shop on the way sells them; the Master Ball
     stays in the bag for Mewtwo. Each purchase is a <b>Buy</b> stop in Step by step.</div>`;
 }
