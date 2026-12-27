@@ -4573,7 +4573,7 @@ for run, rows in _packed.items():
                     or (_l[20][13] and [_pool[_l[20][13][0]], _pool[_l[20][13][1]], _pool[_l[20][13][2]]]) != _needs_heal(_c, _sec, int(stg)) \
                     or {_pool[b]: n for b, n in _l[20][16] or []} != {_BALLS.NAME[b]: n for b, n in (_c.get("spare") or {}).items()} \
                     or _l[20][17] != ([_c["mix"]["ultras"], _c["mix"]["backup"], round(1 / _c["mix"]["each"]["Ultra"], 4),
-                                       round(1 / _c["mix"]["each"]["Poke"], 4), round(_c["mix"]["left"])] if _c.get("mix") else 0) \
+                                       round(1 / _c["mix"]["each"]["Poke"], 4), round(_c["mix"]["left"]), round(100 * _BALLS.sure_of(_c["species"]))] if _c.get("mix") else 0) \
                     or _c.get("once") == 2 and bool(_l[20][18]) != any(     # (Moltres's Fire Spin: the line says you can't run)
                         E.MOVES[m]["effect"] in ("TRAP", "MEAN_LOOK") for lo in _c["level"]
                         for m in E.default_moveset(next(k for k, x in E.SPECIES.items() if x["name"] == _c["species"]), lo)) \
@@ -4860,7 +4860,8 @@ for run, rows in _packed.items():
                     _mix_seen += 1
                     _nu, _np, _paid = _mixes[run]
                     _gone_u = sum(sh * (1 - (1 - p["Ultra"]) ** _nu) / p["Ultra"] for sh, p in _ways)
-                    _gone_p = sum(sh * (1 - p["Ultra"]) ** _nu / p["Poke"] for sh, p in _ways)
+                    # (no more Poké Balls than it can have: a battle that outlasts them is run from)
+                    _gone_p = min(_np, sum(sh * (1 - p["Ultra"]) ** _nu / p["Poke"] for sh, p in _ways))
                     if _all_miss(_ways, Ultra=_nu, Poke=_np) > _may + _MISS_NEAR:
                         _miss_bad.append((run, stg, f"{_nu} Ultra and {_np} Poké Balls miss {_all_miss(_ways, Ultra=_nu, Poke=_np):.3f}"))
                     if abs(_gone_u - _c["used"].get("Ultra", 0)) + abs(_gone_p - _c["used"].get("Poke", 0)) > 2 * _NEAR * _c["throws"]:

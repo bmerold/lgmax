@@ -695,7 +695,9 @@ def plan_run(setting, cash, mix=None):
     mix (with_ultras): the catch thrown at with Ultra Balls first and Poké Balls after:
     {"key": (stop, catch), "state": its plan, "pass": the stop whose walk passes the shop,
     "mart", "count": Ultra Balls bought there, "ultras": those and the found ones,
-    "throws": (Ultra, Poké) expected, "backup": Poké Balls to have for it}. Its row says
+    "throws": (Ultra, Poké) expected, "backup": Poké Balls to have for it}. It throws no
+    more Poké Balls than it can have: those, or what the bag holds past the later catches'
+    until the next shop with Poké Balls. A battle that outlasts them is run from. Its row says
     `mix`: {"ultras", "backup", "each": {ball: throws of that ball alone}}."""
     stops, thrown, states, passes, found, reach = (setting[k] for k in ("stops", "thrown", "states", "passes", "found", "reach"))
     # what is in hand before a step (celadon.in_hand's rule)
@@ -709,7 +711,7 @@ def plan_run(setting, cash, mix=None):
         (mk, mj), poke = mix["key"], (*mix["key"], "Poke")
         states = [[(n, mix["state"]) if (k, j) == mix["key"] else (n, st) for j, (n, st) in enumerate(row)]
                   for k, row in enumerate(states)]
-        odds[poke] = mix["throws"][1]; extra[poke] = mix["backup"] - odds[poke]
+        odds[poke] = min(mix["throws"][1], mix["backup"]); extra[poke] = mix["backup"] - odds[poke]
     # where a ball's need stops being counted: the next pass, in a later section, that sells it
     sells = {b: [k for k in range(len(stops)) if any(b in sold for sold in passes[k].values())] for b in BALLS}
 
@@ -733,8 +735,8 @@ def plan_run(setting, cash, mix=None):
                 + sum(odds[(k, j, ball)] for k, j in (kept_back - setting["once"]) & must_have
                       if k >= end and bought_by[k, j] < end and chosen.get((k, j), "Poke") == ball) \
                 + (extra[long] if long else 0)
-            return sum(odds[x] for x in mine) + past + (extra[long] if long else 0), \
-                long and extra[long] > 0 and states[long[0]][long[1]][0], must
+            sure = states[long[0]][long[1]][0] if long and extra[long] > 0 else ULTRAS_FOR if mix and mix["backup"] and poke in mine else None
+            return sum(odds[x] for x in mine) + past + (extra[long] if long else 0), sure, must
         bag = {b: 0.0 for b in (*BALLS, "Master")}
         buys, catches, short, broke, spent, thrown_n, lacking = [], [], [], [], 0, 0.0, 0.0
         for k, (stage, i, s) in enumerate(stops):
@@ -776,8 +778,14 @@ def plan_run(setting, cash, mix=None):
                 # a ball the bag holds: the plan's, else a better one a pickup put there
                 held = ball if have(ball) > 1e-9 else next((b for b in BETTER[ball] if have(b) > 1e-9), ball)
                 total = t = odds[(k, j, held)]
+                mixed = mix and (k, j) == mix["key"]
+                if mixed:
+                    held = "Poke"; end = next((x for x in sells[held] if x > k), len(stops))
+                    later = sum(odds[(x, y, held)] for x in range(k, end) for y in range(len(states[x]))
+                                if (x, y) > (k, j) and chosen.get((x, y), "Poke") == held)
+                    total = t = min(mix["throws"][1], max(mix["backup"], have(held) - later))
                 used = {}
-                for b in BETTER[held]:
+                for b in BETTER[held] if not mixed else (held,):
                     use = min(t, max(0.0, have(b))); bag[b] -= use; t -= use
                     if use > 0: used[b] = use
                     if t <= 1e-9: break
@@ -786,9 +794,8 @@ def plan_run(setting, cash, mix=None):
                                            "want": ball, "missing": round(t, 2),
                                            **({"must": 1} if (k, j) in must_have else {})})
                 # in Poké Ball throws, so that a dearer ball is not chosen for missing fewer
-                lacking += t * odds[(k, j, "Poke")] / total
+                if t > 0: lacking += t * odds[(k, j, "Poke")] / total
                 thrown_n += total
-                mixed = mix and (k, j) == mix["key"]
                 if mixed:
                     held = ball = "Ultra"; used = {"Ultra": mix["throws"][0], **used}
                     total += mix["throws"][0]; bag["Ultra"] -= mix["throws"][0]
@@ -879,8 +886,8 @@ def plan_run(setting, cash, mix=None):
 def mixed(state, count):
     """A catch of ULTRAS_FOR under its plan `state`, thrown at with `count` Ultra Balls and
     then Poké Balls -> ((expected Ultra throws, expected Poké throws), Poké Balls to have so
-    that the two together catch it sure_of of the time, and never fewer than it is expected
-    to throw). Both are reckoned over the ways its battles go (`spread`): the ones the
+    that the two together catch it sure_of of the time: none where the Ultra Balls do that
+    alone, though a battle that outlasts them would take more). Both are reckoned over the ways its battles go (`spread`): the ones the
     Ultra Balls miss are mostly the ones that ended badly, and the hardest for Poké Balls."""
     spread, u, k = _spread(state), BALLS.index("Ultra"), BALLS.index("Poke")
     left = [(share * (1 - 1 / ts[u]) ** count, ts) for share, ts in spread]
@@ -888,7 +895,7 @@ def mixed(state, count):
     after = sum(gone * ts[k] for gone, ts in left)
     sure = sure_of(ULTRAS_FOR)
     need = _enough(sure, lambda x: missed(spread, {"Ultra": count, "Poke": x})) if missed(spread, {"Ultra": count}) > 1 - sure else 0
-    return (first, after), max(need, math.ceil(after - 1e-9))
+    return (first, after), need
 
 
 def with_ultras(route, run, cash, spends):

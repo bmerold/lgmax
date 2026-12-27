@@ -1036,7 +1036,7 @@ def main():
         # the weakening is done again each time its bar fills up, the chance in 100 that
         # the one hit knocks it out, where no member has a safe one / 0, [[ball, how many]]
         # of the found ones nothing else throws, to throw first / 0, [Ultra Balls the bag has
-        # for it, Poké Balls to follow them, the chance a throw of each, Poké Balls left] where it is thrown at
+        # for it, Poké Balls to follow them, the chance a throw of each, Poké Balls left, how often in 100 those catch it] where it is thrown at
         # with both (balls.with_ultras: the ball named is the Ultra Ball) or 0, 1 the wild one can trap
         # whoever is out: no running or switching while it does / 0]]:
         # one run's catches outside the Safari Zone, in the order the bag pays for them
@@ -1079,7 +1079,8 @@ def main():
                   if (h := balls.heal_after(route, c, {t["name"] for t in (solved.get(c["stage"]) or solved.get(str(c["stage"])))["team"]})) else 0,
                   1 if c["mends"] else 0, max(1, round(100 * c["risk"])) if c["risk"] else 0,
                   [[S(balls.NAME[b]), n] for b, n in c["spare"].items()] if c.get("spare") else 0,
-                  [x["ultras"], x["backup"], *(round(1 / x["each"][b], 4) for b in ("Ultra", "Poke")), round(x["left"])] if (x := c.get("mix")) else 0,
+                  [x["ultras"], x["backup"], *(round(1 / x["each"][b], 4) for b in ("Ultra", "Poke")), round(x["left"]),
+                   round(100 * balls.sure_of(c["species"]))] if (x := c.get("mix")) else 0,
                   1 if c["traps"] else 0]])
         # the app finds a purchase by its stop, like every other line
         place = functools.lru_cache(maxsize=None)(lambda s: stop_places(rows[str(s)], s))

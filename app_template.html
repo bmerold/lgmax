@@ -1615,7 +1615,7 @@ const bestBall = sc => !sc ? null
    heals itself: weaken it again each time its bar fills up | 0, the chance in 100 that
    the one hit knocks it out (nobody has a safe one) | 0, [[ball, how many]] found on the
    way and thrown at nothing else: throw them here first | 0, [Ultra Balls to throw
-   first, Poké Balls to have after them, the chance a throw of each, Poké Balls left] | 0,
+   first, Poké Balls to have after them, the chance a throw of each, Poké Balls left, how often in 100 those catch it] | 0,
    1 the wild one can trap whoever is out | 0]].
    The ball is one the bag holds there, and the weakening is what the party in hand (or
    one fetched from the PC) can really do (weaken.py, inhand.py), never an ideal. The
@@ -1699,7 +1699,7 @@ function catchParts(d, st, name){
   const mix = plan[17] || 0;
   const throws = mix ? `your ${mix[0]} Ultra Balls first (${oddsPct(mix[2])} a throw)${
       mix[1] ? `, then Poké Balls (${oddsPct(mix[3])} a throw; have ${mix[1]} with you)` : ""}. Expect about ${n} throws in all${
-      drawn ? `, about ${Math.max(1, Math.round(drawn[0][1]))} of them with Ultra Balls` : ""}${time}`
+      drawn ? `, about ${Math.max(1, Math.round(drawn[0][1]))} of them with Ultra Balls` : ""}${time}${mix[1] ? "" : `. Those Ultra Balls alone catch it about ${mix[5]} times in 100`}`
     : `${nBalls}${which} (${oddsPct(c[3])} a throw)${time}`;
   // a long catch: who stands in front while the balls are thrown
   const wall = !plan[9] || plan[3] ? "" : plan[9][1] === -1 ? ` Keep ${str(plan[9][0])} in front while you throw: it cannot be hurt here.`
