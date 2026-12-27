@@ -3677,23 +3677,37 @@ for run, rows in _packed.items():
 # Viridian's door comes in two sections). And no two stand back to back at one door: the
 # first would have bought it all (the money in hand is the same).
 _key_src = re.search(r"const stopKey = s => \[(.+?)\]\.join", open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "app_template.html")).read())[1]
+def _mart_ticks(stops):
+    """(the keys more than one Mart stop of a run ticks by, how many keys only the
+    section tells apart) for [(kind, what, map, x, y, section)], the fields the page's
+    stopKey joins for a Mart stop."""
+    keys = collections.Counter(stops)
+    return [k for k, n in keys.items() if n > 1], len(keys) - len({k[:5] for k in keys})
 _mart_twice, _mart_again = [], 0
 for run, rows in _packed.items():
-    _all_keys = collections.Counter()
+    _all_keys = []
     for stg, row in rows.items():
         _rt = [x for L in row["legs"] for x in L["rt"]]
         for x in _rt:
             if _pool[x[0]] != _BALLS.MART: continue
             if x[19][5] != int(stg): _mart_twice.append((run, stg, "says section", x[19][5]))
-            _all_keys[(_pool[x[0]], _pool[x[1]], x[2], x[3], x[4], x[19][5])] += 1
+            _all_keys.append((_pool[x[0]], _pool[x[1]], x[2], x[3], x[4], x[19][5]))
         for _a, _b in zip(_rt, _rt[1:]):
             if _pool[_a[0]] == _pool[_b[0]] == _BALLS.MART and _a[2:5] == _b[2:5]: _mart_twice.append((run, stg, "back to back", _pool[_a[1]], _pool[_b[1]]))
-    _mart_twice += [(run, "one tick for two buys", k) for k, n in _all_keys.items() if n > 1]
+    _clash, _again = _mart_ticks(_all_keys)
+    _mart_twice += [(run, "one tick for two buys", k) for k in _clash]
     # (the case the section is in the key for: the same buy at the same door, sections apart)
-    _mart_again += len(_all_keys) - len({k[:5] for k in _all_keys})
+    _mart_again += _again
+# A version's runs may have no such repeat: with the pocket money kept, Viridian's two
+# passes buy 8 or 10 and then 1, 3 or 4, and only two LeafGreen runs buy the same count
+# there again in section 19; FireRed has none. So the rule is held to a made-up pair
+# too: the same buy at Viridian's door in two sections is two ticks, told apart by the
+# section alone, and the same pair in one section is one tick for two buys.
+_door = (_BALLS.MART, "Buy 8 Poké Balls", "ViridianCity", 36, 19)
+_mart_toy = _mart_ticks([(*_door, 2), (*_door, 3)]) == ([], 1) and _mart_ticks([(*_door, 2), (*_door, 2)]) == ([(*_door, 2)], 0)
 check("a run's Mart stops each have a tick of their own, the same buy at one door in two sections too, and no two stand back to back at one door",
-      not _mart_twice and _mart_again > 0 and _key_src.replace(" ", "") == 'str(s[0]),str(s[1]),s[2],s[3],s[4],...(s[19]?["s"+s[19][5]]:[])',
-      f"{len(_mart_twice)}: {_mart_twice[:4]}; {_mart_again} repeats told apart; key: {_key_src}")
+      not _mart_twice and _mart_toy and _key_src.replace(" ", "") == 'str(s[0]),str(s[1]),s[2],s[3],s[4],...(s[19]?["s"+s[19][5]]:[])',
+      f"{len(_mart_twice)}: {_mart_twice[:4]}; {_mart_again} repeats told apart in the runs, and the made-up pair; key: {_key_src}")
 check("every Poké Ball buy is a Mart stop of the walk, at the shop the walk passes, saying what is bought",
       any(_p["buys"] for _p in _ball_plans.values()) and not _mart_bad, f"{len(_mart_bad)}: {_mart_bad[:4]}")
 # A catch line (`cb`) is the plan's catch, word for word, and names nothing the player lacks
@@ -4040,6 +4054,32 @@ def _played_out(hit_by, stat, solo, wild, wlevel, stage, ball, trials):
         th += t; tu += u; fa += fx
     tu += 1 if stat and hit_by and not solo else 0
     return th, tu, fa, (0.0 if solo or not hit_by else fell), uses
+def _evolved_on(name, de, order, stg):
+    """Has the page evolved the form `name` on by section `stg`, or does it in that
+    section (before the catch or after it: not sure)? `de`: {section: [(from, to, how)]},
+    the page's Pokédex rows."""
+    return any(fr == name for x in order if x <= stg for fr, *_ in de.get(x, []))
+def _pc_moves(src, name, levels, de, order, stg):
+    """(moves, level) of the one caught as `src` at `levels`, in the PC as `name` when
+    section `stg` starts: what a wild one of every level it is caught at knows, then each
+    move its own form's list teaches on the way up the page's rows of the sections
+    before (a pre-evolution's first, then the evolved form's for the level it evolved
+    at). Never an evolved form's wild set."""
+    cur, at_lv = src, levels[-1]
+    own = [m for m in E.default_moveset(_names[src], levels[0])
+           if all(m in E.default_moveset(_names[src], l) for l in levels)]
+    fwd = {fr: (to, how) for x in order if x < stg for fr, to, how in de.get(x, [])}
+    while cur != name and cur in fwd:
+        to = re.search(r"level it to (\d+)", fwd[cur][1] or "")
+        if to and int(to[1]) > at_lv:
+            own += [mv for l, mv in E.LEVELUP.get(_names[cur], []) if at_lv < l <= int(to[1])]
+            at_lv = int(to[1])
+        cur = fwd[cur][0]
+        if to: own += [mv for l, mv in E.LEVELUP.get(_names[cur], []) if l == at_lv]
+    return own, at_lv
+def _says_keep(move, notes):
+    """Does one of the evolution rows' notes tell the player to keep `move`?"""
+    return any(f"Keep {move} " in (x or "") for x in notes)
 # every catch stop that lists a name, in route order: what a run owns "as caught"
 _caught_at = collections.defaultdict(list)
 for (_stg, _i), _x in sorted(_stops.items()):
@@ -4135,7 +4175,7 @@ for run, rows in _packed.items():
                         _fetch_bad.append((run, stg, _c["species"], _n, "an in-game trade may have taken it"))
                     elif _src == _n and _n in {fr for rs in _de.values() for fr, *_ in rs}:
                         _fetch_bad.append((run, stg, _c["species"], _n, "evolved for the Pokédex: not in the PC under that name"))
-                    elif any(fr == _n for x in _order_s if x <= int(stg) for fr, *_ in _de.get(x, [])):
+                    elif _evolved_on(_n, _de, _order_s, int(stg)):
                         # (a row of this very section may be done before the catch or after it)
                         _fetch_bad.append((run, stg, _c["species"], _n, "the page evolves it on by then: not in the PC in that form"))
                     else:
@@ -4146,22 +4186,12 @@ for run, rows in _packed.items():
                         # caught at knows, then each move its own form's list teaches on the way
                         # up (a pre-evolution's first, then the evolved form's for the level it
                         # evolved at), and the levels a raise adds. Never an evolved form's wild set.
-                        _cur, _at_lv = _src, _lv[-1]
-                        _own = [m for m in E.default_moveset(_names[_src], _lv[0])
-                                if all(m in E.default_moveset(_names[_src], l) for l in _lv)]
-                        _fwd = {fr: (to, how) for x in _order_s if x < int(stg) for fr, to, how in _de.get(x, [])}
+                        _own, _at_lv = _pc_moves(_src, _n, _lv, _de, _order_s, int(stg))
                         # the solve lists a stone evolution where the form before it is first
                         # had; the page makes it where the stone is, and the PC holds what the
                         # page says
                         _waits_seen += any(r["from"] == _n for x in _order_s if x < int(stg)
                                            for r in secs[run][str(x)].get("dexEvos") or [])
-                        while _cur != _n and _cur in _fwd:
-                            _to = re.search(r"level it to (\d+)", _fwd[_cur][1] or "")
-                            if _to and int(_to[1]) > _at_lv:
-                                _own += [mv for l, mv in E.LEVELUP.get(_names[_cur], []) if _at_lv < l <= int(_to[1])]
-                                _at_lv = int(_to[1])
-                            _cur = _fwd[_cur][0]
-                            if _to: _own += [mv for l, mv in E.LEVELUP.get(_names[_cur], []) if l == _at_lv]
                         _own += [mv for l, mv in E.LEVELUP.get(_sp_n, []) if max(_at_lv, _f["was"]) < l <= _f["level"]]
                         _own = list(dict.fromkeys(_own))
                         # it holds four: with more learnt, the line (and its evolution's row)
@@ -4170,9 +4200,9 @@ for run, rows in _packed.items():
                             if bool(_f.get("keep")) != (len(_own) > 4): _fetch_bad.append((run, stg, _c["species"], _n, "keep", len(_own)))
                             _then_c = _c["then"] or {}
                             for _who, _mv in ((_c["statusBy"], _c["statusMove"]), (_c["by"], _c["move"]), (_then_c.get("by"), _then_c.get("move"))):
-                                if _f.get("keep") and _src != _n and _who == _n and not any(
-                                        f"Keep {_mv} " in (_pool[r[3]] or "") for x, rw in rows.items() if int(x) <= int(stg)
-                                        for r in rw.get("de", []) if r[3] is not None and r[3] != -1):
+                                if _f.get("keep") and _src != _n and _who == _n and not _says_keep(_mv, [
+                                        _pool[r[3]] for x, rw in rows.items() if int(x) <= int(stg)
+                                        for r in rw.get("de", []) if r[3] is not None and r[3] != -1]):
                                     _fetch_bad.append((run, stg, _c["species"], _n, "no evolution row says to keep", _mv))
                             _kept_seen += bool(_f.get("keep"))
                         if bool(_f["role"]) != (_src != _n): _fetch_bad.append((run, stg, _c["species"], _n, "its part in the run"))
@@ -4322,7 +4352,7 @@ for run, rows in _packed.items():
 check("every catch line is the plan's, and names only moves of Pokémon the run has in hand there that cannot faint the catch at any level it turns up at",
       _cb_seen > 0 and _steps_seen > 0 and not _cb_bad, f"{_cb_seen} lines, {_steps_seen} steps at a level, {len(_cb_bad)}: {_cb_bad[:4]}")
 check("a Pokémon fetched from the PC for a catch is one the route has handed over by that PC, knows its move at the level given, and has a seat the section does not need",
-      _fetch_seen > 0 and _waits_seen > 0 and not _fetch_bad, f"{_fetch_seen} fetched, {_kept_seen} told which move to keep, {_waits_seen} in the form a stone evolution still waits in, {len(_fetch_bad)}: {_fetch_bad[:4]}")
+      _fetch_seen > 0 and not _fetch_bad, f"{_fetch_seen} fetched, {_kept_seen} told which move to keep, {_waits_seen} in the form a stone evolution still waits in, {len(_fetch_bad)}: {_fetch_bad[:4]}")
 # The catch planner on its own, with made-up parties: a sleep is worth a few throws, not
 # the catch; the status user may faint, and the chance is priced; one the wild Pokémon
 # cannot hurt never does; a Pokémon that can Teleport is thrown at at once.
@@ -4565,6 +4595,36 @@ check("a catcher that is raised for a catch has its grind said on the first line
 # and the grind simulator's time. And of two lines that fetch one raised catcher, only
 # the first says its grind (balls._seats).
 import inhand as _INH
+# A catcher evolved for the Pokédex, on a made-up run. A version's real runs may fetch
+# none that waits for a stone or holds more than four moves: FireRed has no Bellsprout,
+# and its catcher is Arbok (Ekans's Glare at 20, evolved at 22: four moves, no stone),
+# with a Parasect or a Vileplume whose stone the page had a section earlier. A
+# Bellsprout caught at Lv 12-14, levelled to 21 into Weepinbell in section 13, with the
+# Leaf Stone in hand in section 22 (the solve lists that evolution in 15; the page moves
+# it, stones.dex_rows). In sections 14-21 the PC holds a Weepinbell Lv 21, in 22 nobody
+# can say, from 23 a Victreebel; by then it has learnt six moves, so the line must say
+# which to keep, and the row's note must name the move.
+_toy_hand = object.__new__(_INH.Hand)
+_toy_hand.caught = {"Bellsprout": [(5, 0, 12, 14)]}
+_toy_hand.order = [5, 13, 15, 18, 22, 23]
+_toy_hand.dex = {13: [{"from": "Bellsprout", "to": "Weepinbell", "how": "level it to 21"}],
+                 22: [{"from": "Weepinbell", "to": "Victreebel", "how": "use the Leaf Stone found at Safari Zone East"}]}
+_toy_de = {st: [(r["from"], r["to"], r["how"]) for r in rs] for st, rs in _toy_hand.dex.items()}
+_toy_raw = {13: _toy_de[13], 15: _toy_de[22]}          # where the solve lists them
+_at18, _at13, _at22, _at23 = (_toy_hand._dex_form("Bellsprout", st) for st in (18, 13, 22, 23))
+_toy_own, _toy_lv = _pc_moves("Bellsprout", "Weepinbell", [12, 13, 14], _toy_de, _toy_hand.order, 18)
+check("a catcher evolved for the Pokédex is in the form the page's rows give it: Weepinbell until the section after the stone's, nobody in the section that evolves it, and not what the solve's own rows would say",
+      _at18 and _at18[:3] == ("SPECIES_WEEPINBELL", 21, True) and _at13 is None and _at22 is None
+      and _at23 and _at23[0] == "SPECIES_VICTREEBEL" and _at23[1] == 21
+      and not _evolved_on("Weepinbell", _toy_de, _toy_hand.order, 18) and _evolved_on("Weepinbell", _toy_de, _toy_hand.order, 22)
+      and _evolved_on("Weepinbell", _toy_raw, _toy_hand.order, 18),
+      f"18: {_at18 and _at18[:3]}, 13: {_at13}, 22: {_at22}, 23: {_at23 and _at23[:3]}")
+check("a catcher that learnt more moves than it holds on the way is told which to keep: its moves are the wild set and its own forms' lists, and the row's note names the move",
+      _at18 and list(dict.fromkeys(_toy_own)) == _at18[3] and _toy_lv == 21 and len(_at18[3]) > _INH.MOVE_SLOTS
+      and {"MOVE_STUN_SPORE", "MOVE_SLEEP_POWDER"} <= set(_at18[3])
+      and _says_keep("Stun Spore", [None, "Keep Stun Spore when it asks which move to forget: the guide catches Snorlax with it."])
+      and not _says_keep("Sleep Powder", [None, "Keep Stun Spore when it asks which move to forget: the guide catches Snorlax with it."]),
+      f"{_at18 and [E.MOVES[m]['name'] for m in _at18[3]]} | {[E.MOVES[m]['name'] for m in dict.fromkeys(_toy_own)]} at Lv {_toy_lv}")
 _bf = {"species": "SPECIES_BUTTERFREE", "name": "Butterfree", "level": 10, "top": 10,
        "moves": list(E.default_moveset("SPECIES_BUTTERFREE", 10))}
 _up_to = _INH.Hand._raise_to(None, _bf)
