@@ -4470,7 +4470,8 @@ def _needs_heal(c, sec, stg):
     names, then = {t["name"] for t in sec["team"]}, c["then"] or {}
     who = next((n for n, p in ((c["by"], c["byFaint"]), (then.get("by"), c["byFaint"]), (c["statusBy"], c["faint"]))
                 if n in names and p >= 0.25), None)
-    if not who and c["wall"] in names and c["throws"] >= 20: who = c["wall"]
+    # (-1: it cannot be hurt there, so the balls cost it nothing)
+    if not who and c["wall"] in names and c["throws"] >= 20 and c["wallStands"] != -1: who = c["wall"]
     steps = _steps_of[stg]
     after = [j for j in range(c["step"] + 1, len(steps)) if steps[j]["kind"] == "trainer"]
     if not who or not after: return 0

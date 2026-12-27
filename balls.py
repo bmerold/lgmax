@@ -515,7 +515,8 @@ def heal_after(route, catch, team):
     then = catch.get("then") or {}
     who = next((n for n, p in ((catch["by"], catch["byFaint"]), (then.get("by"), catch["byFaint"]),
                                (catch["statusBy"], catch["faint"])) if n in team and p >= HURT), None) \
-        or (catch["wall"] if catch["throws"] >= HURT_THROWS and catch["wall"] in team else None)
+        or (catch["wall"] if catch["throws"] >= HURT_THROWS and catch["wall"] in team
+            and catch["wallStands"] >= 0 else None)          # (-1: nothing the wild one has can hurt it)
     if not who: return None
     i = catch["step"]
     at = next((j for j in range(i + 1, len(steps)) if steps[j]["kind"] == "trainer"), None)
