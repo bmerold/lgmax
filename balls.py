@@ -910,25 +910,32 @@ def with_ultras(route, run, cash, spends):
     was, lack = purse(base["buys"]), sum(c["missing"] for c in base["catches"])
     first = s["states"][key[0]][key[1]][1]
     def tried(state, count):
-        """The plan with `count` Ultra Balls bought, or None where the money does not reach."""
+        """(the plan with `count` Ultra Balls bought, does the money reach, are the Poké Balls
+        behind them ones the bag has anyway, left over from the birds before)."""
         each, backup = mixed(state, count + found)
         got = plan_run(s, cash, {"key": key, "state": state, "pass": shop[0], "mart": shop[1], "count": count,
                                  "ultras": count + found, "throws": each, "backup": backup})
         low = purse(got["buys"])
         ok = sum(c["missing"] for c in got["catches"]) <= lack + 1e-6 \
             and all(y >= min(POCKET_YEN, was.get(p, POCKET_YEN)) for p, y in low.items())
-        return got if ok else None
+        return got, ok, not any(b.get("backup") for b in got["buys"])
+    def least(yes, lo, hi):
+        """The smallest count from lo to hi that `yes` holds for (it does for hi)."""
+        while lo < hi:
+            mid = (lo + hi) // 2
+            if yes(mid): hi = mid
+            else: lo = mid + 1
+        return lo
     best = None
     # the weakening is chosen for the mix: a Poké Ball gains nothing below half HP and an Ultra Ball does
     for state in (first, *({**first, **alt} for alt in first.get("alt", {}).values())):
         state = {x: v for x, v in state.items() if x != "alt"}
-        # as far as the money goes, up to where the Ultra Balls alone catch it SURE times in 100
-        lo, hi = 0, max(0, math.ceil(stock(ULTRAS_FOR, state, "Ultra")) - found)
-        if not (got := tried(state, 0)): continue
-        while lo < hi:
-            mid = (lo + hi + 1) // 2
-            if more := tried(state, mid): lo, got = mid, more
-            else: hi = mid - 1
+        if not tried(state, 0)[1]: continue
+        # Up to where they and the Poké Balls the bag has left catch it sure_of of the time
+        # with no more bought (at the most, the Ultra Balls alone), or as far as the money goes.
+        top = least(lambda n: tried(state, n)[2], 0, max(0, math.ceil(stock(ULTRAS_FOR, state, "Ultra")) - found))
+        if not tried(state, top)[1]: top = least(lambda n: not tried(state, n)[1], 1, top) - 1
+        got = tried(state, top)[0]
         c = next(c for c in got["catches"] if c.get("mix"))
         took = c["throws"] + c["turns"]
         if best is None or took < best[0] - 1e-9: best = (took, got)
