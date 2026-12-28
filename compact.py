@@ -6,6 +6,7 @@ keys become positional arrays, and shared strings become indices into pools.
 import base64, collections, functools, json, os, re, sys
 import aides, balls, engine, evo_grind, playthrough, progression, capture, spares, stones, strip, trade_evos, training_cost
 import train_stops
+import economy as _E
 import constraints as C
 import walking as W
 import hms as HM
@@ -103,37 +104,6 @@ def with_picked(listed, picks):
     return out + list(by_six.values())
 
 
-
-def _ball_notes(route):
-    """{id(step): text}: what balls.plan buys on a stop's walk, and what its catches throw.
-    The money for the buys is in the economy's ledger (economy.ball_buys)."""
-    plan, out = balls.plan(route), {}
-    steps = {(st["stage"], i): x for st in route["stages"] for i, x in enumerate(st["steps"])}
-    def add(key, text):
-        x = steps[key]; out[id(x)] = (out[id(x)] + " " + text) if id(x) in out else text
-    for b in plan["buys"]:
-        n = b["count"]
-        add((b["stage"], b["step"]), f"On the way, buy {n} {balls.NAME[b['ball']]}{'s' if n > 1 else ''} at the "
-            f"{balls.shop_name(b['mart'])} (¥{b['yen']:,}).")
-    by_stop = {}
-    for c in plan["catches"]: by_stop.setdefault((c["stage"], c["step"]), []).append(c)
-    for key, cs in by_stop.items():
-        # each species' own odds are on its catch line; the note is the bag's side of it
-        for ball in dict.fromkeys(c["ball"] for c in cs):
-            mine = [c for c in cs if c["ball"] == ball]
-            if ball == "Master": continue
-            n = max(1, round(sum(c["throws"] for c in mine)))
-            # which trades need one more caught is the run's own (its `tc` lines); the bag
-            # is the route's, so it counts them all
-            more = collections.Counter(c["species"] for c in mine if c.get("trade"))
-            spare = ", with " + " and ".join(f"{('one', 'two')[k - 1]} more {x}" for x, k in more.items()) \
-                + f" in case {'an in-game trade asks' if sum(more.values()) == 1 else 'in-game trades ask'} for {'it' if sum(more.values()) == 1 else 'them'}" if more else ""
-            add(key, f"These catches take about {n} {balls.NAME[ball]}{'s' if n > 1 else ''}{spare}; "
-                     f"about {int(mine[-1]['left'])} left after.")
-    for c in plan["short"]:
-        add((c["stage"], c["step"]), f"Your {balls.NAME[c['ball']]}s may run out before {c['species']}: "
-            f"no shop is open before here, so catch it later if they do.")
-    return out
 
 def _bike_notes(route):
     """{id(step): text} for the stop that hands the Bicycle over: ride from here. The walk
@@ -358,9 +328,7 @@ def main():
     # catches and events in between land exactly where they happen.
     import collections as _c
     route_steps_by_stage = {st["stage"]: st["steps"] for st in route["stages"]}
-    ball_notes = _ball_notes(route)
-    for _k, _text in _bike_notes(route).items():
-        ball_notes[_k] = " ".join(filter(None, [_text, ball_notes.get(_k)]))
+    bike_notes = _bike_notes(route)
 
     def path_runs(path):
         out = []
@@ -505,7 +473,17 @@ def main():
     def pack_stop(s):
         # [kind, what, map, x, y, walk, flyLanding, pathRuns, species, buried,
         #  renewable, hunt, note, huntHi, teleportLanding, digLanding, boulderPaths,
-        #  presses, train]
+        #  presses, train, mart]
+        # mart (slot 19): 0, or on a Mart stop (balls.py) [shop name, yen, [[ball name,
+        # count, yen], ...], balls more the catches ahead want than the money buys,
+        # [the one-chance catch whose balls the buy holds, how often in 100 they are
+        # enough, 1 if it is there again after a run (a bird)] or 0, the
+        # section it is in, the pocket money a cut buy leaves, [the bird thrown at with
+        # Ultra Balls first, how many of them are bought here (0: the Poké Balls that follow
+        # them)] or 0] -- one run's Poké Ball buy, made where the walk to the next
+        # stop passes the shop's town; the stop stands at the shop's door. The section
+        # is part of its tick (the page's stopKey): the same buy at the same door comes
+        # again in a later section.
         # train (slot 18): 0, or on a Train stop (train_stops.py) [index of its row in
         # the section's "tr", [[area, method, fromLevel, toLevel], ...], town] -- where
         # to make the grind, in order; the list is empty where the itinerary names no
@@ -528,7 +506,10 @@ def main():
                 1 if s.get("underfoot") else 0,
                 S(s.get("renewable")), s.get("hunt", 0),
                 S(" ".join(filter(None, [s.get("note") or oak_note(s) or late_note(s) or aide_note(s),
-                                         ball_notes.get(id(s))])) or None),
+                                         bike_notes.get(id(s)),
+                                         # the plan throws it at nothing (balls.RESERVED)
+                                         s["what"] == balls.MASTER_STOP and
+                                         f"Keep it in the bag: the guide saves the Master Ball for {balls.RESERVED} and throws it at nothing on the way."])) or None),
                 s.get("huntHi", 0),
                 s["teleport"] if isinstance(s.get("teleport"), str) else 0,
                 s["dig"] if isinstance(s.get("dig"), str) else 0,
@@ -536,7 +517,36 @@ def main():
                 s.get("presses") or [],
                 [s["train"][0], [[S(a), S(m), lo, hi] for a, m, lo, hi in s["train"][1]],
                  s["train"][2] or 0]
-                if s.get("train") else 0]
+                if s.get("train") else 0,
+                [S(s["mart"][0]), s["mart"][1], [[S(b), n, yen] for b, n, yen in s["mart"][2]], s["mart"][3],
+                 # the long catch this buy holds the balls of, how often they are enough (balls.sure_of), and if it can be had again
+                 [S(s["mart"][4]), round(balls.sure_of(s["mart"][4]) * 100), 1 if s["mart"][4] in balls.BIRDS else 0] if s["mart"][4] else 0, s["mart"][5], s["mart"][6],
+                 [S(s["mart"][7][0]), s["mart"][7][1]] if s["mart"][7] else 0]
+                if s.get("mart") else 0]
+
+    def mart_stops(legs, steps, buys, broke, stage):
+        """Put one run's Poké Ball buys of a section into `legs` (in place), each shop as
+        a stop of its own just before the route step whose walk passes it (balls.plan_run
+        buys there). Like a Train stop it is no route step: the walk is not re-routed, the
+        pin shows the door. `steps`: the section's route steps, the objects the legs hold.
+        `broke`: the plan's passes the money cut short."""
+        by_step = _c.defaultdict(list)
+        for b in buys: by_step[(b["step"], b["mart"])].append(b)
+        for (i, mart), bs in sorted(by_step.items(), reverse=True):
+            mp, at = balls.door(mart)
+            stop = {"kind": balls.MART, "what": balls.what(bs), "map": mp, "at": at, "walk": 0, "path": [],
+                    "mart": [balls.shop_name(mart), sum(b["yen"] for b in bs),
+                             [[balls.NAME[b["ball"]], b["count"], b["yen"]] for b in bs],
+                             sum(x["missing"] for x in broke if (x["step"], x["mart"]) == (i, mart)),
+                             next((b["sure"] for b in bs if b.get("sure")), None), stage,
+                             # the pocket money a cut pass left (balls.POCKET_YEN); 0 where it took everything
+                             max((x["pocket"] for x in broke if (x["step"], x["mart"]) == (i, mart)
+                                  and x["pocket"] >= balls.price(x["ball"])), default=0),
+                             # the better balls for the last bird, or Poké Balls to follow them (balls.with_ultras)
+                             next(([b["ultras"], b["count"]] for b in bs if b.get("ultras")),
+                                  next(([b["sure"], 0] for b in bs if b.get("backup")), 0))]}
+            li, si = next((li, si) for li, stops in enumerate(legs) for si, s in enumerate(stops) if s is steps[i])
+            legs[li].insert(si, stop)
 
     # ---- Train stops (train_stops.py): the grind a section bills, as a step of the walk
     _itin = (json.load(open(f"{OUT}/training.json"))["itineraries"]
@@ -573,11 +583,11 @@ def main():
                 "at": list(at), "walk": 0, "path": [],
                 "train": [i, train_stops.areas(entry, _itin, behind), town]}
 
-    def leg_rows(sec, stage, held):
+    def leg_rows(sec, stage, held, plan):
         """A section split at its full heals. Each leg carries its own roster
         ledger and log slice, so no PP bar shown ever spans a heal. `held`: who is in
         the party at each step of the section (playthrough.Player.held), or None on
-        the pass that finds it out."""
+        the pass that finds it out. `plan`: the run's Poké Ball plan (balls.plan_run)."""
         legs = sec.get("legs") or [{
             # a section with no battles at all still renders as one (empty) leg
             "title": None, "endsAt": None, "rows": len(sec["log"]),
@@ -608,6 +618,8 @@ def main():
             cut.append((leg, merged, list(stops)))
         train_stops.insert([stops for _, _, stops in cut], sec,
                            lambda *a: train_stop(stage, *a), steps, held)
+        mart_stops([stops for _, _, stops in cut], steps, *([x for x in plan[k] if x["stage"] == stage]
+                                                             for k in ("buys", "broke")), stage)
         for leg, merged, stops in cut:
             # this leg's maps in the order the walk meets them, with the
             # walk itself as polyline runs per map
@@ -685,18 +697,47 @@ def main():
     from sections import pc_on_walk
     def line(i): return C.line_root(_species[pool[i]])
 
+    STONE_WARN = re.compile(r" — teach .+ BEFORE using the stone")
     _grind = {}      # id(a run's solved sections) -> (them, its evolution grind plans)
-    def pack_run(per_stage, purchases, starter, picks, idle=(), held=None):
+    def pack_run(per_stage, purchases, starter, picks, idle=(), held=None, six=()):
         """`picks`: the run's one-time choices by display name. `idle`: (section, line root) of each fill-in that stays in the PC (spares.py).
         `held`: section -> who is in the party at each of its steps, from the pass before
         (below); the Train stops are placed by it."""
         solved, rows = per_stage, {}
+        ball_plan = _E.ball_plan(graph, route, starter, solved, six)
         # a stone evolution waits until its stone is bought or found (stones.py)
         evos = stones.dex_rows(per_stage, *stones.plan(per_stage, route), route)
         # once per run: a re-pack (`idle`) changes no party, level or evolution row
         if id(solved) not in _grind:
             _grind[id(solved)] = (solved, evo_grind.plans(solved, evos, route, _avail))
         grind = _grind[id(solved)][1]
+        # A Pokédex evolution the ball plan later takes out of the PC as its catcher holds
+        # more moves than four by then: its evolution row says which one to keep.
+        keep_note, catcher = {}, {}
+        for c in ball_plan["catches"]:
+            f = c.get("fetch")
+            if f and f.get("caughtAs"):
+                for mv in balls.used_by(c, f["name"]):
+                    catcher.setdefault(C.line_root(_species[f["caughtAs"]]), {}).setdefault(mv, f["level"])
+            if f and f.get("keep") and f.get("caughtAs"):
+                # one row per move it is fetched to use: a line that sleeps one catch and
+                # paralyses or weakens the next keeps each
+                for mv in balls.used_by(c, f["name"]):
+                    keep_note.setdefault(C.line_root(_species[f["caughtAs"]]), {}).setdefault(mv, (c["species"], c["stage"]))
+        def noted(r, stage):
+            root = C.line_root(_species[r["to"]]) if r["to"] in _species else None
+            ks, note = keep_note.get(root, {}), r.get("note")
+            # sections.dex_evolutions tells a stone evolution that learns nothing more to
+            # be taught its attacks first. One the ball plan fetches is used for the moves
+            # it has at that level, and is never sent to fight: the row says that instead.
+            if note and STONE_WARN.search(note) and catcher.get(root):
+                mvs, lv = sorted(catcher[root]), min(catcher[root].values())
+                note = STONE_WARN.sub(f": the guide only uses this one to catch others, at Lv {lv} with "
+                                      + ", ".join(mvs[:-1]) + (" and " if mvs[1:] else "") + mvs[-1]
+                                      + ", so it needs no other move first", note)
+            return " ".join(x for x in [note] + [
+                f"Keep {mv} when it asks which move to forget: the guide catches {wild} with it."
+                for mv, (wild, at) in ks.items() if stage <= at] if x) or None
         got = strip.handed_over(route, _avail, _species, starter)
         plans, forms, in_pc = strip.held(
             per_stage, route, got, _species, _R.battle_key,
@@ -728,7 +769,7 @@ def main():
                 # Pokedex evolutions: [from, to, how, note, grindSeconds] -- the
                 # last is 0 when the run's parties already reach it
                 # (sections.price_dex_evos)
-                "de": [[S(r["from"]), S(r["to"]), S(r["how"]), S(r.get("note")),
+                "de": [[S(r["from"]), S(r["to"]), S(r["how"]), S(noted(r, int(stage))),
                         r.get("sec", 0)]
                        for r in evos[int(stage)]],
                 # the grind plan of each level-up row of "de", by its `to` (evo_grind.pack
@@ -770,7 +811,7 @@ def main():
                        for p in sec.get("partyPlan", [])],
                 "bench": [bench_row(b) for b in sec["bench"]
                           if suggestible(b["species"], stage)],
-                "legs": leg_rows(sec, int(stage), held and held.get(int(stage))),
+                "legs": leg_rows(sec, int(stage), held and held.get(int(stage)), ball_plan),
                 # least-training objective: who has to be ground up to field this
                 # party -- [name, fromLevel, toLevel, grindTurns, returning 0/1,
                 #           grindSeconds, beforeFight, beforeFightName]
@@ -903,7 +944,23 @@ def main():
                            {s: strip.uses(per_stage.get(s) or per_stage[str(s)], route_steps_by_stage[s],
                                           _species, _R.battle_key, field=True) for s in order},
                            got, forms, in_pc, _species, pool, S, pc_on_walk, picks).settle()
-        if again: return pack_run(solved, purchases, starter, picks, (*idle, again))
+        if again: return pack_run(solved, purchases, starter, picks, (*idle, again), six=six)
+        # bw = [[stop, stop it is back at, who a core six leaves in the PC, the catcher that has
+        # its seat]] (inhand.Hand.bench): the two PC visits are `bx` lines like any other,
+        # and the fights between, and after until it has caught up, are entered at the
+        # levels the trainers' XP gives without it (the log row's slot 8).
+        for c in ball_plan["catches"]:
+            f = c.get("fetch") or {}
+            if not (b := f.get("bench")): continue
+            row = rows[str(c["stage"])]
+            at, out, came = stop_places(row, c["stage"]), S(b["name"]), S(f["name"])
+            row.setdefault("bw", []).append([at[b["from"]], at[b["until"]], out, came])
+            row.setdefault("bx", []).extend([[at[b["from"]], f["town"], [out], [[came, came]], []],
+                                             [at[b["until"]], b["back"], [came], [[out, out]], []]])
+            row["bx"].sort(key=lambda x: x[0])
+            for leg in row["legs"]:
+                for l in leg["log"]:
+                    if l[1] in b["levels"]: l[8] = [[S(n), lv] for n, lv in b["levels"][l[1]].items()]
         # A Train stop has to stand where its Pokemon is in the party, and who is in the
         # party when is only known from the lines just written (the PC visits, the spare
         # catches, the swap as a section starts). So a player who follows those lines
@@ -913,10 +970,15 @@ def main():
         player = playthrough.Player(rows, per_stage, route_steps_by_stage,
                                     lambda s, row: stop_places(row, s), pc_on_walk, _species, pool,
                                     _R.battle_key)
-        player.play("", starter, picks)
+        # The PC may hold another of the name of one that sat out (a wild Electrode beside the
+        # raised one): the line that takes it out again then says which.
+        for _run, s, k, name, how in player.play("", starter, picks).get("which", []):
+            for b in rows[str(s)].get("bx", []):
+                if how == "not told" and rows[str(s)].get("bw") and b[0] == k and any(k == w[1] and pool[w[2]] == name for w in rows[str(s)]["bw"]):
+                    b[3] = [[*x, 1] if pool[x[0]] == name and len(x) == 2 else x for x in b[3]]
         if player.held != held:
             if held is not None: sys.exit("compact: the Train stops changed who is in the party")
-            return pack_run(solved, purchases, starter, picks, idle, player.held)
+            return pack_run(solved, purchases, starter, picks, idle, player.held, six)
         # pw = [turns, steps, town]: the walk back to a PC the solver billed this party
         # (sections.pc_walk_bill, maximalist approach only), where the page words it --
         # sw sends the player back to that town (strip.GO_BACK). steps are on foot: after
@@ -940,6 +1002,87 @@ def main():
                 [tstop, S(b["caught"]), S(b["form"]), b["from"], b["to"], round(b["turns"]), b["sec"],
                  [S(a) for a in b["areas"]], S(engine.ITEMS[b["stones"][0]]["name"]) if b["stones"] else 0,
                  S(_BG.pretty_location(found[1])) if found else 0])
+        # cb = [[stop, species, ball, chance a throw, expected throws, that ball left in
+        # the bag after, lowest level, highest level, who weakens it or -1, with which move
+        # or -1, how many times, HP % that leaves, who adds a status or -1, with which move or
+        # -1, the status or -1, 1 the one more a trade may ask for, balls the bag is short,
+        # 1 short because the money did not reach at the last shop / 0 no shop before,
+        # [who to take out of the PC for it first, its level, the highest level it may be
+        # at, 1 one the run keeps / 0 the catcher, the PC's town map, who of the party to
+        # leave there if it is full or -1 for anyone not needed, [level it is raised from,
+        # to, minutes of grinding] where this line is the one that raises it or 0, 1 it is
+        # in the PC as its Pokédex evolution left it, 1 it was raised above the level it
+        # was caught or evolved at, 1 it has learnt more moves than it holds: the line says
+        # which to keep, the move it is raised for or -1, the name it was caught under
+        # where the Pokédex evolved it since or -1, [town the one left there comes out in
+        # again, its level by then or 0] where a core six leaves one of its own past
+        # trainers (inhand.Hand.bench) or 0] or 0 (inhand.Hand.fetch), 0
+        # (the weakening by level, before the bar rules), [% of
+        # battles the status user faints in, 1 it surely moves first, expected turns that
+        # are no throw, 1 thrown at once because the wild one can end the battle, 1 the
+        # weakening comes before the status move, 1 the battle cannot be had again however it ends / 2 it can
+        # after running from it, but not once it is won (balls.BIRDS), [who
+        # weakens it further after the first, with which move, how many times] or 0, the
+        # catcher that had no seat between the two PCs or -1, % of battles a member that
+        # weakens it faints in (before its last hit where another is named to stand in front
+        # after it, else before the catch), [who to keep in front while the balls
+        # are thrown, how many of its actions that one stands or -1 for all] or 0,
+        # [[until: weaken.ONCE, TO_YELLOW, TO_RED or TO_ONE_HP, expected uses] per
+        # step of the weakening], [[ball, throws] in the order thrown] where the bag
+        # runs out of the first and goes on with a better one or 0, 1 the ball thrown is
+        # one the bag holds only from pickups (no shop sold it to the run by then) / 2
+        # and it is thrown because no Poké Ball is left / 0, [who is likely down or worn
+        # out after it, the next trainer, the town to heal in before that one, 0 where the
+        # walk passes its Center or the minutes there and back] or 0 (balls.heal_after), 1 the wild one heals itself:
+        # the weakening is done again each time its bar fills up, the chance in 100 that
+        # the one hit knocks it out, where no member has a safe one / 0, [[ball, how many]]
+        # of the found ones nothing else throws, to throw first / 0, [Ultra Balls the bag has
+        # for it, Poké Balls to follow them, the chance a throw of each, Poké Balls left, how often in 100 those catch it] where it is thrown at
+        # with both (balls.with_ultras: the ball named is the Ultra Ball) or 0, 1 the wild one can trap
+        # whoever is out: no running or switching while it does / 0]]:
+        # one run's catches outside the Safari Zone, in the order the bag pays for them
+        # (balls.plan_run). The weakening is what the party in hand can do (weaken.py); the
+        # chance is one in the expected throws of the whole plan (a sleep lasts 2-5 turns),
+        # the HP % the mean over the damage rolls and the levels the encounter table rolls.
+        for c in ball_plan["catches"]:
+            lack = round(c["missing"], 2)
+            rows[str(c["stage"])].setdefault("cb", []).append(
+                [places[c["stage"]][c["step"]], S(c["species"]), S(balls.NAME[c["ball"]]),
+                 round(1 / c["throws"], 4),
+                 round(c["throws"], 1), round(c["left"]), *c["level"],
+                 S(c["by"]) if c["by"] else -1, S(c["move"]) if c["move"] else -1, c["hits"],
+                 round(c["hp"] * 100), S(c["statusBy"]) if c["statusBy"] else -1,
+                 S(c["statusMove"]) if c["statusMove"] else -1,
+                 S(c["status"]) if c["status"] != "none" else -1, c.get("trade", 0), lack,
+                 # (the ball the plan chose for it: a catch thrown with a found Great Ball
+                 # for want of Poké Balls is short because the Poké Ball pass was cut)
+                 1 if lack and any((x["stage"], x["step"]) <= (c["stage"], c["step"]) and x["ball"] in balls.BETTER[c["want"]]
+                                   for x in ball_plan["broke"]) else 0,
+                 [S(f["name"]), f["level"], f["top"], 1 if f["kept"] else 0, f["town"],
+                  S(f["leave"]) if f["leave"] else -1,
+                  [f["grind"][0], f["grind"][1], round(f["grind"][2] / 60)] if f["grind"] else 0,
+                  1 if f["role"] and not f["kept"] else 0, 1 if f["level"] > f["was"] else 0,
+                  1 if f.get("keep") else 0, S(f["learns"]) if f.get("learns") else -1,
+                  S(f["caughtAs"]) if f.get("caughtAs") else -1,
+                  [f["bench"]["back"], f["bench"]["level"]] if f.get("bench") else 0] if (f := c.get("fetch")) else 0,
+                 [[lo, n, round(hp * 100)] for lo, n, hp in c["bands"]] if len(c["bands"]) > 1 else 0,
+                 [round(c["faint"] * 100), 1 if c["first"] else 0, round(c["turns"], 1),
+                  1 if c["now"] else 0, 1 if c["hitsFirst"] else 0, c.get("once", 0),
+                  [S(t["by"]), S(t["move"]), t["hits"]] if (t := c["then"]) else 0,
+                  S(c["noSeat"]) if c.get("noSeat") else -1, round(c["byFaint"] * 100),
+                  [S(c["wall"]), c["wallStands"]] if c["wall"] else 0,
+                  [[x["until"], x["uses"]] for x in c["steps"]],
+                  [[S(balls.NAME[b]), round(n, 1)] for b, n in c["used"].items()] if len(c["used"]) > 1 else 0,
+                  0 if any(b["ball"] == c["ball"] and (b["stage"], b["step"]) <= (c["stage"], c["step"])
+                           for b in ball_plan["buys"]) or c["ball"] == "Poke"
+                  else 2 if c["want"] != c["ball"] else 1,
+                  [S(h["who"]), S(h["before"]), S(h["town"]), h["steps"] and max(1, round(h["steps"] * balls.pc_walk.SEC_PER_STEP / 60))]
+                  if (h := balls.heal_after(route, c, {t["name"] for t in (solved.get(c["stage"]) or solved.get(str(c["stage"])))["team"]})) else 0,
+                  1 if c["mends"] else 0, max(1, round(100 * c["risk"])) if c["risk"] else 0,
+                  [[S(balls.NAME[b]), n] for b, n in c["spare"].items()] if c.get("spare") else 0,
+                  [x["ultras"], x["backup"], *(round(1 / x["each"][b], 4) for b in ("Ultra", "Poke")), round(x["left"]),
+                   round(100 * balls.sure_of(c["species"]))] if (x := c.get("mix")) else 0,
+                  1 if c["traps"] else 0]])
         # the app finds a purchase by its stop, like every other line
         place = functools.lru_cache(maxsize=None)(lambda s: stop_places(rows[str(s)], s))
         for p in purchases:
@@ -963,7 +1106,7 @@ def main():
     #             sectionsNeedingAnHmHelper, leagueWinPercent, handPicked 0/1]}
     _core = (secs.get("core") or {}).get("options") or {}
     core_options = {m: {st: [{"s": pack_run(o["result"], purchases("coreStoneBuys", "coreBuys", m, st, i), st,
-                                             {g: engine.SPECIES[sp]["name"] for g, sp in o["picks"].items()}),
+                                             {g: engine.SPECIES[sp]["name"] for g, sp in o["picks"].items()}, six=o["team"]),
                               "team": [S(engine.SPECIES[sp]["name"]) for sp in o["team"]],
                               "tm": o["tmPlan"],
                               "c": {g: engine.SPECIES[sp]["name"] for g, sp in o["picks"].items()},
@@ -1056,15 +1199,18 @@ def main():
     # ball, HP fraction and status -- never level -- so the whole app needs just
     # one table keyed by the catch rates that actually occur, computed once here.
     # For each: the per-throw chance with each buyable ball at full HP and at the
-    # optimal setup (1 HP + asleep). The Master Ball is always 1.0 (not tabled).
+    # optimal setup (1 HP + asleep). The Master Ball is always 1.0 (not tabled), and kept
+    # for Mewtwo (balls.RESERVED).
     _CATCH_BALLS = ("Poke", "Great", "Ultra")
+    RED_HP = 0.2
     catch_by_rate = {}
     for _cr in sorted({d[8] for d in dex}):
         catch_by_rate[str(_cr)] = {
             "full": {b: round(capture.catch_chance(_cr, b, 1.0), 4) for b in _CATCH_BALLS},
             "opt":  {b: round(capture.catch_chance(_cr, b, 0.01, "sleep"), 4) for b in _CATCH_BALLS},
-            # in the red, no status: what the ball plan throws at the easy catches (balls.odds)
-            "low":  {b: round(capture.catch_chance(_cr, b, balls.RED_HP), 4) for b in _CATCH_BALLS},
+            # in the red, no status: the Catching tab's middle row. The HP bar turns red at
+            # a fifth (GetHPBarLevel, src/battle_interface.c), which a player can see
+            "low":  {b: round(capture.catch_chance(_cr, b, RED_HP), 4) for b in _CATCH_BALLS},
         }
 
     # ---- Legendary / one-off playbooks for the Catching tab. The birds, Mewtwo
@@ -1073,22 +1219,37 @@ def main():
     # progression.STATIC_SOURCES (setwildbattle in each map's scripts.inc).
     _PLAYBOOK = [
         ("SPECIES_SNORLAX", 30, "Route 12 and Route 16 — two of them, both L30",
-         "Woken by the Poké Flute, so it acts on turn one. Lead with a False Swipe "
-         "user to chip it to red, then re-inflict Sleep (or Paralysis) and throw "
-         "Ultra Balls. Soft-reset friendly if you miss."),
+         "Woken by the Poké Flute, so it acts on turn one. It knows Rest, which undoes "
+         "any weakening and cures a status, so the two are never used together. Its "
+         "stop on your route says which to use: weaken it again each time its HP bar "
+         "fills up, or leave it at full HP, where Rest fails, and put it to sleep or "
+         "paralyse it. Save first: it is gone if it faints, and also if you run."),
         ("SPECIES_ARTICUNO", 50, "Seafoam Islands B4F",
-         "Catch rate 3. False Swipe to 1 HP, then Sleep (best) or Paralyze and "
-         "throw Ultra Balls — bring a stack. Static encounter, no Repel tricks."),
+         "Catch rate 3: a Poké Ball's odds double at half HP or less and not before. "
+         "Paralysis lasts the whole battle and has to land once; a sleep lasts two to "
+         "five turns and its user has to live to renew it. Its stop on your route says "
+         "who gets it to half and, where your run can bring one, who paralyses it or "
+         "puts it to sleep and how often that one faints. "
+         "The money for its Poké Balls is set aside before your TMs: about what it takes on "
+         "average. Save first: it is gone if it faints. If the balls run out, run, buy more "
+         "and come back: it is there again at full HP."),
         ("SPECIES_ZAPDOS", 50, "Power Plant",
-         "Catch rate 3. False Swipe to red, Sleep or Paralyze, Ultra Balls. Its "
-         "Drill Peck hits hard — keep your catcher healthy."),
+         "Catch rate 3: a Poké Ball's odds double at half HP or less and not before. "
+         "Its stop on your route says who gets it there and, where your run can bring "
+         "one, who paralyses it or puts it to sleep; its Drill Peck hits hard, and a Detect turn makes a status move fail. Save first: "
+         "it is gone if it faints. If the balls run out, run, buy more and come back: it is "
+         "there again at full HP."),
         ("SPECIES_MOLTRES", 50, "Mt. Ember summit (Sevii Islands)",
-         "Catch rate 3. False Swipe to 1 HP, Sleep or Paralyze, Ultra Balls. Mind "
-         "its Fire Spin chip on your catcher."),
+         "Catch rate 3: a Poké Ball's odds double at half HP or less and not before, "
+         "and an Ultra Ball's rise again at a quarter. Its Fire Spin can keep whoever is out from switching or running for a few turns: "
+         "throw until it lets go. Its stop on your route says who weakens it and, where "
+         "your run can bring one, who paralyses it or puts it to sleep. Save "
+         "first: it is gone if it faints. If the balls run out, run, buy more and come "
+         "back: it is there again at full HP."),
         ("SPECIES_MEWTWO", 70, "Cerulean Cave B1F",
-         "Catch rate 3 at L70 — the hardest catch in the game. Survive its Psychic "
-         "and Recover, False Swipe to 1 HP, Sleep it, then Ultra Balls — or spend "
-         "the Master Ball here, which most runs save exactly for this."),
+         "Catch rate 3 at L70 — the hardest catch in the game, and past the end of "
+         "this route. The guide keeps the Master Ball from Silph Co.'s President "
+         "for it: no catch on the way throws it."),
     ]
     playbooks = [{
         "name": engine.SPECIES[_sp]["name"], "cr": engine.SPECIES[_sp].get("catchRate", 0),

@@ -171,6 +171,7 @@ class Player:
         home = [b for b in bx if b[0] == at[0] and (not pcs[0] or pcs[0][0] != b[1])]
         for b in home: outs += map(n, b[2] + (b[6:] and b[6])); ins += named(b[3])
         had = self.roots()
+        if outs or ins: self.trade_up(row, fields)      # that visit is at a PC off the walk
         self.visit(outs, ins, "as it starts", told)
         for x in row.get("al", []):         # said to be along since it was handed over
             if not self.along(self.line(n(x))): self.say("taken", "as it starts", n(x), "said to be in the party")
@@ -185,7 +186,9 @@ class Player:
         for i, step in enumerate(steps):
             k, pc, needs = at[i], pcs[i], walk_needs[i]
             sets_off = self.roots() - set(out_of)
-            if pc: seen = pc[0]             # the town of the last PC the walk passed
+            if pc:
+                seen = pc[0]                # the town of the last PC the walk passed
+                self.trade_up(row, fields)
             turn = pc[1] if pc else END
             def present(lo, hi):
                 for c, root, move in needs:
@@ -230,6 +233,17 @@ class Player:
         # its first fight, and was told to box a "Vaporeon" this player still had as Eevee
         self.evolve(late)
         held.append((self.roots(), {}))
+
+    def trade_up(self, row, fields):
+        """At a PC: link-trade each one along that the section shows in the form a trade gives.
+        It takes no battle, only a Pokémon Center and the Pokémon in the party, so one still
+        in the PC stays as it is. One this section hands over goes by its caught name until
+        its first fight (its seat says from when), so that is not its trade's place."""
+        joining = {self.line(self.pool[p[0]]) for p in row["pp"] if p[6] and p[6][1] != -1}
+        for m in self.party:
+            to = fields.get(root := self.line(m.name))
+            if root not in joining and any(ev["method"].startswith("TRADE") and E.SPECIES[ev["to"]]["name"] == to
+                                           for ev in E.EVOS.get(self.names[m.name], [])): m.name = to
 
     def evolve(self, rows):
         """Do a section's Pokédex evolutions; -> the rows whose Pokémon isn't owned yet. Of

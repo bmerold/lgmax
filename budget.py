@@ -230,6 +230,11 @@ def settle(solve, label, starter, six=()):
     """The run `solve()` gives once every shop TM in it is paid for."""
     _IN["six"] = six
     O.set_store(None)
+    # A run's ball plan is asked for on every budget round (economy.earned). What it
+    # keeps are whole runs, looked up by identity: forget the last solve's here, where
+    # each run's begins (one worker settles several core options in a row). sections.py's
+    # reset_solve_caches is not the place: league_sets.py hashes that file.
+    EC.BALLS.reset_caches()
     left_out, uses = {}, {}
     unbudgeted = result = solve()
     p = _priced(result, starter, six, label)

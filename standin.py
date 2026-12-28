@@ -189,9 +189,15 @@ def flights(run):
         if not step.get("fly"): continue
         own = run.flyer(stage)
         if own and run.got[own[0]] < t:
-            if t: run.need[run.stretch[t] - 1].add(own[0])
+            if t: run.need[_flown_in(run, t)].add(own[0])
         else: hops.append({"stage": stage, "t": t, "to": step["fly"]})
     return hops
+
+def _flown_in(run, t):
+    """The stretch between two PCs that the flight at step `t` is made in: the one its
+    landing ends, or, landing where there is no PC (Pallet Town: sections.pc_on_walk),
+    the one that goes on past it, so whoever flies keeps its seat as far as the next PC."""
+    return run.stretch[t] - 1 if run.pc[t] else run.stretch[t]
 
 def pick_bird(run, hop, last):
     """The bird to borrow: a wild catch the route makes before the first flight that
@@ -226,7 +232,7 @@ def _seat(run, hops):
     a catch or gift that finds a seat free and "boxed" for one sent to the PC because the
     party is full (GiveMonToPlayer, src/pokemon.c)."""
     for h in hops:
-        need = run.need[run.stretch[h["t"]] - 1]       # the stretch that ends in this flight
+        need = run.need[_flown_in(run, h["t"])]
         h["ok"] = run.got.get(BIRD, NEVER) < h["t"] and len(need - {BIRD}) < PARTY_SIZE
         if h["ok"]: need.add(BIRD)
     def soonest(roots, k):

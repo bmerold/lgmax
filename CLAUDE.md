@@ -206,6 +206,59 @@ JSON in `data/`. `tour.py` runs before `sections.py`, so `sections.py` may read 
   last section ended with (`optimize.PARTY`, per-run state that travels with `O.memory()`). A stop
   that lists two forms of a line hands over the one `standin.caught_as` says, for the bill and the
   page alike.
+  A trade evolution takes no battle: one along is traded as the section that fields it starts
+  (`strip._traded`), one in the PC only once it is out. verify.py follows every Pokémon in and out of
+  the PC and fails on a name no Pokédex row gave it (`_renamed_in_pc`).
+- **Poké Balls are planned per run, and come before its TMs and stones.** `balls.plan_run` throws
+  under the plan the run has for each catch (`weaken.py`: real moves at real levels, used by what the foe's HP
+  bar shows (`GetHPBarLevel`: once, until yellow, until red, or False Swipe to 1 HP; one step or
+  two), a step offered only where its top roll against the weakest specimen, with full EVs and the
+  stage's badge boosts, is under every HP the bar lets it be used at (where nobody has one and
+  another can be met, a single hit that knocks it out at most `RISK_MAX` of the time, with the
+  re-find priced: `weaken._risked`); priced over the damage rolls with the
+  boosts the stage really has, the wild Pokémon's own HP IV, the spread of its defense IV and the
+  ROM's integer odds (`weaken._policy`); a wild one's paralysing move on whoever stands in front, and
+  a paralysed wild one's lost turns, are priced; a sleep lasts 2-5 turns; the status user and whoever hits may faint and the
+  plan is priced over that (`weaken._chain`; verify.py plays the battle out); a move has the PP for
+  its uses, two a use against Pressure; a wild set that flees is thrown at at once, and one that heals is weakened again each time
+  its bar fills up, never with a status: `weaken._mending`). Who moves first goes by Speed
+  (`outruns`), but a Protect goes before either. The
+  weakening and the ball are chosen together, per ball. The buys take the money in hand at the marts
+  the walk passes, and `balls.held_for` (the plan's own buys) comes out of `economy.earned`, so
+  `budget.py` plans the TMs on what is left. A catch is short only where the run had not the price
+  of a ball at the last shop, over `balls.POCKET_YEN` (kept for Potions and Antidotes) where the
+  catch can be made any day; one whose Pokémon a later catch fetches (`feeds`) takes everything. A
+  trade's or such a catch's balls are kept back only from the last shop before it, so the first
+  catches of the game are not left short. A catcher evolved for the Pokédex is in the form the page's rows give
+  it (`stones.dex_rows`: a stone evolution waits for its stone), not the solve's `dexEvos`. A scripted battle (the birds, each Snorlax) is `once`: bought for with
+  enough balls over the endings its weakening really has (`balls.stock`, `missed`), and its balls kept
+  for it. A Snorlax gets a reserve (`balls.SURE`, 85 times in 100), a bird about its average
+  (`balls.BIRDS_SURE`, 63), the owner's choice, since running short costs only a trip. A Snorlax is gone
+  however its battle ends (`once` 1); a bird is lost only if it is knocked out, and is there again at full
+  HP after a run, once the area is left and entered again (`once` 2). verify.py reads which from the map's
+  script.
+  Each buy is a Mart stop (stop slot 19, like a Train stop: no route step), each catch a `cb` row.
+  The ball is a money-plus-time choice (`balls.YEN_PER_SECOND`), and the Master Ball is never
+  thrown on the route (`balls.RESERVED`). One owner's rule stands outside that choice: Moltres
+  is thrown at with Ultra Balls first (`balls.ULTRAS_FOR`), as many as the money left over after
+  every TM, stone and other ball buys, and Poké Balls after them, those already in the
+  bag first, the two together enough for `BIRDS_SURE` (no Poké Balls bought where the Ultra Balls hold it alone). `balls.with_ultras` adds it after the TMs are placed, so it is never in `held_for`. Who can weaken is `inhand.py`'s answer, which must stay
+  computable before the party lines exist (the money is settled in `economy.py`, the lines are
+  written in `compact.py`): the section's team where it is surely along, the Fly stand-in, and
+  one fetched from the PC between two PCs where that pays for the visit: a kept Pokémon, or a
+  catcher (as caught, as its Pokédex evolutions left it with the moves it really learnt, or raised
+  to the level it learns a sleep or paralysis move at; the grind is `training_cost.grind_seconds`,
+  said in the catch line). Where it has learnt more moves than it holds, its evolution row and
+  its line say which to keep. It is an annotation like `standin.py`: no party, level or
+  battle changes. verify.py checks every name against `playthrough.Player.held`, and the seat a
+  fetch takes against the section's own log, wild leads, field moves and catch lines.
+  For the three birds only (`balls.BIRDS`) a core run leaves one of the six (or the Fly stand-in) in
+  the PC past trainers, so the catcher has a seat (`inhand.Hand.bench`): one that no fight, wild lead,
+  field move or catch line there needs. The XP it misses is replayed to the League on the ledger, and the
+  bench is made only if nobody goes into a fight below its simulated level and the levels shown are
+  level again by the next section; otherwise the bird is caught without the catcher. Packed as
+  `bw` (the seat, `strip.benched` and the page's `benchSeats`), two `bx` lines (the PC visits) and the
+  log rows' levels.
 - **Game Corner TMs are a store** (`tms.GAME_CORNER_STORE`): the prize room sets no flag, so
   Thunderbolt, Ice Beam, Flamethrower, Shadow Ball and Iron Tail are unlimited from Celadon;
   `economy.py` prices each copy. A section buys one only if it uses it (`drop_idle_buys`): the freed

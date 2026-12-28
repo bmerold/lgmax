@@ -72,6 +72,21 @@ def catch_chance(catch_rate, ball, hp_frac=1.0, status="none"):
     return (b / 65536) ** 4
 
 
+def chance_at(catch_rate, ball, hp, max_hp, status="none"):
+    """catch_chance at an exact HP, with the ROM's own integers: `odds = (catchRate *
+    ballMult / 10) * (maxHP * 3 - hp * 2) / (3 * maxHP)` floors twice, so at catch rate
+    3 the odds are 2 only at or below half HP and 1 above it, whatever the fraction."""
+    if ball == MASTER: return 1.0
+    a = (catch_rate * BALL_MULT.get(ball, 10) // 10) * (max_hp * 3 - hp * 2) // (3 * max_hp)
+    sm = STATUS_MULT.get(status, 1.0)
+    a = a * 2 if sm == 2.0 else a * 15 // 10 if sm == 1.5 else a
+    if a > 254: return 1.0
+    # odds 0 (catch rate 1 or 2 near full HP) still shake: Sqrt(0) would divide by zero
+    # in the ROM, which never happens with the catch rates of data/species.json (3 at least)
+    a = max(a, 1)
+    return (1048560 // _isqrt(_isqrt(16711680 // a)) / 65536) ** 4
+
+
 def expected_balls(catch_rate, ball, hp_frac=1.0, status="none"):
     """Mean throws to catch (1 / per-throw chance); None if it can't be caught."""
     p = catch_chance(catch_rate, ball, hp_frac, status)

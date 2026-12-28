@@ -419,14 +419,17 @@ def _step_heal(step, doors, zones):
 _PC_DOORS = None
 def pc_on_walk(step):
     """Where this step's walk first reaches a PC, so the party can be changed, as (map,
-    index into its path), or None: on landing from a flight, where it passes a Pokémon
-    Center (the in-dungeon heals have no PC), or anywhere in a town that has one, a few
-    steps out of the way. A route's Center has to be passed, because Rock Tunnel and the
+    index into its path), or None: on landing from a flight in a town with a Pokémon
+    Center, where it passes a Center (the in-dungeon heals have no PC), or anywhere in
+    a town that has one, a few steps out of the way. A route's Center has to be passed, because Rock Tunnel and the
     ledges cut Route 10 and Route 4 in two."""
     global _PC_DOORS
     if _PC_DOORS is None: _PC_DOORS = (_center_doors(), _heal_zones())
     doors, zones = _PC_DOORS
-    if step.get("fly"): return step["fly"], 0
+    # A flight lands at the town's Pokémon Center, if it has one: Pallet Town's fly spot
+    # is the player's house, whose PC is the item-only bedroom one
+    # (PalletTown_PlayersHouse_2F scripts.inc, `special BedroomPC`), and no Center stands there.
+    if step.get("fly") and step["fly"] in doors: return step["fly"], 0
     passed = (_step_heal(step, doors, zones) or "").endswith("Pokémon Center")
     for n, (m, _x, _y) in enumerate(step["path"]):
         if "PokemonCenter" in m or m in doors and (passed or not m.startswith("Route")):

@@ -40,6 +40,23 @@ def _older(a, b):
     return a != b and any(ev["to"] == b or _older(ev["to"], b) for ev in E.EVOS.get(a, []))
 
 
+def _traded(sec, form, got, stage, names):
+    """{line root: species} of the section's members the player has one trade short of the
+    form it fields. A link trade takes no battle, only a PC with the Pokémon in the party
+    (the Cable Club upstairs: CableClub_EventScript_*, data/scripts/cable_club.inc), so it
+    is made as the section starts, the way its Pokédex evolutions are. A core's Golem had no
+    fight in the section that first seated it: a line there put a "Graveler" in the PC for an
+    in-game trade, and the next section took a "Golem" out. Not one handed over here, which
+    its seat names as caught, nor one a stand-in bird keeps in the PC to the section's end."""
+    fly, line = sec.get("standIn") or {}, lambda n: C.line_root(names[n])
+    kept = {line(n) for n in fly.get("away") or []} \
+        - {line(x["as"]) for e in fly.get("events") or [] for x in e["in"]}
+    return {r: m["species"] for m in sec["team"] if (r := C.line_root(m["species"])) not in kept
+            and got.get(r, (-1, 0))[0] < stage
+            and any(ev["to"] == m["species"] and ev["method"].startswith("TRADE")
+                    for ev in E.EVOS.get(form.get(r), []))}
+
+
 def uses(sec, steps, names, battle_key, wild=False, field=False):
     """line root -> every (step, corner) of the section it fights a trainer at and, as asked,
     leads the wild battles at (anyone else can) or carries a field move at. A fight comes after
@@ -61,8 +78,8 @@ def uses(sec, steps, names, battle_key, wild=False, field=False):
 
 def held(run, route, got, names, battle_key, evolved, stones, picks=None):
     """({stage: its party plan as the player has it}, {stage: {line root: the species the
-    player has as it starts}}, {stage: the same before the section's Pokédex evolutions, which
-    one in the PC can't make until it comes out}). Each seat gains
+    player has as it starts}}, {stage: the same before the section's Pokédex evolutions and
+    trades, which one in the PC can't make until it comes out}). Each seat gains
       joins   the step that hands it over in this section, or None
       was     what it is called until step `until` (None: all section), or None
     and a fill-in kept for later is called by the form the player really has.
@@ -86,7 +103,7 @@ def held(run, route, got, names, battle_key, evolved, stones, picks=None):
         rows = sorted(evolved.get(stage, []), key=lambda x: bool(away(x[1], fielded.get(C.line_root(x[0])))))
         while (row := next((x for x in rows if form.get(C.line_root(x[0])) == x[0]), None)):
             rows.remove(row); form[C.line_root(row[0])] = row[1]
-        forms[stage] = dict(form)
+        forms[stage] = {**form, **_traded(sec, form, got, stage, names)}
         used = uses(sec, steps[stage], names, battle_key, wild=True)
         plan = out[stage] = []
         caught = {}             # line root -> the form this section's stop hands the plan's own over as
@@ -150,7 +167,7 @@ def seats(row, at, done, pc=False):
             party = [n for n in party if n not in outs]
             party += [x[1] for x in ins if x[1] not in party]
         of = {p[0]: p for p in row["pp"]}
-        return [seat(of[n]) if n in of else n for n in party]
+        return benched(row, [seat(of[n]) if n in of else n for n in party], at, done, pc)
     out = [seat(p) for p in row["pp"]]
     for e in [*row.get("em", []), *row.get("ch", [])]:
         if not e[9] or at < e[9][0] or (at == e[9][0] > 0 and not done): continue
@@ -158,7 +175,19 @@ def seats(row, at, done, pc=False):
         name = e[1] if e[8] == -1 else e[8]
         if e[9][1] < 0: out.append(name)
         else: out[e[9][1]] = name
-    return out
+    return benched(row, out, at, done, pc)
+
+
+def benched(row, names, at, done, pc):
+    """`names` with each one a core six leaves in the PC for a bird's catcher (`bw`,
+    inhand.Hand.bench) given over to that catcher, from the one PC visit to the other."""
+    here, si = done or pc, row.get("si") or []
+    # (the stand-in is seated under the name it was caught as; `bw` has the one it goes by)
+    names = [si[12] if len(si) > 12 and n == si[0] else n for n in names] if row.get("bw") else names
+    for out, back, who, catcher in row.get("bw", []):
+        if (at > out or (at == out and here)) and not (at > back or (at == back and here)):
+            names = [catcher if n == who else n for n in names]
+    return names
 
 
 def told(row):
