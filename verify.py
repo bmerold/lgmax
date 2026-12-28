@@ -4389,6 +4389,14 @@ def _throws_spread(hit_by, stat, solo, wild, wlevel, stage, trials):
 def _all_miss(spread, **thrown):
     """The chance none of the balls `thrown` (Poke=, Ultra=) catches it, over a _throws_spread."""
     return sum(share * math.prod((1 - p[b]) ** n for b, n in thrown.items()) for share, p in spread)
+def _ball_by_ball(spread, ultras, pokes):
+    """(Ultra Balls, Poké Balls) thrown on average by somebody who throws all the first and
+    then all the second until it is caught, over a _throws_spread."""
+    on, gone = [[share, p] for share, p in spread], {"Ultra": 0.0, "Poke": 0.0}
+    for ball in ["Ultra"] * ultras + ["Poke"] * pokes:
+        gone[ball] += sum(share for share, _ in on)
+        for way in on: way[0] *= 1 - way[1][ball]
+    return gone["Ultra"], gone["Poke"]
 # How far the chance of running out may be from the one a reserve is bought for: the
 # replay's own error over _TRIALS battles (the lead's chance of fainting, over 3,000, is
 # known to 0.009, and moves this by about a third of that; the hits by less).
@@ -4978,9 +4986,9 @@ for run, rows in _packed.items():
                 if _c.get("mix"):
                     _mix_seen += 1
                     _nu, _np, _paid = _mixes[run]
-                    _gone_u = sum(sh * (1 - (1 - p["Ultra"]) ** _nu) / p["Ultra"] for sh, p in _ways)
-                    # (no more Poké Balls than it can have: a battle that outlasts them is run from)
-                    _gone_p = min(_np, sum(sh * (1 - p["Ultra"]) ** _nu / p["Poke"] for sh, p in _ways))
+                    # counted ball by ball: each is thrown in the battles still on when its turn
+                    # comes, and one that outlasts the last Poké Ball is run from
+                    _gone_u, _gone_p = _ball_by_ball(_ways, _nu, _np)
                     if _all_miss(_ways, Ultra=_nu, Poke=_np) > _may + _MISS_NEAR:
                         _miss_bad.append((run, stg, f"{_nu} Ultra and {_np} Poké Balls miss {_all_miss(_ways, Ultra=_nu, Poke=_np):.3f}"))
                     if abs(_gone_u - _c["used"].get("Ultra", 0)) + abs(_gone_p - _c["used"].get("Poke", 0)) > 2 * _NEAR * _c["throws"]:
