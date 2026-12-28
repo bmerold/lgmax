@@ -34,9 +34,10 @@ class Mon:
     """`n`: the order they came in. `due`: the form a Pokédex evolution of this section gives
     one that is in the PC, which can't train before it comes out. `trade`: the (section, stop)
     of the in-game trade the page had it caught for, and `as_`: the name that trade asks for,
-    which the page says to evolve it into."""
-    def __init__(self, name, n, trade=None, as_=None):
-        self.name, self.n, self.due, self.trade, self.as_ = name, n, None, trade, as_
+    which the page says to evolve it into. `own`: the page gave it a seat, or sent it to the
+    PC to wait for one, when it was handed over: of two of a line it is the one the plan raises."""
+    def __init__(self, name, n, trade=None, as_=None, own=False):
+        self.name, self.n, self.due, self.trade, self.as_, self.own = name, n, None, trade, as_, own
 
 
 class Player:
@@ -56,7 +57,10 @@ class Player:
     def roots(self): return frozenset(self.line(m.name) for m in self.party)
     def say(self, kind, *what): self.bad[kind].append((self.run, self.s, *what))
     def along(self, root):
-        return min((m for m in self.party if self.line(m.name) == root), key=lambda m: m.n, default=None)
+        """The party's Pokémon of a line that the page's names are for. Pokémon Tower hands
+        over a Gastly and a Haunter at one stop and a core seated the Haunter for its Gengar:
+        the Gastly, met first, went by "Gengar" and the line that boxed "Gastly" found none."""
+        return min((m for m in self.party if self.line(m.name) == root), key=lambda m: (not m.own, m.n), default=None)
 
     def pick(self, where, name, extra=False):
         """The Pokémon a line names. Of two of one name the first is the one the plan raises; an
@@ -192,7 +196,12 @@ class Player:
             turn = pc[1] if pc else END
             def present(lo, hi):
                 for c, root, move in needs:
-                    if lo <= c < hi and not self.along(root): self.say("absent", k, move, root)
+                    if not lo <= c < hi: continue
+                    # the page names the user by the section's form, as it does a fighter: a
+                    # Graveler seated as Golem only to push Victory Road's boulders fought
+                    # nobody, and the next section put a "Golem" in the PC
+                    if m := self.along(root): m.name = fields.get(root, m.name)
+                    else: self.say("absent", k, move, root)
                 for c, p in enumerate(step["path"]):
                     if not lo <= c < hi or p[0] not in leads: continue
                     w = leads[p[0]]
@@ -302,10 +311,14 @@ class Player:
             if where is self.box: self.say("trade", k, give[1], "in the PC" if m else "not owned")
         for e in row.get("em", []):
             if e[9] and e[9][0] == k > 0 and e[9][2] != -1 and e[9][3]: self.visit([n(e[9][2])], [], k)
+        claimed = set()
         for x in sorted(got, key=rank):
             room = len(self.party) < SIX
             self.met += 1
-            (self.party if room else self.box).append(Mon(x, self.met))
+            # one seat a name: a second of it handed over at the same stop is a spare
+            mine = (x in seated or x in boxed) and x not in claimed
+            claimed.add(x)
+            (self.party if room else self.box).append(Mon(x, self.met, own=mine))
             if x in seated and not room: self.say("taken seat", k, x, [m.name for m in self.party])
             if x in boxed and room: self.say("room after all", k, x)
         # one more of a name, where the page says to catch it for an in-game trade
