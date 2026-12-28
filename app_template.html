@@ -1700,7 +1700,7 @@ function catchParts(d, st, name){
     : found ? ` (the ${n === 1 ? "one" : "ones"} you picked up${found === 2 ? ": the bag has no Poké Balls here" : ""})` : "";
   // plan[17]: Ultra Balls first and Poké Balls after them (balls.with_ultras)
   const mix = plan[17] || 0;
-  const throws = mix ? `your ${mix[0]} Ultra Balls first (${oddsPct(mix[2])} a throw)${
+  const throws = mix ? `your ${mix[0]} Ultra Balls${mix[1] ? " first" : ""} (${oddsPct(mix[2])} a throw)${
       mix[1] ? `, then Poké Balls (${oddsPct(mix[3])} a throw; have ${mix[1]} with you)` : ""}. Expect about ${n} throws in all${
       drawn && mix[1] ? `, about ${Math.max(1, Math.round(drawn[0][1]))} of them with Ultra Balls` : ""}${time}${mix[1] ? "" : `. Those Ultra Balls alone catch it about ${mix[5]} times in 100`}`
     : `${nBalls}${which} (${oddsPct(c[3])} a throw)${time}`;
@@ -3756,15 +3756,16 @@ const boxRows = (d, st) => (d.bx || []).filter(b => b[0] === secStops(d).indexOf
 /* a Pokémon to put in the PC before a stop: the party may hold another of that name, which stays */
 const boxName = (d, x, at, when) => `${seatPlan(d, secStops(d)[at], when).some(p => p[1] !== FREE_SEAT && p[0] === x)
   ? "your second " : ""}<b>${esc(str(x))}</b>`;
-/* at a catch: whom to catch while there is room, and who goes to the PC */
-function catchLines(d, st, cards){
+/* at a catch: whom to catch while there is room, `balls` (ballLines) where the view has no
+   place of its own for them, and who goes to the PC */
+function catchLines(d, st, balls = []){
   const at = secStops(d).indexOf(st), mon = x => `<b>${esc(str(x))}</b>`;
   const late = d.si && d.si[9] ? [] : (d.pp || []).filter(p => p[6] && p[6][3] === at);
   return [...(d.fc || []).filter(f => f[0] === at).map(f => `Catch ${listOf(f[1].map(mon))} first here, while your party has room.`),
     ...(d.tc || []).filter(c => c[0] === at).map(([, x, give, ...deal]) => `Catch one more ${mon(x)} here${
       x === give ? "" : ` and evolve it into ${mon(give)}`}: ${tradeFor(d, x === give ? "it" : "that", ...deal)}.${
       tradeEvoText(true, deal[1], deal[2])}`),
-    ...ballLines(d, st, cards),
+    ...balls,
     ...late.map(p => `${mon(p[6][1] === -1 ? p[0] : p[6][1])} goes to the PC, because your party is full. The guide says when to take it out.`),
     ...(d.tb || []).filter(t => t[0] === at).map(([, town, outs, ins]) => `After the trade, go back to the Pokémon Center ${
       /^Route/.test(town) ? "on" : "in"} <b>${esc(prettyMap(town))}</b> and ${swapTodo(outs.map(mon), ins.map(takeName))}.`)];
@@ -3896,7 +3897,7 @@ function stopLines(d, st, sid){
   const swap = [d.sw && swapText(d), alongText(d)].filter(x => x && firstStop(d) === st).map(x => `<div class="rt-fly">${x}</div>`).join("");
   const lines = xs => xs.map(x => `<div class="rt-fly">${x}</div>`).join("");
   return lines(boxRows(d, st).map(b => boxText(d, b))) + help(false) + buy(true) + coin(true) + swap + standInLines(d, st, sid) + help(true)
-    + coin(false) + buy(false) + lines(catchLines(d, st));
+    + coin(false) + buy(false) + lines(catchLines(d, st, ballLines(d, st)));
 }
 
 /* A Train stop (train_stops.py; stop slot 18 = [index of its row in the section's tr,
@@ -4553,7 +4554,8 @@ function playNodes(L, d){
       spareAt = Math.min(spareAt, mine.indexOf(n));
     });
     const last = mine[mine.length - 1];
-    last.party = [...(last.party || []), ...catchLines(d, st, true)];
+    last.party = [...(last.party || []), ...catchLines(d, st)];
+    last.bag = ballLines(d, st, true);
     mine.forEach((n, j) => {
       n.when = j > boxedAt ? "boxed" : n.t === "stop" ? "done" : (swap && j >= there) || j >= spareAt ? "pc" : "before";
       n.buyTrip = n.t === "fly" && j === 0;
@@ -4797,8 +4799,11 @@ function renderPlay(){
   const party = [...(node && node.party || []), ctx.d.sw && atStart ? swapText(ctx.d) : "", atStart ? alongText(ctx.d) : ""].filter(Boolean).join(" ");
   const swapHtml = party
     ? railSection("Change your party", `<div class="po-desc"><div class="po-body">${party}</div></div>`) : "";
-  railEl.hidden = !(prepHtml || railHtml || buyHtml || helpHtml || swapHtml || flyHtml || coinHtml || coinAfter);
-  railEl.innerHTML = prepHtml + railHtml + buyHtml + coinHtml + swapHtml + helpHtml + flyHtml + coinAfter;
+  // the balls left after a stop's catches, and where they may run out: no party change
+  const bagHtml = node && (node.bag || []).length
+    ? railSection("Your bag", `<div class="po-desc"><div class="po-body">${node.bag.join(" ")}</div></div>`) : "";
+  railEl.hidden = !(prepHtml || railHtml || buyHtml || helpHtml || swapHtml || bagHtml || flyHtml || coinHtml || coinAfter);
+  railEl.innerHTML = prepHtml + railHtml + buyHtml + coinHtml + swapHtml + bagHtml + helpHtml + flyHtml + coinAfter;
 
   ctx._fightLead = ""; ctx._wildLead = ""; ctx._wildMap = "";
   if (row){
