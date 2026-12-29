@@ -6,6 +6,7 @@ keys become positional arrays, and shared strings become indices into pools.
 import base64, collections, functools, json, os, re, sys
 import aides, ball_pool, balls, engine, evo_grind, playthrough, progression, capture, spares, stones, strip, trade_evos, training_cost
 import trade_lines
+import mart_paths
 import train_stops
 import economy as _E
 import constraints as C
@@ -471,7 +472,7 @@ def main():
         return note + "." + (" It doubles prize money, but only in a battle where its holder "
                              "is sent out." if s["map"] == COIN_MAP else "")
 
-    def pack_stop(s):
+    def pack_stop(s, path=None, walk=None):
         # [kind, what, map, x, y, walk, flyLanding, pathRuns, species, buried,
         #  renewable, hunt, note, huntHi, teleportLanding, digLanding, boulderPaths,
         #  presses, train, mart]
@@ -482,7 +483,10 @@ def main():
         # section it is in, the pocket money a cut buy leaves, [the bird thrown at with
         # Ultra Balls first, how many of them are bought here (0: the Poké Balls that follow
         # them)] or 0] -- one run's Poké Ball buy, made where the walk to the next
-        # stop passes the shop's town; the stop stands at the shop's door. The section
+        # stop passes the shop's town; the stop stands at the shop's door, its walk is that
+        # one as far as the door, and the next stop's sets off from there. A flight, Teleport
+        # or Dig that walk opens with stays in the next stop's slots: the page shows it first
+        # (playNodes). The section
         # is part of its tick (the page's stopKey): the same buy at the same door comes
         # again in a later section.
         # train (slot 18): 0, or on a Train stop (train_stops.py) [index of its row in
@@ -501,8 +505,8 @@ def main():
         # is a jump, landing at this map", kept in separate slots so the app can
         # label the hop correctly. A stop carries at most one of the three.
         return [S(s["kind"]), S(s["what"]), s["map"], s["at"][0], s["at"][1],
-                s["walk"], s["fly"] if isinstance(s.get("fly"), str) else 0,
-                path_runs(s["path"]),
+                s["walk"] if walk is None else walk, s["fly"] if isinstance(s.get("fly"), str) else 0,
+                path_runs(s["path"] if path is None else path),
                 [S(x) for x in s.get("species", [])],
                 1 if s.get("underfoot") else 0,
                 S(s.get("renewable")), s.get("hunt", 0),
@@ -525,17 +529,24 @@ def main():
                  [S(s["mart"][7][0]), s["mart"][7][1]] if s["mart"][7] else 0]
                 if s.get("mart") else 0]
 
-    def mart_stops(legs, steps, buys, broke, stage):
+    def mart_stops(legs, steps, buys, broke, stage, walks):
         """Put one run's Poké Ball buys of a section into `legs` (in place), each shop as
         a stop of its own just before the route step whose walk passes it (balls.plan_run
-        buys there). Like a Train stop it is no route step: the walk is not re-routed, the
-        pin shows the door. `steps`: the section's route steps, the objects the legs hold.
+        buys there). Like a Train stop it is no route step: route.json's walk stays, and
+        the page's is cut in two at the shop's door (mart_paths.py): the first part is this
+        stop's, the rest goes in `walks` {id(route step): (path, steps)}. `steps`: the section's
+        route steps, the objects the legs hold.
         `broke`: the plan's passes the money cut short."""
         by_step = _c.defaultdict(list)
         for b in buys: by_step[(b["step"], b["mart"])].append(b)
-        for (i, mart), bs in sorted(by_step.items(), reverse=True):
+        # two shops on one walk are visited in the order it reaches their towns
+        reached = lambda b: (b[0][0], mart_paths.enters(steps[b[0][0]]["path"], balls.door(b[0][1])[0]), b[0][1])
+        for (i, mart), bs in sorted(by_step.items(), key=reached):
             mp, at = balls.door(mart)
-            stop = {"kind": balls.MART, "what": balls.what(bs), "map": mp, "at": at, "walk": 0, "path": [],
+            path, n = walks.get(id(steps[i]), (steps[i]["path"], steps[i]["walk"]))
+            to_door, paces, on, more = mart_paths.split(path, (mp, *at), stage) or ([], 0, path, 0)
+            walks[id(steps[i])] = on, n + more - paces
+            stop = {"kind": balls.MART, "what": balls.what(bs), "map": mp, "at": at, "walk": paces, "path": to_door,
                     "mart": [balls.shop_name(mart), sum(b["yen"] for b in bs),
                              [[balls.NAME[b["ball"]], b["count"], b["yen"]] for b in bs],
                              sum(x["missing"] for x in broke if (x["step"], x["mart"]) == (i, mart)),
@@ -619,14 +630,16 @@ def main():
             cut.append((leg, merged, list(stops)))
         train_stops.insert([stops for _, _, stops in cut], sec,
                            lambda *a: train_stop(stage, *a), steps, held)
+        walks = {}
+        walk_of = lambda s: walks.get(id(s), (s["path"], s["walk"]))
         mart_stops([stops for _, _, stops in cut], steps, *([x for x in plan[k] if x["stage"] == stage]
-                                                             for k in ("buys", "broke")), stage)
+                                                             for k in ("buys", "broke")), stage, walks)
         for leg, merged, stops in cut:
             # this leg's maps in the order the walk meets them, with the
             # walk itself as polyline runs per map
             seq, segs = [], _c.defaultdict(list)
             for s in stops:
-                for name, coords in path_runs(s["path"]):
+                for name, coords in path_runs(walk_of(s)[0]):
                     if name not in mapart["maps"]: continue
                     if name not in seq: seq.append(name)
                     segs[name].append(coords)
@@ -675,10 +688,10 @@ def main():
                 "wt": leg["wildTurns"], "f": f, "u": u,
                 # Danger radar: tier 0-3 + the OHKO-risk / close-fight counts.
                 "dg": dg, "ok": ohko, "cf": close, "tm": thin,
-                "st": sum(s["walk"] for s in stops),
+                "st": sum(walk_of(s)[1] for s in stops),
                 "team": [member_row(t) for t in leg["team"]],
                 "log": packed_log,
-                "rt": [pack_stop(s) for s in stops],
+                "rt": [pack_stop(s, *walk_of(s)) for s in stops],
                 "amb": amb,
                 "mp": [[mp, segs.get(mp, [])] for mp in seq],
                 "cl": clusters_of(seq),
