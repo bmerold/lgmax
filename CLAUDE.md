@@ -209,6 +209,10 @@ JSON in `data/`. `tour.py` runs before `sections.py`, so `sections.py` may read 
   A trade evolution takes no battle: one along is traded as the section that fields it starts
   (`strip._traded`), one in the PC only once it is out. verify.py follows every Pokémon in and out of
   the PC and fails on a name no Pokédex row gave it (`_renamed_in_pc`).
+  The page says to make that trade: `trade_lines.py` words the trades `playthrough.Player` makes
+  (`Player.trades`, section rows' `tv`) as a line at the PC the walk passes with the Pokémon
+  along, or on the Train stop that first raises it to the form that is traded. Annotation only;
+  verify.py checks each against the solve.
 - **Poké Balls are planned per run, and come before its TMs and stones.** `balls.plan_run` throws
   under the plan the run has for each catch (`weaken.py`: real moves at real levels, used by what the foe's HP
   bar shows (`GetHPBarLevel`: once, until yellow, until red, or False Swipe to 1 HP; one step or

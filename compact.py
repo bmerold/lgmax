@@ -5,6 +5,7 @@ keys become positional arrays, and shared strings become indices into pools.
 """
 import base64, collections, functools, json, os, re, sys
 import aides, ball_pool, balls, engine, evo_grind, playthrough, progression, capture, spares, stones, strip, trade_evos, training_cost
+import trade_lines
 import train_stops
 import economy as _E
 import constraints as C
@@ -979,6 +980,14 @@ def main():
         if player.held != held:
             if held is not None: sys.exit("compact: the Train stops changed who is in the party")
             return pack_run(solved, purchases, starter, picks, idle, player.held, six)
+        # tv = [[stop, town of the PC, name before, name after, level it evolves into the name
+        # before at or 0, 1 it only comes out of the PC on that visit / 2 go back to that town,
+        # as no PC was passed since the catch]]: the link trades that
+        # make this section's traded forms (trade_lines.py)
+        for s in order:
+            tv = trade_lines.rows(player.trades.get(s, []), per_stage.get(s) or per_stage[str(s)], rows[str(s)],
+                                  route_steps_by_stage, s, stop_places(rows[str(s)], s), pc_on_walk, _species)
+            if tv: rows[str(s)]["tv"] = [[k, town, S(a), S(b), lv, out] for k, town, a, b, lv, out in tv]
         # pw = [turns, steps, town]: the walk back to a PC the solver billed this party
         # (sections.pc_walk_bill, maximalist approach only), where the page words it --
         # sw sends the player back to that town (strip.GO_BACK). steps are on foot: after

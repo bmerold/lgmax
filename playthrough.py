@@ -38,6 +38,13 @@ class Mon:
     PC to wait for one, when it was handed over: of two of a line it is the one the plan raises."""
     def __init__(self, name, n, trade=None, as_=None, own=False):
         self.name, self.n, self.due, self.trade, self.as_, self.own = name, n, None, trade, as_, own
+        self.caught = name
+
+
+def traded_from(name, names):
+    """The species a link trade turns into the one of that name, or None."""
+    return next((sp for sp, evs in E.EVOS.items() for ev in evs
+                 if ev["to"] == names[name] and ev["method"].startswith("TRADE")), None)
 
 
 class Player:
@@ -52,6 +59,10 @@ class Player:
         # those taken out of a PC before that step) per step, and a last one for the party
         # at the section's end. train_stops.py places a grind by it, and verify.py checks it.
         self.held = {}
+        # section -> [(step whose walk it is made on, town of that PC, 1 once that walk's PC
+        # visit has taken it out / 2 with no PC since it was in hand, name it was caught by, name before, name after)] for each
+        # trade evolution the section's names need: compact.py words them.
+        self.trades = collections.defaultdict(list)
 
     def line(self, name): return C.line_root(self.names[name])
     def roots(self): return frozenset(self.line(m.name) for m in self.party)
@@ -175,14 +186,16 @@ class Player:
         home = [b for b in bx if b[0] == at[0] and (not pcs[0] or pcs[0][0] != b[1])]
         for b in home: outs += map(n, b[2] + (b[6:] and b[6])); ins += named(b[3])
         had = self.roots()
-        if outs or ins: self.trade_up(row, fields)      # that visit is at a PC off the walk
+        self.ready = {}
+        off = sw[2] if sw and sw[0] else home[0][1] if home else next((e[5] for e in helpers if e[5]), 0)
+        if outs or ins: self.trade_up(row, fields, 0, off, 0)      # that visit is at a PC off the walk
         self.visit(outs, ins, "as it starts", told)
+        if ins: self.trade_up(row, fields, 0, off, 1)
         for x in row.get("al", []):         # said to be along since it was handed over
             if not self.along(self.line(n(x))): self.say("taken", "as it starts", n(x), "said to be in the party")
         self.bring([t for b in home for t in b[5:] and b[5]], "as it starts")
         # a change made as the section starts is made at a PC off the walk, or (sw 2) in the
         # town its first flight would land in: nobody it brings out is along before that
-        off = sw[2] if sw and sw[0] else home[0][1] if home else next((e[5] for e in helpers if e[5]), 0)
         held = self.held[self.s] = []
         out_of = {r: off for r in self.roots() - had}
 
@@ -192,7 +205,7 @@ class Player:
             sets_off = self.roots() - set(out_of)
             if pc:
                 seen = pc[0]                # the town of the last PC the walk passed
-                self.trade_up(row, fields)
+                self.trade_up(row, fields, i, seen, 0)
             turn = pc[1] if pc else END
             def present(lo, hi):
                 for c, root, move in needs:
@@ -200,13 +213,13 @@ class Player:
                     # the page names the user by the section's form, as it does a fighter: a
                     # Graveler seated as Golem only to push Victory Road's boulders fought
                     # nobody, and the next section put a "Golem" in the PC
-                    if m := self.along(root): m.name = fields.get(root, m.name)
+                    if m := self.along(root): self.fielded(m, fields.get(root), i)
                     else: self.say("absent", k, move, root)
                 for c, p in enumerate(step["path"]):
                     if not lo <= c < hi or p[0] not in leads: continue
                     w = leads[p[0]]
                     root = self.line(n(w[1]))
-                    if m := self.along(root): m.name = fields.get(root, m.name)
+                    if m := self.along(root): self.fielded(m, fields.get(root), i)
                     elif len(w) < 5 or k > w[4]: self.say("lead", k, p[0], n(w[1]))
             present(BEFORE, turn)
             outs, ins = [], first if i == 0 else []; told.clear()
@@ -223,12 +236,13 @@ class Player:
             for b in here: outs += map(n, b[2] + (b[6:] and b[6])); ins += named(b[3]); town.append(b[1])
             if any(not pc or t != pc[0] for t in town): self.say("no PC", k, town, pc)
             self.visit(outs, ins, k, told)
+            if pc and ins: self.trade_up(row, fields, i, seen, 1)
             self.bring([t for b in here for t in b[5:] and b[5]], k)
             held.append((sets_off, {**out_of, **{r: (town or [pc and pc[0]])[0] for r in self.roots() - sets_off - set(out_of)}}))
             out_of = {}
             present(turn, END + 1)
             for root in sent.get(i, ()):
-                if m := self.along(root): m.name = fields.get(root, m.name)
+                if m := self.along(root): self.fielded(m, fields.get(root), i)
                 else: self.say("absent", k, "fights", root, step["what"])
             self.receive(row, step, k, joins[i], starter)
             # a walk back to the last PC after an in-game trade, for whoever made room for it
@@ -243,7 +257,17 @@ class Player:
         self.evolve(late)
         held.append((self.roots(), {}))
 
-    def trade_up(self, row, fields):
+    def fielded(self, m, name, step):
+        """The section's name for one that is needed now. One the section handed over was
+        traded at the first PC since where it was already the form a trade takes (`ready`);
+        else no PC was passed with it along that could trade it."""
+        if name in (None, m.name): return
+        if frm := traded_from(name, self.names):
+            at = self.ready.get(self.line(name)) or (step, None, 2)
+            self.trades[self.s].append((*at, m.caught, E.SPECIES[frm]["name"], name))
+        m.name = name
+
+    def trade_up(self, row, fields, step=0, town=0, out=0):
         """At a PC: link-trade each one along that the section shows in the form a trade gives.
         It takes no battle, only a Pokémon Center and the Pokémon in the party, so one still
         in the PC stays as it is. One this section hands over goes by its caught name until
@@ -251,8 +275,13 @@ class Player:
         joining = {self.line(self.pool[p[0]]) for p in row["pp"] if p[6] and p[6][1] != -1}
         for m in self.party:
             to = fields.get(root := self.line(m.name))
-            if root not in joining and any(ev["method"].startswith("TRADE") and E.SPECIES[ev["to"]]["name"] == to
-                                           for ev in E.EVOS.get(self.names[m.name], [])): m.name = to
+            # of two of a line, the plan's own; a spare kept for an in-game trade stays as it is
+            if m is not self.along(root) or m.trade: continue
+            if any(ev["method"].startswith("TRADE") and E.SPECIES[ev["to"]]["name"] == to
+                                           for ev in E.EVOS.get(self.names[m.name], [])):
+                if root in joining: self.ready.setdefault(root, (step, town, out)); continue
+                self.trades[self.s].append((step, town, out, m.caught, m.name, to))
+                m.name = to
 
     def evolve(self, rows):
         """Do a section's Pokédex evolutions; -> the rows whose Pokémon isn't owned yet. Of

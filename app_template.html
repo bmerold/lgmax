@@ -3771,6 +3771,18 @@ function catchLines(d, st, balls = []){
     ...(d.tb || []).filter(t => t[0] === at).map(([, town, outs, ins]) => `After the trade, go back to the Pokémon Center ${
       /^Route/.test(town) ? "on" : "in"} <b>${esc(prettyMap(town))}</b> and ${swapTodo(outs.map(mon), ins.map(takeName))}.`)];
 }
+/* d.tv = [[stop, town of the PC, name before, name after, level it evolves into the name before
+   at or 0, 1 it only comes out of the PC on that visit / 2 go back to that town for it, as no
+   PC was passed since the catch]]: the link trades behind this section's
+   traded forms (trade_lines.py). With a level the stop is the Train stop that reaches it. */
+const tradeRows = (d, st) => ((d && d.tv) || []).filter(t => t[0] === secStops(d).indexOf(st));
+function tradeText([, town, from, to, level, when]){
+  const b = x => `<b>${esc(str(x))}</b>`, on = /^Route/.test(town) ? "on" : "in", where = `<b>${esc(prettyMap(town))}</b>`;
+  const how = `trade ${b(from)} to another game and back. It comes back as ${b(to)}`;
+  return level ? `When it evolves into ${b(from)} (Lv ${level}), stop at a Pokémon Center (the last you passed is ${on} ${where}) and ${how}. Then finish the levels.`
+    : when === 2 ? `This fight needs ${b(to)}, and you have passed no Pokémon Center since you caught ${b(from)}. Go back to the one ${on} ${where} and ${how}.`
+    : `At the Pokémon Center ${on} ${where}, ${how}.`;
+}
 /* one party change as a sentence; `where` false leaves out which stop it comes before */
 function partyMoveText(d, e, sid, where){
   const [stop, how, at, ins, outs, learns, as] = e, mon = x => standInName(d, x), st = secStops(d)[stop];
@@ -3897,7 +3909,8 @@ function stopLines(d, st, sid){
   const help = back => helpLines(d, st, back).map(x => `<div class="rt-fly">${x}</div>`).join("");
   const swap = [d.sw && swapText(d), alongText(d)].filter(x => x && firstStop(d) === st).map(x => `<div class="rt-fly">${x}</div>`).join("");
   const lines = xs => xs.map(x => `<div class="rt-fly">${x}</div>`).join("");
-  return lines(boxRows(d, st).map(b => boxText(d, b))) + help(false) + buy(true) + coin(true) + swap + standInLines(d, st, sid) + help(true)
+  const trades = out => lines(tradeRows(d, st).filter(t => (t[5] === 1) === out).map(t => "⇄ " + tradeText(t)));
+  return trades(false) + lines(boxRows(d, st).map(b => boxText(d, b))) + help(false) + buy(true) + coin(true) + swap + standInLines(d, st, sid) + help(true) + trades(true)
     + coin(false) + buy(false) + lines(catchLines(d, st, ballLines(d, st)));
 }
 
@@ -4554,6 +4567,12 @@ function playNodes(L, d){
       (n.party = n.party || []).push(boxText(d, b));
       spareAt = Math.min(spareAt, mine.indexOf(n));
     });
+    // a trade evolution is made at the first node in the PC's town, or on the Train stop
+    // that raises the Pokémon to it
+    tradeRows(d, st).forEach(t => {
+      const n = t[4] ? mine[mine.length - 1] : walked.find(n => n.map === t[1]) || mine[0];
+      (n.trades = n.trades || []).push(t);
+    });
     const last = mine[mine.length - 1];
     last.party = [...(last.party || []), ...catchLines(d, st)];
     last.bag = ballLines(d, st, true);
@@ -4807,11 +4826,17 @@ function renderPlay(){
   const party = [...(node && node.party || []), ctx.d.sw && atStart ? swapText(ctx.d) : "", atStart ? alongText(ctx.d) : ""].filter(Boolean).join(" ");
   const swapHtml = party
     ? railSection("Change your party", `<div class="po-desc"><div class="po-body">${party}</div></div>`) : "";
+  // before the party changes, which use the new name, unless this one only then comes out
+  const tradeHtml = out => {
+    const says = (node && node.trades || []).filter(t => (t[5] === 1) === out).map(tradeText);
+    return says.length ? railSection("Trade evolution", `<div class="po-desc"><div class="po-body">${says.join(" ")}</div></div>`) : "";
+  };
+  const tradeOff = tradeHtml(false), tradeOut = tradeHtml(true);
   // the balls left after a stop's catches, and where they may run out: no party change
   const bagHtml = node && (node.bag || []).length
     ? railSection("Your bag", `<div class="po-desc"><div class="po-body">${node.bag.join(" ")}</div></div>`) : "";
-  railEl.hidden = !(prepHtml || railHtml || buyHtml || helpHtml || swapHtml || bagHtml || flyHtml || coinHtml || coinAfter);
-  railEl.innerHTML = prepHtml + railHtml + buyHtml + coinHtml + swapHtml + bagHtml + helpHtml + flyHtml + coinAfter;
+  railEl.hidden = !(prepHtml || railHtml || buyHtml || helpHtml || swapHtml || bagHtml || flyHtml || coinHtml || coinAfter || tradeOff || tradeOut);
+  railEl.innerHTML = prepHtml + railHtml + buyHtml + tradeOff + coinHtml + swapHtml + bagHtml + helpHtml + flyHtml + tradeOut + coinAfter;
 
   ctx._fightLead = ""; ctx._wildLead = ""; ctx._wildMap = "";
   if (row){
