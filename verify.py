@@ -3634,6 +3634,82 @@ check("no grind plan has a Pokemon fight alone with no attack it can know by the
       not _gp_unarmed, str(_gp_unarmed[:4]))
 check("the partner a grind plan switches to is in hand then, at that level, knowing that move",
       not _gp_partner, str(_gp_partner[:4]))
+# A core six's experience between sections. Its levels once came from trainers alone, and a
+# player who followed the guide's own evolution grinds went into Mt. Moon four levels above
+# them (issue #228). Recounted here from the page's rows and the ROM's yields: a section starts
+# with what the last one's fights left (the fight-by-fight replay above), and what the wild
+# battles of that section's walk paid their lead, and half of each lead-and-switch fight of
+# this section's evolution grinds (Cmd_getexp, src/battle_script_commands.c: yield * level / 7,
+# split between the ones sent out, a traded one's half as much again).
+def _pays(sp, level, share): return max(1, E.SPECIES[sp]["expYield"] * level // 7 // share)
+_wild_pays = {}
+for _n in json.load(open(f"{OUT}/encounters.json")):
+    if _n.get("kind") == "wild":
+        _wild_pays[_n.get("location") or _n.get("name"), _n.get("method")] = sum(
+            _s["chance"] / 100 * _pays(_s["species"], round((_s["minLevel"] + _s["maxLevel"]) / 2), 2)
+            for _s in _n.get("wildMons") or [] if _s.get("chance") and _s["species"] in E.SPECIES)
+_xp_wrong, _xp_halves, _xp_walks = [], 0, 0
+for _sk, _team in CORE_TEAMS.items():
+    _line = {C.line_root(t): t for t in _team}
+    _order = [C.line_root(t) for t in _team]
+    _end, _way = {}, _sk.split("/")
+    _took = {_gp_sp[n] for n in _pl["coreOptions"][_way[1]][_way[2]][int(_way[0][4:])]["c"].values()} | set(_team)
+    for _st in sorted(CORE_RUNS[_sk], key=int):
+        _sec = CORE_RUNS[_sk][_st]
+        if not _sec: continue
+        for _p in _packed[_sk][_st].get("gp", []):
+            _to = _gp_sp[_pool[_p[0]]]
+            _r, _group = C.line_root(_to), C.exclusive_group(_to)
+            # not one this run has nobody to raise for, nor one planned as the section's own
+            # training leaves the party: the levels don't count on those
+            if (_r in _line or C.starter_of(_to) not in (None, _way[-1]) or _p[13]
+                    or (_group and not any(C.line_root(x) == _r for x in _took))): continue
+            for _l in _p[10]:
+                if not _l[4]: continue
+                _who = _gp_sp[_pool[_l[5]]]
+                _xp_halves += 1
+                if C.line_root(_who) not in _end: _xp_wrong.append((_sk, _st, _pool[_l[5]], "a partner that is not one of the six")); continue
+                _end[C.line_root(_who)] += _l[10] * _wild_pays[_pool[_l[2]], _pool[_l[3]]] * TC.exp_factor(_who, _gp_av)
+        ap = _sec.get("approach")
+        if not ap or not _sec.get("team"): continue
+        _ground = {C.line_root(b["species"]): b["to"] for b in _sec.get("training", []) if not b.get("before")}
+        for r, x in ap["exp"].items():
+            _due = _end.get(r)
+            if _due is None: continue                # it joins here, at its obtain level
+            if r in _ground: _due = max(_due, _K._exp().exp_at_level(E.SPECIES[_line[r]]["growthRate"], _ground[r]))
+            if abs(x - _due) > 0.5: _xp_wrong.append((_sk, _st, r.removeprefix("SPECIES_"), round(x), round(_due)))
+        led = _K.CoreLedger(_order); led.growth = lambda r, _line=_line: E.SPECIES[_line[r]]["growthRate"]
+        led.exp, led.pool = dict(ap["exp"]), ap["pool"]
+        _here = {t["name"]: C.line_root(t["species"]) for t in _sec["team"] if C.line_root(t["species"]) in _line}
+        for l in _sec["log"]:
+            if "levels" not in l: continue
+            for b in _sec.get("training", []):
+                if b.get("before") == l["id"] and b["name"] in _here: led.raise_to(_here[b["name"]], b["to"])
+            led.credit(_K.battle_xp(l["steps"], l["kind"], {t["species"] for t in _sec["team"] if t["name"] in _here}, _gp_av),
+                       {_here[n] for n in l["levels"]})
+        _end = dict(led.exp)
+        for w in _sec.get("wildPlan", []):
+            r = C.line_root(_gp_sp[w["lead"]])
+            if r not in _end or w["map"].startswith("SafariZone"): continue    # Safari Balls, no battle
+            _xp_walks += 1
+            _end[r] += w["battles"] * TC.exp_factor(_gp_sp[w["lead"]], _gp_av) * sum(
+                q["share"] * _pays(q["species"], q["level"], 1) for q in w["rows"] if not q["walled"])
+check("a core six starts each section with the experience of its fights, the walk's wild battles and its half of the evolution grinds",
+      not _xp_wrong and (not _core_built or (_xp_halves > 0 and _xp_walks > 0)),
+      f"{_xp_halves} halves, {_xp_walks} walks, {len(_xp_wrong)}: {_xp_wrong[:4]}")
+# An evolution grind is the player's to skip, so a section the six clear only with its
+# experience says so on the page, with the levels they would have without it.
+_short_bad = []
+for _sk in CORE_TEAMS:
+    for _st, _sec in CORE_RUNS[_sk].items():
+        _low = ((_sec or {}).get("approach") or {}).get("needsGrinds")
+        _said = {C.line_root(_gp_sp[_pool[n]]): (lv, at) for n, lv, at in next(iter((_packed[_sk][_st].get("ap") or [])[3:]), [])} if _sec else {}
+        if _low is not None and (not _low or any(lv >= _sec["approach"]["ledger"][r] for r, lv in _low.items())):
+            _short_bad.append((_sk, _st, _low))
+        _lv = {C.line_root(t["species"]): t["level"] for t in (_sec or {}).get("team", [])}
+        if _said != {r: (lv, _lv[r]) for r, lv in (_low or {}).items() if r in _lv}: _short_bad.append((_sk, _st, _said))
+check("a section that counts on the evolution grinds' experience says what the six would be without it",
+      not _short_bad, f"{len(_short_bad)}: {_short_bad[:4]}")
 check("no seat in the party shows a stone evolution before its stone is in hand",
       not _seat_bad, str(_seat_bad[:4]))
 # Play's party strip at every stop, on the walk there, after that walk's PC visit and at the
@@ -3777,6 +3853,7 @@ check("no spare is boxed for a returning Pokémon the party already has room for
 def _renamed_in_pc(rows):
     """([(section, stop, name taken out, names it went in as, where)], how many were followed)."""
     bad, seen, box = [], 0, {}      # box: line root -> [where, names it went in as, rows since]
+    made = set()                    # every form a Pokédex row has made by this section
     root = lambda n: C.line_root(_names[n])
     for s in sorted(rows, key=int):
         row, at = rows[s], []
@@ -3798,12 +3875,16 @@ def _renamed_in_pc(rows):
                 seen += 1
                 names = set(put[1])
                 for _ in put[2] + grew: names |= {b for a, b in put[2] + grew if a in names}
-                if n not in names: bad.append((s, k, n, "went in as", sorted(put[1]), put[0]))
+                # a row made an `n` before this one went in, so this one is another of the line and
+                # that `n` was caught into the PC, where no line put it: the Nidoran♂ of Route 3
+                # was a Nidoking by section 8, and the Nidorino boxed in 13 came in a trade
+                if n not in names and n not in put[3]: bad.append((s, k, n, "went in as", sorted(put[1]), put[0]))
             for n in (_pool[x] for x in outs):
                 # two of a line in the PC: which of them comes out is another check's
-                had = box.get(root(n), [None, set(), []])
-                box[root(n)] = [(s, k), had[1] | {n}, had[2] + grew]
+                had = box.get(root(n), [None, set(), [], frozenset()])
+                box[root(n)] = [(s, k), had[1] | {n}, had[2] + grew, had[3] if had[1] else frozenset(made)]
         for put in box.values(): put[2].extend(grew)
+        made |= {b for _, b in grew}
     return bad, seen
 _pc_names, _followed = [], 0
 for run, rows in _packed.items():
@@ -3815,7 +3896,10 @@ _pc_row = lambda outs=(), ins=(), de=(): {"de": [[_pi[a], _pi[b]] for a, b in de
 check("a Pokémon comes out of the PC under the name it went in by, or one a Pokédex row since gives it",
       _followed > 0 and not _pc_names
       and [len(_renamed_in_pc({"19": _pc_row(a), "20": _pc_row((), b, de)})[0]) for a, b, de in (
-          (["Graveler"], ["Golem"], ()), (["Golem"], ["Golem"], ()), (["Geodude"], ["Graveler"], [("Geodude", "Graveler")]))] == [1, 0, 0],
+          (["Graveler"], ["Golem"], ()), (["Golem"], ["Golem"], ()), (["Geodude"], ["Graveler"], [("Geodude", "Graveler")]))] == [1, 0, 0]
+      # two of a line: one a row had made before the other went in, and not after
+      and [len(_renamed_in_pc({"18": _pc_row(de=a), "19": _pc_row(["Geodude"], de=b), "20": _pc_row((), ["Golem"])})[0])
+           for a, b in (([("Graveler", "Golem")], ()), ((), [("Graveler", "Golem")]))] == [0, 1],
       f"{_followed} followed, {len(_pc_names)}: {_pc_names[:4]}")
 # The trade itself, on a made-up section: one in the party is the traded form as the section
 # that fields it starts, and one still a level short, one the section hands over, and one a
@@ -6072,6 +6156,19 @@ for sk, per in raw["sections"].items():
                     pending = x.get("opp")
             if pending:
                 _dropped.append((sk, st, e.get("enc"), pending))
+# A Self-Destruct that takes the last foe down with the last member is a draw, which the
+# game handles as a loss (sEndTurnFuncsTable: B_OUTCOME_DREW is HandleEndTurn_BattleLost,
+# src/battle_main.c). Every foe was answered, so the count above calls it a clear: a core six
+# once left Victory Road that way.
+_all_down = []
+for sk, per in secs.items():
+    for st, sec in per.items():
+        for e in (sec or {}).get("log", []):
+            _down = {x["by"] for x in e.get("steps", []) if x.get("faint")}
+            if _down and _down >= {t["name"] for t in sec["team"]}:
+                _all_down.append((sk, st, e.get("enc")))
+check("no fight a section counts as cleared leaves the whole party fainted", not _all_down,
+      f"{len(_all_down)}: {_all_down[:4]}")
 check("no fainted member is credited with a KO it never landed", not _ghost_ko,
       str(_ghost_ko[:4]))
 check("a foe a fainted member leaves standing is always picked up or a wipe",
@@ -6133,14 +6230,28 @@ check("every setup move used is in that member's moveset", not _tac_unknown,
 # little grinding as possible, and each section lists who must be ground up.
 # The rule, checked here with its own bookkeeping (not the solver's Roster):
 #  (1) the objective in force is the least-training one (the shipped default);
-#  (2) nobody who was in the previous party-bearing section's party is billed --
-#      they kept pace by fighting (the bug this guard was written for billed
-#      every member the level gap, every section);
-#  (3) everyone else who is behind IS billed: a newcomer from its obtain level,
-#      a returner from the level it was last fielded at, priced by training_cost;
-#      and nobody is billed twice or for a member not in the party.
+#  (2) a member that is sent into no fight is billed nothing: LeafGreen's Lt. Surge once had
+#      a Raticate ground from Lv 3 to 29, 54 minutes, to Cut the tree in front of the gym.
+#      It is shown at the level it really has, and a later bill starts from there;
+#  (3) nobody who fought in the last section with a fight is billed -- they kept pace by
+#      fighting (the bug this guard was written for billed every member the level gap,
+#      every section);
+#  (4) everyone else who is behind IS billed: a newcomer from its obtain level, a
+#      returner from the level it last had, or from the level its line's Pokedex grind took
+#      it to where a core run has made that by now, priced by training_cost; and nobody
+#      is billed twice or for a member not in the party.
 import training_cost as TC
-_tr_objective, _tr_kept_billed, _tr_wrong = [], [], []
+def _sent_in(sec):
+    """The line roots a section sends into a fight, by its log. In the League also whoever
+    its real-roll replays do (a move's `replayUse`): the shown run is one game."""
+    return ({C.line_root(x.get("bySpecies") or NAME_TO_SPECIES[x["by"]])
+             for l in sec["log"] for x in l["steps"] if x.get("by")}
+            | {C.line_root(t["species"]) for t in sec["team"] if any(mv.get("replayUse") for mv in t["moves"])})
+def _line_climb(sp):
+    """The level-up evolutions behind a form the run can't have caught as it: its lowest
+    possible level, 0 where it was handed over like that."""
+    return TC.first_level_as(sp, av)
+_tr_objective, _tr_kept_billed, _tr_wrong, _tr_idle, _tr_shown = [], [], [], [], []
 for sk, per_stage in secs.items():
     # The core approach (core.py) bills its six against the XP ledger, not the
     # roster: a core member owes the levels between where its own experience had
@@ -6148,12 +6259,21 @@ for sk, per_stage in secs.items():
     # level -- fighting last section doesn't make it free. Specialists follow
     # the roster rule below, kept pace and all.
     croots = {C.line_root(t) for t in CORE_TEAMS.get(sk, [])}
-    last_level, prev_party = {}, set()
+    has_level, kept_pace, dex_ground = {}, set(), {}
     for st in sorted(per_stage, key=int):
         sec = per_stage[st]
-        if not sec or not sec.get("team"): continue
+        if not sec: continue
+        if croots:
+            for p in _packed[sk][st].get("gp", []):
+                if p[10]:
+                    r = C.line_root(NAME_TO_SPECIES[_pool[p[0]]])
+                    dex_ground[r] = max(p[3], dex_ground.get(r, 0))
+        if not sec.get("team"): continue
         if sec.get("objective") != "training":
             _tr_objective.append((sk, st, sec.get("objective")))
+        fights = _sent_in(sec)
+        _tr_idle += [(sk, st, b["name"], b["from"], b["to"]) for b in sec.get("training", [])
+                     if C.line_root(b["species"]) not in fights]
         # a core grind made on the way, at the fight that needs it, is held to the
         # level reached there by the fight-level guard ("a grind on the way ...")
         up_front = [b for b in sec.get("training", []) if not b.get("before")]
@@ -6171,25 +6291,56 @@ for sk, per_stage in secs.items():
                 if cost > 0:
                     want[t["name"]] = (frm, t["level"], round(cost, 1), back)
                 continue
-            if root in prev_party:
+            back = root in has_level
+            frm = max(has_level[root] if back else TC.obtained_level(t["species"], av),
+                      dex_ground.get(root, 0))
+            if root not in fights:
+                real = min(sec["level"], max(frm, _line_climb(t["species"])))
+                if t["level"] != real: _tr_shown.append((sk, st, t["name"], t["level"], real))
+                has_level[root] = real
+                continue
+            if t["level"] != sec["level"]: _tr_shown.append((sk, st, t["name"], t["level"], sec["level"]))
+            has_level[root] = sec["level"]
+            if root in kept_pace:
                 if t["name"] in billed:
                     _tr_kept_billed.append((sk, st, t["name"]))
                 continue
-            back = root in last_level
-            frm = last_level[root] if back else TC.obtained_level(t["species"], av)
             cost = TC.join_cost(t["species"], sec["level"], frm, av)
             if cost > 0:
                 want[t["name"]] = (frm, sec["level"], round(cost, 1), back)
         got = {n: (b["from"], b["to"], b["turns"], b["returning"]) for n, b in billed.items()
-               if C.line_root(NAME_TO_SPECIES.get(n, n)) not in prev_party - croots}
+               if C.line_root(NAME_TO_SPECIES.get(n, n)) not in kept_pace - croots}
         if got != want or len(billed) != len(up_front):
             _tr_wrong.append((sk, st, sorted(set(got.items()) ^ set(want.items()))[:3]))
-        prev_party = {C.line_root(t["species"]) for t in sec["team"]} - croots
-        for r in prev_party:
-            last_level[r] = sec["level"]
+        if fights: kept_pace = fights - croots
+check("nobody is ground up for a section it is sent into no fight in",
+      not _tr_idle, f"{len(_tr_idle)}: {_tr_idle[:4]}")
+check("a member that fights nobody is shown at the level it really has, and a fighter at the section's",
+      not _tr_shown, f"{len(_tr_shown)}: {_tr_shown[:4]}")
+# An evolved form that is only taken along was not levelled into by any fight, so a Pokedex
+# row up to that section has to be the grind that made it, and be billed for it.
+_unmade = []
+for sk, per_stage in secs.items():
+    croots, seen = {C.line_root(t) for t in CORE_TEAMS.get(sk, [])}, set()
+    ground = set()
+    for st in sorted(per_stage, key=int):
+        sec = per_stage[st]
+        if not sec: continue
+        ground |= {_pool[r[1]] for r in _packed[sk][st]["de"] if r[4]}
+        for t in sec["team"]:
+            root = C.line_root(t["species"])
+            if root in croots or root in seen: continue
+            if root in _sent_in(sec): seen.add(root); continue
+            need = t["species"]         # the last level-up step into this form
+            while need and not any(e["to"] == need and e["method"] == "LEVEL" for evs in E.EVOS.values() for e in evs):
+                need = TC._pre_evo(need)
+            if need and _line_climb(t["species"]) and E.SPECIES[need]["name"] not in ground:
+                _unmade.append((sk, st, t["name"], t["level"]))
+check("an evolved form only taken along is one a Pokédex row before it was billed the grind for",
+      not _unmade, f"{len(_unmade)}: {_unmade[:4]}")
 check("parties are chosen for least training (the default objective)", not _tr_objective,
       str(_tr_objective[:4]))
-check("no member who fought in the previous section is billed training",
+check("no member who fought in the last section with a fight is billed training",
       not _tr_kept_billed, str(_tr_kept_billed[:4]))
 check("each section's training bill is exactly its newcomers and returners",
       not _tr_wrong, str(_tr_wrong[:3]))

@@ -2,9 +2,13 @@
 raise, where, how (alone, or lead with it and switch to a partner), where to heal and
 how long it takes with the walk there and back.
 
-An annotation made after the solve (compact.py calls it per run): it reads the solved
-sections, never changes a party, a level or a bill, and the solver's own training prices
-(training_cost.py over data/training_<v>.json) stay as they are.
+For the maximalist parties it is an annotation made after the solve (compact.py calls
+`plans` per run): it reads the solved sections, never changes a party, a level or a bill,
+and the solver's own training prices (training_cost.py over data/training_<v>.json) stay
+as they are. A core six's levels are counted from the experience it earns, and the partner
+earns half of every fight here, so its run makes each plan as the walk comes to it
+(core.dex_grinds, through the same `Raiser`), credits the partner and keeps the plan in the
+section (`evoGrinds`), which `plans` then shows as it is.
 
 The grind simulator (training.py) prices one Pokemon fighting alone at the point in the
 story its level suggests. A Pokedex evolution is raised at a known point with a known
@@ -294,10 +298,13 @@ def climb(base, got_level, start, target, here, stage, party, methods=(SOLO, SWI
                           "how": how, "partner": partner and partner[0],
                           "partnerLevel": partner[1] if partner else 0, "move": move,
                           "center": G.pretty_location(center), "healSteps": 2 * heal_steps,
-                          "sec": sec, "fights": n, "sustain": fights})
+                          "sec": sec, "fights": n, "sustain": fights, "_node": node})
     for s in stretches:
         del s["_k"]
         s["sec"], s["fights"] = round(s["sec"]), max(1, round(s["fights"]))
+        # what the partner earns of it: the other half of each fight (Cmd_getexp)
+        node = s.pop("_node")
+        s["partnerXp"] = s["fights"] * _xp(node, 2) if s["how"] == SWITCH else 0
     return {"sec": round(total), "walk": walk, "stretches": stretches}
 
 
@@ -442,45 +449,53 @@ def pack(plan, S):
             [S(n) for n in plan.get("either", [])]]
 
 
-def plans(result, evos, route, avail):
-    """{stage: [plan]} for one solved run. `evos`: {stage: its Pokedex evolution rows} as
-    the page shows them (stones.dex_rows). Every level-up row gets one: a climb where it
-    bills a grind (sections.price_dex_evos' `sec`), else a note that the party's own
-    fights reach it. One Pokemon is raised up its line, so a later row of the line carries on from
-    where the earlier one stopped."""
-    by_name = {v["name"]: k for k, v in E.SPECIES.items()}
-    caught = _caught_by(route)
-    starts = {st["stage"]: tuple(st["startsAt"]) for st in route["stages"] if st.get("startsAt")}
-    rows, out = [], {}
-    for stage, rs in evos.items():
-        for r in rs:
-            to = by_name.get(r["to"])
-            lv = to and target_level(to, avail)
-            if not lv: continue
-            if r.get("sec") and int(stage) in starts:
-                rows.append((C.line_root(to), lv, int(stage), to, r))
-            elif not r.get("sec"):
-                out.setdefault(int(stage), []).append(_no_grind(r, lv))
-    raised = {}                      # line root -> (base, level got at, level reached)
-    for root, lv, stage, to, r in sorted(rows, key=lambda x: x[:3]):
+def partner_xp(plan, avail):
+    """{partner's name: the experience its fights of this plan pay it}, a traded one's half
+    as much again (the BOOSTED_EXP branch of Cmd_getexp, src/battle_script_commands.c)."""
+    by_name, out = {v["name"]: k for k, v in E.SPECIES.items()}, {}
+    for s in plan["stretches"]:
+        if s["how"] == SWITCH:
+            out[s["partner"]] = (out.get(s["partner"], 0.0)
+                                 + s["partnerXp"] * TC.exp_factor(by_name[s["partner"]], avail))
+    return out
+
+
+class Raiser:
+    """The grind plans of one run, asked for in the order the walk makes them. One Pokemon
+    is raised up its line, so a later row of the line carries on from where the earlier one
+    stopped."""
+    def __init__(self, route, avail):
+        self.avail, self.caught = avail, _caught_by(route)
+        self.starts = {st["stage"]: tuple(st["startsAt"]) for st in route["stages"] if st.get("startsAt")}
+        self.raised = {}             # line root -> (base, level got at, level reached)
+
+    def made(self, plan, to):
+        """Record a plan of this run made elsewhere (the core solve's)."""
+        by_name = {v["name"]: k for k, v in E.SPECIES.items()}
+        self.raised[C.line_root(to)] = (by_name[plan["base"]], plan["gotLevel"], plan["target"])
+
+    def plan(self, stage, to, name, lv, own, party, trained=()):
+        """The plan of the row into `to` (`name`) at `lv`, or None. `party`: the partners in
+        hand as the section starts (_party). `own`: the run's own one of the line, as
+        (form, level), or None. `trained`: the party to plan with where `party` can't
+        make it."""
+        root, avail = C.line_root(to), self.avail
         # the world as the section finds it: what this section opens isn't open yet
-        gate = max(0, stage - 1)
+        gate, start_at = max(0, stage - 1), self.starts[stage]
         below = _line_below(to)
-        party = _party(result, stage, root, avail)
-        own = _fielded(result, stage, set(below))
-        if root in raised:
-            cands = [(*raised[root], False)]
+        if root in self.raised:
+            cands = [(*self.raised[root], False)]
         elif own:
             cands = [(own[0], own[1], own[1], True)]
         else:
             cands = [(f, _got_level(f, avail), _got_level(f, avail), False) for f in below
                      if (avail.get(f) or {}).get("kind") != "evolution"
-                     and caught.get(E.SPECIES[f]["name"], (avail.get(f) or {}).get("stage", 99)) < stage]
+                     and self.caught.get(E.SPECIES[f]["name"], (avail.get(f) or {}).get("stage", 99)) < stage]
             cands = cands or [(below[-1], _got_level(below[-1], avail), _got_level(below[-1], avail), False)]
         def fastest(party):
             best = None
             for base, got_level, start, mine in cands:
-                plan = start < lv and climb(base, got_level, start, lv, starts[stage], gate, party)
+                plan = start < lv and climb(base, got_level, start, lv, start_at, gate, party)
                 if not plan: continue
                 # The fastest climb wins. An attack breaks a tie: a form that knows one can
                 # do all the other can (lead and switch) and fight too. Where every stretch
@@ -492,19 +507,19 @@ def plans(result, evos, route, avail):
                     best = (key, base, got_level, start, mine, plan)
             return best
         best, after = fastest(party), False
-        if not best:
+        if not best and trained:
             # nothing in hand at the start can make it: plan with the party as the
             # section's own training leaves it, and say to do that first
-            party, after = _party(result, stage, root, avail, trained=True), True
+            party, after = trained, True
             best = fastest(party)
-        if not best: continue
+        if not best: return None
         _key, base, got_level, start, mine, plan = best
-        raised[root] = (base, got_level, lv)
+        self.raised[root] = (base, got_level, lv)
         fights_alone = any(x["how"] == SOLO for x in plan["stretches"])
-        alone = climb(base, got_level, start, lv, starts[stage], gate, party, (SOLO,))
-        swapped = climb(base, got_level, start, lv, starts[stage], gate, party, (SWITCH,))
-        out.setdefault(stage, []).append({
-            **plan, "to": r["to"], "raise": E.SPECIES[grown(base, got_level, start)[0]]["name"],
+        alone = climb(base, got_level, start, lv, start_at, gate, party, (SOLO,))
+        swapped = climb(base, got_level, start, lv, start_at, gate, party, (SWITCH,))
+        return {
+            **plan, "to": name, "raise": E.SPECIES[grown(base, got_level, start)[0]]["name"],
             "from": start, "target": lv, "own": mine, "after": after,
             "base": E.SPECIES[base]["name"], "gotLevel": got_level,
             # the other forms of the line the route has caught that know no attack at
@@ -513,5 +528,34 @@ def plans(result, evos, route, avail):
                     if fights_alone and f != base and not attacks(grown(f, gl, gl)[1])],
             # switching all the way, it never attacks: any other caught form does as well
             "either": [E.SPECIES[f]["name"] for f, _gl, _s, _m in cands if not fights_alone and f != base],
-            "soloSec": alone["sec"] if alone else 0, "switchSec": swapped["sec"] if swapped else 0})
+            "soloSec": alone["sec"] if alone else 0, "switchSec": swapped["sec"] if swapped else 0}
+
+
+def plans(result, evos, route, avail):
+    """{stage: [plan]} for one solved run. `evos`: {stage: its Pokedex evolution rows} as
+    the page shows them (stones.dex_rows). Every level-up row gets one: a climb where it
+    bills a grind (sections.price_dex_evos' `sec`), else a note that the party's own
+    fights reach it. The ones a core solve made on the way (`evoGrinds`) are shown as made:
+    the levels in its log count on them."""
+    by_name = {v["name"]: k for k, v in E.SPECIES.items()}
+    raiser, rows, out = Raiser(route, avail), [], {}
+    for stage, rs in evos.items():
+        for r in rs:
+            to = by_name.get(r["to"])
+            lv = to and target_level(to, avail)
+            if not lv: continue
+            if r.get("sec") and int(stage) in raiser.starts:
+                rows.append((C.line_root(to), lv, int(stage), to, r))
+            elif not r.get("sec"):
+                out.setdefault(int(stage), []).append(_no_grind(r, lv))
+    for root, lv, stage, to, r in sorted(rows, key=lambda x: x[:3]):
+        sec = result.get(str(stage)) or result.get(stage) or {}
+        got = next((p for p in sec.get("evoGrinds", []) if p["to"] == r["to"]), None)
+        if got:
+            raiser.made(got, to)
+        else:
+            got = raiser.plan(stage, to, r["to"], lv, _fielded(result, stage, set(_line_below(to))),
+                              _party(result, stage, root, avail),
+                              _party(result, stage, root, avail, trained=True))
+        if got: out.setdefault(stage, []).append(got)
     return {st: sorted(ps, key=lambda p: p["to"]) for st, ps in out.items()}

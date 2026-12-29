@@ -871,9 +871,14 @@ def main():
             ap = sec.get("approach")
             if ap:
                 # core approach only: [levelTheLedgerReached, levelAfterThisSection,
-                #                      [specialist names]] (core.solve_core_run)
+                #                      [specialist names], [[name, its level without the
+                #                      evolution grinds, its level here]] where the section
+                #                      can't be cleared without them] (core.solve_core_run)
+                short = ap.get("needsGrinds") or {}
                 rows[str(stage)]["ap"] = [ap["ledgerLevel"], ap["levelAfter"],
-                                          [S(engine.SPECIES[sp]["name"]) for sp in ap["specialists"]]]
+                                          [S(engine.SPECIES[sp]["name"]) for sp in ap["specialists"]],
+                                          [[S(t["name"]), short[r], t["level"]] for t in sec["team"]
+                                           if (r := C.line_root(t["species"])) in short]]
             coin = sec.get("amulet")
             if coin:
                 # who holds the Amulet Coin (amulet.py), from its pickup on, in both

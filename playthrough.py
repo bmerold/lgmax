@@ -73,6 +73,18 @@ class Player:
         the Gastly, met first, went by "Gengar" and the line that boxed "Gastly" found none."""
         return min((m for m in self.party if self.line(m.name) == root), key=lambda m: (not m.own, m.n), default=None)
 
+    def own(self, root, name):
+        """`along`, for the section's `name` of the line: nobody, where that very one is in the
+        PC and only another of its line is along. The Nidorino traded for on Route 11 rode in a
+        party whose Nidoking was still in Vermilion's PC, and counted as the Nidoking that leads
+        Diglett's Cave (no level or trade makes it one), so the line that boxed "Nidorino"
+        found none. The one the plan raises comes first in `along`'s order: a wild Kingler in the
+        PC is no reason to pass over the Krabby in the party."""
+        m, order = self.along(root), lambda x: (not x.own, x.n)
+        if m and name not in (None, m.name) and any(
+                name in (x.name, x.due) and order(x) < order(m) for x in self.box): return None
+        return m
+
     def pick(self, where, name, extra=False):
         """The Pokémon a line names. Of two of one name the first is the one the plan raises; an
         `extra` one is the last."""
@@ -186,6 +198,7 @@ class Player:
         home = [b for b in bx if b[0] == at[0] and (not pcs[0] or pcs[0][0] != b[1])]
         for b in home: outs += map(n, b[2] + (b[6:] and b[6])); ins += named(b[3])
         had = self.roots()
+        self.grown(row, sec)
         self.ready = {}
         off = sw[2] if sw and sw[0] else home[0][1] if home else next((e[5] for e in helpers if e[5]), 0)
         if outs or ins: self.trade_up(row, fields, 0, off, 0)      # that visit is at a PC off the walk
@@ -213,13 +226,13 @@ class Player:
                     # the page names the user by the section's form, as it does a fighter: a
                     # Graveler seated as Golem only to push Victory Road's boulders fought
                     # nobody, and the next section put a "Golem" in the PC
-                    if m := self.along(root): self.fielded(m, fields.get(root), i)
+                    if m := self.own(root, fields.get(root)): self.fielded(m, fields.get(root), i)
                     else: self.say("absent", k, move, root)
                 for c, p in enumerate(step["path"]):
                     if not lo <= c < hi or p[0] not in leads: continue
                     w = leads[p[0]]
                     root = self.line(n(w[1]))
-                    if m := self.along(root): self.fielded(m, fields.get(root), i)
+                    if m := self.own(root, fields.get(root)): self.fielded(m, fields.get(root), i)
                     elif len(w) < 5 or k > w[4]: self.say("lead", k, p[0], n(w[1]))
             present(BEFORE, turn)
             outs, ins = [], first if i == 0 else []; told.clear()
@@ -242,7 +255,7 @@ class Player:
             out_of = {}
             present(turn, END + 1)
             for root in sent.get(i, ()):
-                if m := self.along(root): self.fielded(m, fields.get(root), i)
+                if m := self.own(root, fields.get(root)): self.fielded(m, fields.get(root), i)
                 else: self.say("absent", k, "fights", root, step["what"])
             self.receive(row, step, k, joins[i], starter)
             # a walk back to the last PC after an in-game trade, for whoever made room for it
@@ -255,7 +268,26 @@ class Player:
         # stone) is done once it is in hand: a six seated its Vaporeon for six sections before
         # its first fight, and was told to box a "Vaporeon" this player still had as Eevee
         self.evolve(late)
+        self.grown(row, sec)
         held.append((self.roots(), {}))
+
+    def grown(self, row, sec):
+        """One the section takes along and never uses (a team row's `idle`) goes by the form its
+        level gives it all the same: it evolved in the battle that brought it there
+        (TryEvolvePokemon after the fight, src/battle_main.c), with no use of it here to say so.
+        A core's Rhyhorn reached Lv 43 in section 23, rode along through 24 and was still a
+        "Rhyhorn" where 25 put a Rhydon in the PC. Not one this section hands over, which keeps
+        its caught name until it is used."""
+        joining = {self.line(self.pool[p[0]]) for p in row["pp"] if p[6]}
+        for t in sec["team"]:
+            root = self.line(t["name"])
+            m = self.own(root, t["name"]) if t.get("idle") and root not in joining else None
+            if m and not m.trade and self.levels_into(m.name, t["name"]): m.name = t["name"]
+
+    def levels_into(self, a, b):
+        """Does the Pokémon named `a` become the one named `b` by levelling alone?"""
+        return any(ev["method"] == "LEVEL" and (to := E.SPECIES[ev["to"]]["name"]) and (to == b or self.levels_into(to, b))
+                   for ev in E.EVOS.get(self.names[a], []))
 
     def fielded(self, m, name, step):
         """The section's name for one that is needed now. One the section handed over was

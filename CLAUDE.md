@@ -90,8 +90,11 @@ JSON in `data/`. `tour.py` runs before `sections.py`, so `sections.py` may read 
 - **Parties are chosen for least training** (`sections.OBJECTIVE`, default `"training"`;
   `LGMAX_OBJECTIVE=turns` restores fewest-turns). Each member is billed the grind turns
   (`training_cost.py`: obtain level from the map scripts, turns/level from the cached
-  `data/training_<v>.json`) for the levels it is behind; a member fielded last section pays
-  nothing. Pass 2 re-solves each run `LOOKAHEAD_PASSES` times, spreading a line's bill over the
+  `data/training_<v>.json`) for the levels it is behind; a member that fought in the last
+  section with a fight pays nothing, and neither does one this section sends into no fight (an HM
+  carrier, a core member sitting out: `run_section`'s `fought`, `Member.sits`, team `idle`): it is
+  shown at its real level, with moves it can know there, and a later bill starts from that level.
+  In the League the replays count too (`replayUse`). Pass 2 re-solves each run `LOOKAHEAD_PASSES` times, spreading a line's bill over the
   sections the previous solve used it in, and keeps the cheapest run. Who owes what lives in one
   place, `training_cost.Roster` (solver, guide and the verify guard's rule all match it). Faints
   stay a veto (pricing them in turns caused wipes); a stage that wipes is re-solved ranking by
@@ -109,7 +112,9 @@ JSON in `data/`. `tour.py` runs before `sections.py`, so `sections.py` may read 
   its own Eevee/fossil/Dojo choice (`core_commitments`) and is solved in full, and the player
   picks one (app `approach` = `"max"` or `"core:"` plus the six's names, never its position; synced as an opaque string). A core is seated in every section once held (`solve_section(core=…)` — never pruned,
   swapped, or evicted for an HM carrier; it gives up a move instead). Its levels come from
-  `core.CoreLedger` (trainer XP actually earned, pooled to the laggard), not the curve; a
+  `core.CoreLedger` (XP actually earned: trainers, pooled to the laggard; the walk's wild battles,
+  to their lead, `core.wild_xp`; and the partner's half of each lead-and-switch evolution grind,
+  `core.dex_grinds`), not the curve; a
   section the six can't clear at that level gets the cheaper of a specialist or a grind, and
   nothing else. On the route the levels rise fight by fight (`core.FightLevels`, set as
   `sections.LEVELLING` for one solve): each trainer's XP is in before the next fight, a level-up
@@ -120,6 +125,9 @@ JSON in `data/`. `tour.py` runs before `sections.py`, so `sections.py` may read 
   before that `standin.py` names a bird the route has caught to make the flights (annotation only,
   after the solve: it never fights, so it must not change a party, level or battle). The user approved
   "one curve per approach"; the maximalist curve stays shared across all its combinations.
+  The evolution grinds are the player's to skip, so a second ledger without
+  them runs alongside: a section only clearable with their XP carries `approach.needsGrinds` (each
+  one's level without it), and the page says so.
   The core's League level is set by real-roll replays (`core.league_replays`: the lowest level
   winning `LEAGUE_RATE` of 200 and holding above it), not the typical run; where that run isn't a
   win the guide shows a winning replay. `core.PICKED_SIXES` adds sixes the player chose from the
@@ -191,12 +199,14 @@ JSON in `data/`. `tour.py` runs before `sections.py`, so `sections.py` may read 
   labelled and billed as the TM). The Move Maniac isn't used: the route finds one mushroom. All are
   per-run state: `reset_hm_held` clears them and `_solve_run`'s snapshots restore them. Pass 1 and the core's
   measuring run have no owner plan, so they record nothing.
-- **Evolution grind plans are an annotation.** `evo_grind.py` (called by `compact.py`, about a
+- **Evolution grind plans are an annotation in the maximalist run, part of the solve in a core run.** `evo_grind.py` (called by `compact.py`, about a
   minute a version) gives every level-up row of `de` a plan in the section's `gp` rows: which form
   to raise (a wild Kakuna or Metapod knows Harden alone), where, alone or leading and switching to a
   partner of that section's party (experience split per `Cmd_getexp`), the heal spot and the time
-  with the walk. It reads the solve and changes none of it: the solver's bills and `de[4]` stay
-  `training_cost`'s. `evo_grind.pack` has the field map; the page reads it in `evoPlanHtml`.
+  with the walk. For the maximalist run it reads the solve and changes none of it: the solver's bills and `de[4]`
+  stay `training_cost`'s. A core solve makes the same plans on its way through `evo_grind.Raiser`
+  (`core.dex_grinds`, section field `evoGrinds`), credits the partner and hands them on as made, so
+  the page shows the grinds the levels count on. So `evo_grind.py` now moves core levels. `evo_grind.pack` has the field map; the page reads it in `evoPlanHtml`.
 - **Nothing fights before the route hands it over.** An in-game trade waits for the Pokémon it asks
   for (`progression.trade_availability`), and `sections.line_joins` gives the trainer ordinal of the
   first stop (catch, gift, trade, fossil lab) that hands a line over, read from `data/route.json`.
