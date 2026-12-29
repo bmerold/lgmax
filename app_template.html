@@ -3479,6 +3479,26 @@ function levelsAlong(d, L, stops, upTo){
   });
   return {now, end, base};
 }
+/* The level a core run's member has on the way to a stop: the one its next fight in the
+   section is entered at, since the XP of every fight before is in by then, or the one a
+   coming Train stop starts from. 0 where no log row says (a maximalist run has one level a
+   section). After the section's last fight it is that fight's. */
+function levelAtStop(d, st, name){
+  let past = false, was = 0;
+  for (const L of legsOf(d)){
+    const fights = ((L && L.log) || []).filter(l => !["scripted", "wild"].includes(str(l[2])));
+    let fi = 0;
+    for (const s of (L && L.rt) || []){
+      past = past || s === st;
+      const tr = trainRow(d, s), row = str(s[0]) === "trainer" ? fights[fi++] : null;
+      const at = row && (row[8] || []).find(([n]) => str(n) === name);
+      const lv = at ? at[1] : tr && str(tr[0]) === name ? tr[past ? 1 : 2] : 0;
+      if (lv && past) return Math.max(lv, was);
+      was = Math.max(was, lv);
+    }
+  }
+  return was;
+}
 function partyCard(t, along){
   const name = t[0], types = t[1], entry = t[2], hp = t[3], hpLeft = t[4],
         fainted = t[5], via = t[7], newHere = t[8], moves = t[9];
@@ -4634,7 +4654,9 @@ function playFightRow(L, node){
     .filter(x => str(x[0]) === "trainer").length;
   let seen = 0;
   for (const l of L.log){
-    if (str(l[2]) === "wild") continue;
+    // the Ghost Marowak has a stop of its own, no trainer's: counting it gave every fight
+    // after it in Pokémon Tower the one before's plan
+    if (["scripted", "wild"].includes(str(l[2]))) continue;
     seen++; if (seen === ord) return l;
   }
   return null;
@@ -4894,7 +4916,8 @@ function renderPlayTeam(ctx){
     : `<span class="pt-ap" title="Maximalist: the best party for every section. Change it at the top of any other tab.">Maximalist</span>`;
   el.innerHTML = apLbl + (pp.map(p => {
     const nm = str(p[0]), role = p[1], hms = (p[2] || []).map(x => str(x)),
-          nextSt = p[3], lvl = p[4], becomes = str(p[5] || "");
+          nextSt = p[3], becomes = str(p[5] || "");
+    const lvl = (coreOn() && role < 2 && ctx.node && levelAtStop(ctx.d, ctx.node.st, nm)) || p[4];
     if (role === FREE_SEAT)
       return `<span class="pt-mon free"><span class="pt-left"><span class="pt-l">Open seat</span></span>
         <span class="pt-mv"><span class="pt-role">${openSeat(ctx.d, p)}</span></span></span>`;
