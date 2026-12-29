@@ -421,7 +421,7 @@ def main():
     def heal_stop_for(leg, last, after, stage, towns):
         """The heal a leg ends at, as a stop on the walk between the route steps `last` and
         `after`, and `after`'s own walk from there, (path, steps), or None where it starts
-        with a flight. `towns`: where the run buys Poké Balls on that walk."""
+        with a flight. `towns`: where the run shops on that walk."""
         hz = leg.get("endsAt")
         site = heal_site(hz) if hz else None
         if not site: return None, None
@@ -491,13 +491,15 @@ def main():
         # [kind, what, map, x, y, walk, flyLanding, pathRuns, species, buried,
         #  renewable, hunt, note, huntHi, teleportLanding, digLanding, boulderPaths,
         #  presses, train, mart]
-        # mart (slot 19): 0, or on a Mart stop (balls.py) [shop name, yen, [[ball name,
+        # mart (slot 19): 0, or on a Mart stop (balls.py) [shop name, yen, [[item name,
         # count, yen], ...], balls more the catches ahead want than the money buys,
         # [the one-chance catch whose balls the buy holds, how often in 100 they are
         # enough, 1 if it is there again after a run (a bird)] or 0, the
-        # section it is in, the pocket money a cut buy leaves, [the bird thrown at with
-        # Ultra Balls first, how many of them are bought here (0: the Poké Balls that follow
-        # them)] or 0] -- one run's Poké Ball buy, made where the walk to the next
+        # section it is in, 1 where the healing items' money is why the balls were cut, [the
+        # bird thrown at with Ultra Balls first, how many of them are bought here (0: the
+        # Poké Balls that follow them)] or 0, [how many of the rows are balls (they come first:
+        # the rest is healing.py's), healing items the money did not reach, rows for the
+        # League alone]] -- one run's shopping list, made where the walk to the next
         # stop passes the shop's town; the stop stands at the shop's door, its walk is that
         # one as far as the door, and the next stop's sets off from there. A flight, Teleport
         # or Dig that walk opens with stays in the next stop's slots: the page shows it first
@@ -541,37 +543,46 @@ def main():
                 [S(s["mart"][0]), s["mart"][1], [[S(b), n, yen] for b, n, yen in s["mart"][2]], s["mart"][3],
                  # the long catch this buy holds the balls of, how often they are enough (balls.sure_of), and if it can be had again
                  [S(s["mart"][4]), round(balls.sure_of(s["mart"][4]) * 100), 1 if s["mart"][4] in balls.BIRDS else 0] if s["mart"][4] else 0, s["mart"][5], s["mart"][6],
-                 [S(s["mart"][7][0]), s["mart"][7][1]] if s["mart"][7] else 0]
+                 [S(s["mart"][7][0]), s["mart"][7][1]] if s["mart"][7] else 0, s["mart"][8]]
                 if s.get("mart") else 0]
 
-    def mart_stops(legs, steps, buys, broke, stage, walks):
-        """Put one run's Poké Ball buys of a section into `legs` (in place), each shop as
-        a stop of its own just before the route step whose walk passes it (balls.plan_run
+    def mart_stops(legs, steps, buys, broke, heals, heal_cut, stage, walks):
+        """Put one run's shopping of a section, its Poké Balls and healing items (`heals`),
+        into `legs` (in place), each shop door as one list and a stop of its own just before
+        the route step whose walk passes it (balls.plan_run
         buys there). Like a Train stop it is no route step: route.json's walk stays, and
         the page's is cut in two at the shop's door (mart_paths.py): the first part is this
         stop's, the rest goes in `walks` {id(route step): (path, steps)}. `steps`: the section's
         route steps, the objects the legs hold.
-        `broke`: the plan's passes the money cut short."""
-        by_step = _c.defaultdict(list)
-        for b in buys: by_step[(b["step"], b["mart"])].append(b)
+        `broke`, `heal_cut`: the plan's passes the money cut short."""
+        # one visit for all the floors of Celadon's Dept. Store: a door, not a counter
+        doors = _c.defaultdict(set)
+        for b in buys + heals: doors[(b["step"], balls.door(b["mart"])[0])].add(b["mart"])
+        by_step = {(i, tuple(sorted(ms))): [b for b in buys if b["step"] == i and b["mart"] in ms]
+                   for (i, _), ms in doors.items()}
         # two shops on one walk are visited in the order it reaches their towns
-        reached = lambda b: (b[0][0], mart_paths.enters(steps[b[0][0]]["path"], balls.door(b[0][1])[0]), b[0][1])
-        for (i, mart), bs in sorted(by_step.items(), key=reached):
-            mp, at = balls.door(mart)
+        reached = lambda b: (b[0][0], mart_paths.enters(steps[b[0][0]]["path"], balls.door(b[0][1][0])[0]), b[0][1])
+        for (i, marts), bs in sorted(by_step.items(), key=reached):
+            mp, at = balls.door(marts[0])
+            hs = [h for h in heals if h["step"] == i and h["mart"] in marts]
+            rows, short = balls.basket(bs, hs), [x for x in broke if x["step"] == i and x["mart"] in marts]
             path, n = walks.get(id(steps[i]), (steps[i]["path"], steps[i]["walk"]))
             to_door, paces, on, more = mart_paths.split(path, (mp, *at), stage) or ([], 0, path, 0)
             walks[id(steps[i])] = on, n + more - paces
-            stop = {"kind": balls.MART, "what": balls.what(bs), "map": mp, "at": at, "walk": paces, "path": to_door,
-                    "mart": [balls.shop_name(mart), sum(b["yen"] for b in bs),
-                             [[balls.NAME[b["ball"]], b["count"], b["yen"]] for b in bs],
-                             sum(x["missing"] for x in broke if (x["step"], x["mart"]) == (i, mart)),
+            stop = {"kind": balls.MART, "what": balls.what(rows), "map": mp, "at": at, "walk": paces, "path": to_door,
+                    "mart": [balls.shop_name(marts), sum(yen for *_, yen in rows), rows,
+                             sum(x["missing"] for x in short),
                              next((b["sure"] for b in bs if b.get("sure")), None), stage,
-                             # the pocket money a cut pass left (balls.POCKET_YEN); 0 where it took everything
-                             max((x["pocket"] for x in broke if (x["step"], x["mart"]) == (i, mart)
-                                  and x["pocket"] >= balls.price(x["ball"])), default=0),
+                             # 1 where a cut pass left a ball's price for the healing items; 0 where it took everything
+                             int(any(x["pocket"] >= balls.price(x["ball"]) for x in short)),
                              # the better balls for the last bird, or Poké Balls to follow them (balls.with_ultras)
                              next(([b["ultras"], b["count"]] for b in bs if b.get("ultras")),
-                                  next(([b["sure"], 0] for b in bs if b.get("backup")), 0))]}
+                                  next(([b["sure"], 0] for b in bs if b.get("backup")), 0)),
+                             # how many of the rows are balls, how many healing items the money cut,
+                             # how many rows are for the League alone
+                             [len({b["ball"] for b in bs}),
+                              sum(x["missing"] for x in heal_cut if x["step"] == i and x["mart"] in marts),
+                              len({h["item"] for h in hs if h.get("league")} - {h["item"] for h in hs if not h.get("league")})]]}
             li, si = next((li, si) for li, stops in enumerate(legs) for si, s in enumerate(stops) if s is steps[i])
             legs[li].insert(si, stop)
 
@@ -643,7 +654,7 @@ def main():
             stops = landed + steps[cursor:end]; cursor = end; landed = []
             after = steps[end] if end < len(steps) else None
             hs, on = heal_stop_for(leg, steps[end - 1] if end else None, after, stage,
-                                   tuple(sorted({balls.door(b["mart"])[0] for b in plan["buys"]
+                                   tuple(sorted({balls.door(b["mart"])[0] for b in plan["buys"] + plan["heals"]
                                                  if b["stage"] == stage and b["step"] == end})))
             # don't synthesize a leg-end heal the route already walks to: the
             # deliberate heals (insert_heal) put a real heal stop at the same
@@ -658,7 +669,7 @@ def main():
                            lambda *a: train_stop(stage, walks, *a), steps, held)
         walk_of = lambda s: walks.get(id(s), (s["path"], s["walk"]))
         mart_stops([stops for _, _, stops in cut], steps, *([x for x in plan[k] if x["stage"] == stage]
-                                                             for k in ("buys", "broke")), stage, walks)
+                                                             for k in ("buys", "broke", "heals", "healCut")), stage, walks)
         for leg, merged, stops in cut:
             # this leg's maps in the order the walk meets them, with the
             # walk itself as polyline runs per map

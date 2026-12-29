@@ -16,6 +16,8 @@ Spend is the run's real purchases:
     They are the run's own (what its party can do to each catch sets the throws) and
     come first: what the plan spends is held back before any TM is placed
     (balls.held_for, `earned`), and the TMs and stones are planned on the rest.
+  - Potions, Antidotes and the like, and the League's own bag (healing.py), on the same
+    Mart stops out of the same purse, held back in the same way.
   - Celadon Dept. Store evolution stones, ¥2100 each (ITEM price in items.json), only
     for the stone evolutions a run fields before the route finds that stone (stones.py;
     Moon Stones are field items, not sold).
@@ -170,7 +172,7 @@ def cash(graph, route, starter, run):
 
 def earned(graph, route, starter, run):
     """[(stage, step, yen)] for celadon.in_hand: what the run is paid, less what its Poké
-    Balls take where they are bought (`held`). The balls come first; the TMs and stones
+    Balls and healing items take where they are bought (`held`). They come first; the TMs and stones
     are placed on the rest."""
     return cash(graph, route, starter, run) + [(st, i, -yen) for st, i, yen in held(graph, route, starter, run)]
 
@@ -209,6 +211,11 @@ def ball_buys(graph, route, starter, run, six=()):
     return ball_plan(graph, route, starter, run, six)["buys"]
 
 
+def item_buys(graph, route, starter, run, six=()):
+    """One run's healing items and League bag (healing.py), as the money buys them."""
+    return ball_plan(graph, route, starter, run, six)["heals"]
+
+
 def income(graph, route, starter, run, six=()):
     """One run's income: the cumulative total by the end of each routed stage, and
     what each kind of payment adds over the whole route."""
@@ -223,6 +230,7 @@ def income(graph, route, starter, run, six=()):
                for k in ("prize", "coin", "missed", "sale")}
     return {"total": total, "byStage": cum, "start": start, **by_kind,
             "balls": sum(b["yen"] for b in buys),
+            "items": sum(b["yen"] for b in item_buys(graph, route, starter, run, six)),
             "plain": sum(kind == "missed" for _, kind, _, _ in paid)}
 
 
@@ -442,10 +450,15 @@ def build(graph, route, avail, sections, core, tm_supply):
         return [{"what": BALLS.NAME[b["ball"]], "kind": "Poké Balls", "ball": b["ball"],
                  "where": BALLS.shop_name(b["mart"]), "stage": b["stage"], "stop": b["step"],
                  "count": b["count"], "yen": b["yen"]} for b in ball_buys(graph, route, starter, run, six)]
+    def item_rows(starter, run, six=()):
+        return [{"what": BALLS.healing.name(b["item"]), "kind": "League items" if b.get("league") else "Healing items",
+                 "item": b["item"], "where": BALLS.shop_name(b["mart"]), "stage": b["stage"], "stop": b["step"],
+                 "count": b["count"], "yen": b["yen"]} for b in item_buys(graph, route, starter, run, six)]
     def with_balls(bill, starter, run, six=()):
-        """The money left at each purchase is the purse's: less the Poké Balls bought by
-        then (place_purchases saw them as money held, at the step each is bought on)."""
-        buys = ball_buys(graph, route, starter, run, six)
+        """The money left at each purchase is the purse's: less the Poké Balls and healing
+        items bought by then (place_purchases saw them as money held, at the step each is
+        bought on)."""
+        buys = ball_buys(graph, route, starter, run, six) + item_buys(graph, route, starter, run, six)
         kept = held(graph, route, starter, run)
         for row in bill[0] + bill[1]:
             for at in row["at"]:
@@ -461,6 +474,10 @@ def build(graph, route, avail, sections, core, tm_supply):
         # shop: `ballBuys` per (mode, starter), `coreBallBuys` per core option
         "ballBuys": {m: {s: ball_rows(s, run) for s, run in per.items()} for m, per in sections.items()},
         "coreBallBuys": {m: {s: [ball_rows(s, o["result"], o["team"]) for o in opts] for s, opts in per.items()}
+                         for m, per in core.items()},
+        # and its healing items (healing.py), in the same two shapes
+        "itemBuys": {m: {s: item_rows(s, run) for s, run in per.items()} for m, per in sections.items()},
+        "coreItemBuys": {m: {s: [item_rows(s, o["result"], o["team"]) for o in opts] for s, opts in per.items()}
                          for m, per in core.items()},
         "coinYen": COIN_YEN,
         "visits": sorted({st for st, _ in celadon.visits(route)}),
