@@ -1623,7 +1623,6 @@ const bestBall = sc => !sc ? null
    Master Ball is never one of them: the guide keeps it for Mewtwo. */
 const catchRows = (d, st) => { const at = st ? secStops(d).indexOf(st) : -1; return ((d && d.cb) || []).filter(c => c[0] === at); };
 const TURN_SECONDS = 5;      // a battle turn (training.SEC_PER_TURN), for a catch's time
-const POCKET_YEN = 1000;     // what a Poké Ball buy for catches that can wait leaves in the purse (balls.POCKET_YEN)
 /* A Mart stop's Ultra Balls for the last bird (stop slot 19's [7]: [the bird, how many] or
    [it, 0] on the Poké Balls that follow them): bought with money no TM or stone needs. */
 const ultrasFor = s => !(s[19] && s[19][7] && s[19][7][1]) ? ""
@@ -1631,7 +1630,32 @@ const ultrasFor = s => !(s[19] && s[19][7] && s[19][7][1]) ? ""
 /* what a bird's buy ([4]: [who, how often in 100 the balls are enough, 1: there again after a
    run]) says for the other times */
 const birdAgain = s => ` If the balls run out, run from ${esc(str(s[19][4][0]))}, buy more and come back: it is there again at full HP.`;
-const onlyUltras = s => !!(s[19][7] && s[19][7][1]) && s[19][2].length === 1;
+const onlyUltras = s => !!(s[19][7] && s[19][7][1]) && s[19][8][0] === 1;
+/* Why a Mart stop's list is what it is, and what its healing items are for. Slot 19's rows
+   ([2]) are the balls first ([8][0] of them), then the healing items (healing.py), the last
+   [8][2] of them for the League alone. [3] balls the money did not reach ([6]: 1 where the
+   healing items' share of it is why), [8][1] healing items it did not. */
+function martWhy(s){
+  const m = s[19], [balls, lacking, league] = m[8], row = b => esc(str(b[0])), bird = m[4] && esc(str(m[4][0]));
+  const bag = m[2].slice(balls, m[2].length - league), kit = m[2].slice(m[2].length - league);
+  const hp = bag.filter(b => /Potion|Water|Soda|Lemonade|Milk/.test(str(b[0]))), cures = bag.filter(b => !hp.includes(b));
+  const more = `The catches up to the next shop may take about ${m[3]} more ball${m[3] === 1 ? "" : "s"}`;
+  return [
+    m[3] ? (m[6] ? `${more}. Those Pokémon can wait, the healing items can't: come back for any you run out on.`
+      : `That is all the money you have here. ${more}, so some may have to wait.`)
+      : balls && !onlyUltras(s) ? "The balls are about what the catches up to the next shop that sells them are expected to take." : "",
+    !bird ? "" : m[3] ? (m[4][2] ? `That may leave you short for ${bird}.${birdAgain(s)}`
+        : `The plan wanted a reserve for ${bird} too: enough to catch it ${m[4][1]} times in 100, not just on an average day.`)
+      : m[4][2] ? `${m[7] ? "With your Ultra Balls, that" : "That"} is enough to catch ${bird} about ${m[4][1]} times in 100.${birdAgain(s)}`
+      : `That counts a reserve for ${bird}: enough${m[7] ? ", after your Ultra Balls," : ""} to catch it ${m[4][1]} times in 100, not just on an average day.`,
+    ultrasFor(s).trim(),
+    bag.length ? "The healing items are for bad luck up to the next shop." : "",
+    hp.length ? `Use a ${row(hp[0])} when the next hit could knock your Pokémon out.` : "",
+    cures.length ? `Use ${cures.map(b => `${/^[AEIOU]/.test(str(b[0])) ? "an" : "a"} ${row(b)}`).join(" or ")} after the battle, on a Pokémon that fights again before the next heal.` : "",
+    lacking ? `${lacking} more healing item${lacking === 1 ? "" : "s"} would be safer, but the money does not reach.` : "",
+    kit.length ? `Keep the ${listOf(kit.map(b => `${row(b)}${b[1] === 1 ? "" : "s"}`))} for the League.` : "",
+  ].filter(Boolean).join(" ");
+}
 const inBattles = n => `about ${n} battle${n === 1 ? "" : "s"} in 100`;
 /* One catch as the player does it: {lead, steps, notes} in plain words, or null. A catch
    with nothing to prepare is `lead` alone; a long one (a bird, a fetched catcher, a
@@ -3975,12 +3999,7 @@ function rtRow(s, n, st, d, sid){
           ${trainAfter(s) ? `<div class="rt-fly">${trainAfter(s)}</div>` : ""}
           <div class="rt-fly">${trainWhere(s) ? `Fastest place you have reached: ${trainWhere(s)}` : "Grind in the first wild grass you reach"}</div>`
         : kind === "mart" && s[19] ? `<span class="note">${esc(str(s[19][0]))}${shopHop(d, s) && `, ${shopHop(d, s)}`} · ${yen(s[19][1])}</span>
-          <div class="rt-fly">${s[19][6] ? `This leaves ${yen(s[19][6])} for Potions and Antidotes: the catches up to the next shop are expected to take about ${s[19][3]} more, and those Pokémon can wait.`
-            : s[19][3] ? `All the money you have here buys: the catches up to the next shop are expected to take about ${s[19][3]} more.`
-            : onlyUltras(s) ? "" : "About what the catches up to the next shop that sells them are expected to take."}${!s[19][4] ? ""
-            : s[19][3] ? ` (${s[19][4][2] ? `That may leave you short for ${esc(str(s[19][4][0]))}.${birdAgain(s)}` : `The plan wanted a reserve for ${esc(str(s[19][4][0]))} too: enough to catch it ${s[19][4][1]} times in 100, not just on an average day.`})`
-            : s[19][4][2] ? ` ${s[19][7] ? "With your Ultra Balls, that" : "That"} is enough to catch ${esc(str(s[19][4][0]))} about ${s[19][4][1]} times in 100.${birdAgain(s)}`
-            : ` That counts a reserve for ${esc(str(s[19][4][0]))}: enough${s[19][7] ? ", after your Ultra Balls," : ""} to catch it ${s[19][4][1]} times in 100, not just on an average day.`}${ultrasFor(s)}</div>`
+          <div class="rt-fly">${martWhy(s)}</div>`
         : kind === "hidden" ? `<span class="note" title="hidden items have no sprite — they're there from the start of the game">invisible — face the pinned tile, press A</span>` : ""}
       ${str(s[12] || "") ? `<div class="stop-note">⚠ ${esc(str(s[12]))}</div>` : ""}
       ${flyFrom && !standInHop(d, s) ? `<div class="rt-fly">✈ Fly ${flyerOf(d, s) ? `with ${esc(flyerOf(d, s))} ` : ""}to ${esc(prettyMap(flyFrom))}, then walk</div>` : ""}
@@ -4743,11 +4762,7 @@ function playDesc(ctx, row){
   }
   if (kind === "mart" && st[19])
     return `${walk ? `Walk ${walk} steps to` : "Go into"} the <b>${esc(str(st[19][0]))}</b> (the pin is its door) and buy ${listOf(st[19][2].map(b =>
-      `<b>${b[1]} ${esc(str(b[0]))}${b[1] === 1 ? "" : "s"}</b>`))} for ${yen(st[19][1])}. ${st[19][6]
-      ? `That leaves you ${yen(st[19][6])} for Potions and Antidotes. The catches up to the next shop are expected to take about ${st[19][3]} more balls than this: a Pokémon you run out on is found again any day, so come back for it later.`
-      : st[19][3]
-      ? `That is all the money you have here: the catches up to the next shop are expected to take about ${st[19][3]} more, so some may have to wait.`
-      : onlyUltras(st) ? "" : "That covers what your party's catches are expected to throw up to the next shop that sells them."}${ultrasFor(st)}${nextBit}`;
+      `<b>${b[1]} ${esc(str(b[0]))}${b[1] === 1 ? "" : "s"}</b>`))} for ${yen(st[19][1])}. ${martWhy(st)}${nextBit}`;
   if (kind === "heal")
     return `Step inside and heal at the counter — HP and PP fully restore, and
       every fight plan after this point budgets from full bars.${nextBit}`;
@@ -6341,28 +6356,32 @@ function buyText(d, st, sid, trip){
     n ? `${later ? `Save ${paid.length ? "the rest" : "it"} for later and skip` : "Skip"} ${n}${
       paid.length ? " more" : ""} planned purchase${n > 1 ? "s" : ""} (see the Money tab).` : ""].filter(Boolean).join(" ");
 }
-/* This run's Poké Balls (balls.py: the throws follow what its own party can do to each
-   catch): bought at the marts on the way, before the TMs and stones (which are planned on the rest). Each
-   purchase's money left (economy.py) already has the balls bought by then taken off. */
+/* This run's shopping on the way: Poké Balls (balls.py: the throws follow what its own party
+   can do to each catch) and healing items (healing.py), bought at the marts before the TMs and
+   stones (which are planned on the rest). Each purchase's money left (economy.py) already has
+   what was bought by then taken off. */
 const ballBuys = () => runEcon("ballBuys", "coreBallBuys") || [];
+const itemBuys = () => runEcon("itemBuys", "coreItemBuys") || [];
+const sumOf = (rows, k) => rows.reduce((a, x) => a + x[k], 0);
 function ballsNote(){
-  const b = ballBuys(); if (!b.length) return "";
-  const n = b.reduce((a, x) => a + x.count, 0), cost = b.reduce((a, x) => a + x.yen, 0);
-  return `<div class="money-note"><b>Poké Balls come first.</b> The guide buys ${n} balls for ${yen(cost)} at the
-    marts on the way: what each catch is expected to throw after what your party can do to weaken it. That money
+  const b = ballBuys(), h = itemBuys(), kit = h.filter(x => x.kind === "League items"); if (!b.length && !h.length) return "";
+  return `<div class="money-note"><b>Poké Balls and healing items come first.</b> The guide buys ${sumOf(b, "count")} balls for ${yen(sumOf(b, "yen"))} and
+    ${sumOf(h, "count")} healing items for ${yen(sumOf(h, "yen"))} at the marts on the way${kit.length ? ` (${yen(sumOf(kit, "yen"))} of that is for the League)` : ""}. The balls are what each catch is expected
+    to throw after what your party can do to weaken it. The healing items are what your battles may need from one shop
+    to the next when luck is bad, after the ones you pick up on the way. That money
     is set aside before the TMs and stones, which are planned on what is left. Early on the money in hand may not
-    reach: a buy for a Pokémon you can find again any day leaves you ${yen(POCKET_YEN)} for Potions and Antidotes, and the catch's stop says where the balls may run out. Poké Balls are the cheapest way to make any catch
+    reach. Then a catch you can't make again comes first, healing items next, and balls for a Pokémon you can find again any day last. The catch's stop says where the balls may run out. Poké Balls are the cheapest way to make any catch
     (an Ultra Ball costs six times as much, and works two to three times as well), so they are what the guide buys wherever the shop on the way sells them.${
     b.some(x => x.ball === "Ultra") ? ` The Ultra Balls are for Moltres, the last bird: they save time there, and are bought with money that no TM or stone needs.` : ""} The Master Ball
-    stays in the bag for Mewtwo. Each purchase is a <b>Buy</b> stop in Step by step.</div>`;
+    stays in the bag for Mewtwo. Each shop visit is one <b>Buy</b> stop in Step by step.</div>`;
 }
 function ballsTable(){
-  const b = ballBuys(); if (!b.length) return "";
+  const b = [...ballBuys(), ...itemBuys()].sort((x, y) => x.stage - y.stage || x.stop - y.stop); if (!b.length) return "";
   const rows = b.map(x => `<tr><td><b>${esc(x.what)}</b> <span class="num">×${x.count}</span>
-      <span class="coins">${esc(x.where)} · section ${x.stage}. ${esc(stageName(x.stage))}</span></td>
+      <span class="coins">${esc(x.where)} · section ${x.stage}. ${esc(stageName(x.stage))}${x.kind === "League items" ? " · for the League" : ""}</span></td>
     <td class="r">${yen(x.yen)}</td></tr>`).join("");
   return `<div class="ctab-wrap"><table class="ctab money-tab">
-    <thead><tr><th>Poké Balls</th><th class="r">Cost</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+    <thead><tr><th>Poké Balls and healing items</th><th class="r">Cost</th></tr></thead><tbody>${rows}</tbody></table></div>`;
 }
 function renderMoney(){
   const el = document.getElementById("moneyPanel");
@@ -6373,8 +6392,8 @@ function renderMoney(){
   const earnedBefore = st => cum[routed.filter(x => x < st).pop()] ?? inc.start;
   const purchases = runPurchases(), wanted = purchases.filter(p => !p.optional);
   const planned = wanted.reduce((a, p) => a + p.yen, 0);
-  // the income curve leaves the ball buys out (economy.income), so take off the ones made by then
-  const ballsBefore = st => ballBuys().reduce((a, b) => a + (b.stage < st ? b.yen : 0), 0);
+  // the income curve leaves these buys out (economy.income), so take off the ones made by then
+  const ballsBefore = st => [...ballBuys(), ...itemBuys()].reduce((a, b) => a + (b.stage < st ? b.yen : 0), 0);
   const gcOpen = earnedBefore(ECON.gcStage) - ballsBefore(ECON.gcStage), lastStage = routed[routed.length - 1];
   const bought = purchases.filter(p => p.can), copies = ps => ps.reduce((a, p) => a + p.count, 0);
   const spent = bought.reduce((a, p) => a + p.yen, 0), skips = copies(wanted) - copies(bought);
@@ -6431,7 +6450,7 @@ function renderMoney(){
       ${rows}</table></div>
     ${ballsTable()}
     <p class="foot">The money left is what you have earned by the time you are in Celadon, less what you bought,
-      Poké Balls included. Medicine and small fees aren't counted. A stone is billed only if a party needs it before
+      Poké Balls and healing items included. Small fees aren't counted. A stone is billed only if a party needs it before
       the route finds one. Evolutions only for the Pokédex use the stones you find, unless the guide
       says to buy one.</p>
     <p class="foot">Income is the ${yen(inc.start)} you start with, ${yen(inc.prize)} in normal prizes,

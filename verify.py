@@ -5,7 +5,7 @@ These encode the legality rules that are easy to break silently:
 LeafGreen-only availability, one Pokemon per evolution line, one per
 thing the game hands you once, and no other-starter Pokemon in a run.
 """
-import json, math, os, sys, collections, re, types
+import functools, json, math, os, sys, collections, re, types
 import engine as E
 import progression as P
 # the evolution-timing plan (evo_timing.py) shapes availability and move pools
@@ -2961,7 +2961,7 @@ _price = {E.ITEMS[i]["name"]: (E.ITEMS[i]["price"], 0) for i in _SHOP}
 for _r in _TM.extract().values():
     _c = next((s["cost"] for s in _r["sources"] if s["kind"] == "Game Corner"), 0)
     _price[_r["name"]] = (_c * EC.COIN_YEN if _c else E.ITEMS[_r["item"]]["price"], _c)
-_place_bad, _order_bad = [], []
+_place_bad, _order_bad, _queues = [], [], {}
 for _k, _run in secs.items():
     _mode = _k.split("/")
     _pick = lambda e, a, b: (e[b][_mode[1]][_mode[2]][int(_mode[0][4:])] if _k.startswith("core")
@@ -3004,15 +3004,14 @@ for _k, _run in secs.items():
                 _place_bad.append((_k, _b["what"], "stop", _s, _stop))
     # What the run has in hand for a TM or stone, worked out here and not taken from the
     # rule under test (economy.earned): what it is paid (economy.cash) less the Poké
-    # Balls the Money tab lists by then (economy.json's own ball rows, each replayed
-    # against the purse and the bag further down). A ball buy is made on the walk to its
+    # Balls and healing items the Money tab lists by then (economy.json's own rows, each
+    # replayed against the purse and the bag further down). Such a buy is made on the walk to its
     # step, so it is gone from the money of that step's own shop visit.
     _paid_in = EC.cash(graph, _routej, _k.split("/")[-1], _run)
-    _ball_rows = [(b["stage"], b["stop"], b["yen"]) for b in _pick(_econ_raw, "ballBuys", "coreBallBuys")]
-    _earned = _paid_in + [(s, i, -y) for s, i, y in _ball_rows]
-    def _purse(pt): return sum(y for s, i, y in _earned if (s, i) < pt)
+    _ball_rows = [(b["stage"], b["stop"], b["yen"]) for keys in (("ballBuys", "coreBallBuys"), ("itemBuys", "coreItemBuys"))
+                  for b in _pick(_econ_raw, *keys)]
     _bought = [(pt, yen) for pt, _, yen, can, _ in _lines if can == 1]
-    # the Poké Balls the Money tab has the run buy by then are out of the same purse
+    # the Poké Balls and healing items the Money tab has the run buy by then are out of the same purse
     _balls_by = lambda pt: sum(y for s, i, y in _ball_rows if (s, i) <= pt)
     _left_at = {pt: sum(y for s, i, y in _paid_in if (s, i) < pt) - sum(y for q, y in _bought if q <= pt) - _balls_by(pt)
                 for pt in {l[0] for l in _lines}}
@@ -3025,22 +3024,9 @@ for _k, _run in secs.items():
             if -_neg != _now or _now < 0: _place_bad.append((_k, _pt, "money left", -_neg, _now))
     for _pt, _neg, _, _can, _b in _lines:
         if _can != 1 and -_neg != _left_at[_pt]: _place_bad.append((_k, _pt, "a skipped copy takes money"))
-    # The money goes by worth: stones, the chosen six, then the move used most. So a copy is
-    # skipped only if it doesn't fit beside the ones worth more, wherever they are bought.
-    _ahead = []
-    for _, _, _, _unit, _pt, _can, _opts, _what in sorted(_queue, key=lambda q: q[:3]):
-        if _can == 1: _ahead.append((_pt, _unit))
-        elif _can == 0 and any(min([_purse(q) - sum(y for a, y in _ahead if a <= q)
-                                    for q in [p, *(a for a, _ in _ahead if a > p)]]
-                                   # and the money held for a trade's catch at or after it stays there
-                                   + [sum(y for s, i, y in _earned if (s, i) < h or (s, i) == h and y < 0)
-                                      - sum(y for a, y in _ahead if a <= h)
-                                      for h in {(s, i) for s, i, y in _earned if y < 0} if h >= p]) >= _unit for p in _opts):
-            _order_bad.append((_k, _what, _pt, "skipped for a copy worth less"))
+    _queues[_k] = _queue                 # who gets the money first: below, with the ball plans
 check("every Celadon purchase is listed at the route's last visit before it is needed, or on a marked trip",
       len(_in_city) > 0 and not _place_bad, str(_place_bad[:4]))
-check("no purchase is skipped while the money goes to one worth less",
-      not _order_bad, f"{len(_order_bad)} {_order_bad[:4]}")
 check("the Money tab names every section the route is in Celadon",
       _econ["visits"] == sorted({s for s, _ in _in_city}), str(_econ["visits"]))
 
@@ -3052,7 +3038,8 @@ check("the Money tab names every section the route is in Celadon",
 # route order against what the run is paid, never take it below zero. The balls come
 # first: every planned catch is funded before any TM or stone (economy.held is the plan's
 # own buys, taken out of `earned`), so a ball buy is cut (`broke`) only where the run had
-# not the price of one ball more in hand, TMs or no TMs. A catch runs the bag short only
+# not the price of one ball more in hand, over what the healing items bought at that stop
+# cost (healing.py), TMs or no TMs. A catch runs the bag short only
 # where no shop selling its ball has opened since the game began, or the last pass of
 # one was cut that way: a run is not left short where a mart was open and it had money.
 import balls as _BALLS
@@ -3067,19 +3054,20 @@ _order = sorted(_stops)
 _bad_buy, _late_short, _ball_debt, _bag_bad, _master_bad, _dominated = [], [], [], [], [], []
 SHORT_UNTIL = 5              # Mt. Moon: the last section a run is too poor for its balls in
 _spare_seen = 0              # found balls named on a one-chance catch
-_pocket_seen = 0             # passes cut with a ball's price in hand: the pocket money kept
+_pocket_seen = 0             # passes cut with a ball's price in hand: the healing items' money kept
 _short_seen = collections.Counter()      # short catches: {False: after a pass that was cut, True: before any shop}
 _without = {}                            # run -> (its plan without Moltres's Ultra Balls, the TMs and stones it buys)
 _mix_bag = {}                            # run -> the bag as the catch thrown at with Ultra and Poké Balls begins
 _bag_before = {}                         # (run, stage, step, species, nth) -> the named ball in the bag as the catch begins
-_ballbuys = _per_run("ballBuys", "coreBallBuys")
+_ballbuys, _itembuys = _per_run("ballBuys", "coreBallBuys"), _per_run("itemBuys", "coreItemBuys")
 # economy.json itself: the page's copy has each purchase at a stop of the walk, not a route step
 def _raw_run(runs, core):
     out = {f"{m}/{s}": x for m, per in _econ_raw.get(runs, {}).items() for s, x in per.items()}
     out.update({f"core{i}/{m}/{s}": x for m, per in _econ_raw.get(core, {}).items()
                 for s, opts in per.items() for i, x in enumerate(opts)})
     return out
-_shop_rows = {keys: _raw_run(*keys) for keys in (("tmBuys", "coreBuys"), ("stoneBuys", "coreStoneBuys"), ("ballBuys", "coreBallBuys"))}
+_shop_rows = {keys: _raw_run(*keys) for keys in (("tmBuys", "coreBuys"), ("stoneBuys", "coreStoneBuys"), ("ballBuys", "coreBallBuys"), ("itemBuys", "coreItemBuys"))}
+_ON_THE_WAY = ("ballBuys", "itemBuys")   # bought at a Mart stop, where the others are placed by economy.place_purchases
 def _purse_low(cash, spends):
     """The lowest the money gets: `cash` and `spends` are [(stage, step, yen)]; what is
     spent at a point is paid from what was earned before it (celadon.in_hand)."""
@@ -3095,14 +3083,16 @@ def _purse_low(cash, spends):
 # after Lostelle (TwoIsland_EventScript_SetShopStateAfterLostelleRescue).
 _PF = os.environ.get("LGMAX_POKEFIRERED", os.path.expanduser("~/pokefirered"))
 _BALL_ITEMS = {"ITEM_POKE_BALL": "Poke", "ITEM_GREAT_BALL": "Great", "ITEM_ULTRA_BALL": "Ultra"}
-def _shop_lists(mart):
-    """[{balls}] of every list a map's clerks open, in the script's order."""
+@functools.lru_cache(maxsize=None)
+def _shop_items(mart):
+    """[{ITEM_*}] of every list a map's clerks open, in the script's order."""
     src = open(f"{_PF}/data/maps/{mart}/scripts.inc").read()
     out = []
     for label in dict.fromkeys(re.findall(r"^\s*pokemart (\w+)", src, re.M)):
         body = re.split(r"^\w+::?", src.split(f"{label}::", 1)[1], maxsplit=1, flags=re.M)[0]
-        out.append({_BALL_ITEMS[i] for i in re.findall(r"\.2byte (ITEM_\w+)", body) if i in _BALL_ITEMS})
+        out.append(set(re.findall(r"\.2byte (ITEM_\w+)", body)))
     return out
+def _shop_lists(mart): return [{_BALL_ITEMS[i] for i in items if i in _BALL_ITEMS} for items in _shop_items(mart)]
 _BALL_YEN = {_BALL_ITEMS[i["itemId"]]: i["price"] for i in json.load(open(f"{_PF}/src/data/items.json"))["items"] if i.get("itemId") in _BALL_ITEMS}
 def _shop_town(mart):
     """The outdoor map its door leads out to (a floor of Celadon's store through its 1F)."""
@@ -3135,33 +3125,57 @@ for _k, _plan in _ball_plans.items():
     if [(b["stage"], b["stop"], b["ball"], b["count"], b["yen"]) for b in _ballbuys.get(_k, [])] != \
             [(b["stage"], b["step"], b["ball"], b["count"], b["yen"]) for b in _plan["buys"]]:
         _bad_buy.append((_k, "the Money tab's buys are not the plan's"))
+    if [(b["stage"], b["stop"], b["item"], b["count"], b["yen"], b["kind"]) for b in _itembuys.get(_k, [])] != \
+            [(b["stage"], b["step"], b["item"], b["count"], b["yen"], "League items" if b.get("league") else "Healing items") for b in _plan["heals"]]:
+        _bad_buy.append((_k, "the Money tab's healing items are not the plan's"))
     _cash = EC.cash(graph, _routej, _k.split("/")[-1], secs[_k])
     # every purchase the Money tab bills the run, where it says it is made
-    _spends = [(x[0], x[1], x[2] * b.get("unitYen", b["yen"])) for keys, rows in _shop_rows.items() if keys[0] != "ballBuys"
+    _spends = [(x[0], x[1], x[2] * b.get("unitYen", b["yen"])) for keys, rows in _shop_rows.items() if keys[0] not in _ON_THE_WAY
                for b in rows.get(_k, []) for x in b["at"] if x[-1] == EC.BUY]
-    _spends += [(b["stage"], b["stop"], b["yen"]) for b in _shop_rows[("ballBuys", "coreBallBuys")].get(_k, [])]
+    _spends += [(b["stage"], b["stop"], b["yen"]) for keys, rows in _shop_rows.items() if keys[0] in _ON_THE_WAY for b in rows.get(_k, [])]
     if _purse_low(_cash, _spends) < 0: _ball_debt.append((_k, _purse_low(_cash, _spends)))
-    # a pass is cut only with less than one ball's price in hand over the pocket money
-    # (balls.POCKET_YEN, which a catch that must be made does not keep: the guard on the
-    # short catches below): all the run was paid before that step, less the balls bought
-    # by then (and nothing else: balls come first)
+    # a pass is cut only with less than one ball's price in hand over what that stop's
+    # healing items cost, bought or not (which a catch that must be made does not leave them:
+    # the guard on the short catches below): all the run was paid before that step, less the
+    # balls bought by then and the healing items bought before it (nothing else: both come
+    # before the TMs)
     def _hand_at(pt, _cash=_cash, _plan=_plan):
-        return sum(y for st, i, y in _cash if (st, i) < pt) - sum(b["yen"] for b in _plan["buys"] if (b["stage"], b["step"]) <= pt)
+        return sum(y for st, i, y in _cash if (st, i) < pt) - sum(b["yen"] for b in _plan["buys"] if (b["stage"], b["step"]) <= pt) \
+            - sum(b["yen"] for b in _plan["heals"] if (b["stage"], b["step"]) < pt)
+    def _kept_for_items(pt, _plan=_plan):
+        return sum(b["yen"] for b in _plan["heals"] if (b["stage"], b["step"]) == pt) \
+            + sum(b["missing"] * E.ITEMS[b["item"]]["price"] for b in _plan["healCut"] if (b["stage"], b["step"]) == pt)
     for _x in _plan["broke"]:
         _pt = (_x["stage"], _x["step"])
-        if _hand_at(_pt) >= _BALLS.price(_x["ball"]) + _BALLS.POCKET_YEN or _x["pocket"] != _hand_at(_pt):
+        if _hand_at(_pt) >= _BALLS.price(_x["ball"]) + _kept_for_items(_pt) or _x["pocket"] != _hand_at(_pt):
             _bad_buy.append((_k, *_pt, _x["ball"], f"cut with {_hand_at(_pt)} yen in hand"))
         _pocket_seen += _hand_at(_pt) >= _BALLS.price(_x["ball"])
     # what the plan spends is what the TMs are planned around: held where it is bought
     _kept = collections.Counter()
-    for _b in _plan["buys"]: _kept[(_b["stage"], _b["step"])] += _b["yen"]
+    for _b in _plan["buys"] + _plan["heals"]: _kept[(_b["stage"], _b["step"])] += _b["yen"]
     # (the TMs' plan holds the Poké-Ball-only plan's buys: the Ultra Balls for the last bird
     # come out of what the TMs leave, and never go into it. The guard on them is below)
     _mix_c = next((c for c in _plan["catches"] if c.get("mix")), None)
     if _mix_c: _kept = collections.Counter()
     # (both worked out here, while this run's plan is still kept: balls.KEPT_PLANS)
     if _mix_c: _without[_k] = _BALLS.plan(_routej, secs[_k], _cash), EC.purchases(graph, _routej, _k.split("/")[-1], secs[_k], CORE_TEAMS.get(_k, ()))
-    for _b in _without[_k][0]["buys"] if _mix_c else (): _kept[(_b["stage"], _b["step"])] += _b["yen"]
+    for _b in _without[_k][0]["buys"] + _without[_k][0]["heals"] if _mix_c else (): _kept[(_b["stage"], _b["step"])] += _b["yen"]
+    # The money goes by worth: stones, the chosen six, then the move used most. So a copy is
+    # skipped only if it doesn't fit beside the ones worth more, wherever they are bought.
+    # The purse is the one the TMs are placed on: what the run is paid less the buys above,
+    # without the Ultra Balls, which take what the TMs leave (and change the Poké Balls bought).
+    _earned = _cash + [(s, i, -y) for (s, i), y in _kept.items()]
+    def _purse(pt, _earned=_earned): return sum(y for s, i, y in _earned if (s, i) < pt)
+    _ahead = []
+    for _, _, _, _unit, _pt, _can, _opts, _what in sorted(_queues[_k], key=lambda q: q[:3]):
+        if _can == 1: _ahead.append((_pt, _unit))
+        elif _can == 0 and any(min([_purse(q) - sum(y for a, y in _ahead if a <= q)
+                                    for q in [p, *(a for a, _ in _ahead if a > p)]]
+                                   # and the money held for a trade's catch at or after it stays there
+                                   + [sum(y for s, i, y in _earned if (s, i) < h or (s, i) == h and y < 0)
+                                      - sum(y for a, y in _ahead if a <= h)
+                                      for h in {(s, i) for s, i, y in _earned if y < 0} if h >= p]) >= _unit for p in _opts):
+            _order_bad.append((_k, _what, _pt, "skipped for a copy worth less"))
     if EC.held(graph, _routej, _k.split("/")[-1], secs[_k]) != [(st, i, y) for (st, i), y in sorted(_kept.items())] \
             or sum(y for *_, y in EC.earned(graph, _routej, _k.split("/")[-1], secs[_k])) != sum(y for *_, y in _cash) - sum(_kept.values()):
         _bad_buy.append((_k, "the money held is not the plan's buys"))
@@ -3169,22 +3183,22 @@ for _k, _plan in _ball_plans.items():
         # The last pass, up to the catch, of a shop the plan dealt with for the ball it
         # chose for this catch (`want`: what is thrown may be a better one the bag picked
         # up) or a better one. One thing excuses the shortfall: that pass was cut for that
-        # very ball, with less than its price in hand: over the pocket money for a catch
-        # that can be made any day (balls.POCKET_YEN), and with nothing kept for one that
-        # cannot (`must`: a one-chance battle, or the one a later catch's plan fetches). A cut of another, dearer
-        # ball does not: a Poké Ball catch is not short because the money did not reach a
-        # Great Ball.
+        # very ball, with less than its price in hand: over the healing items' money for a
+        # catch that can be made any day, and with nothing kept for one that
+        # cannot (`must`: a one-chance battle, the one a later catch's plan fetches, or
+        # one a trade asks for). A cut of another, dearer ball does not: a Poké Ball catch is
+        # not short because the money did not reach a Great Ball.
         _last = max(((x["stage"], x["step"], kind, x["ball"]) for kind, xs in (("buy", _plan["buys"]), ("cut", _plan["broke"]))
                      for x in xs if x["ball"] in _BALLS.BETTER[_c["want"]]
                      and (x["stage"], x["step"]) <= (_c["stage"], _c["step"])), default=None)
         _short_seen[_last is None] += 1
         _is_must = any(c["missing"] and (c["stage"], c["step"], c["species"]) == (_c["stage"], _c["step"], _c["species"])
-                       and (c.get("once") or c.get("feeds")) for c in _plan["catches"])
+                       and (c.get("once") or c.get("feeds") or c.get("trade")) for c in _plan["catches"])
         # past Mt. Moon the run has the money: nothing later is short at all
         if _c["stage"] > SHORT_UNTIL: _late_short.append((_k, _c["stage"], _c["step"], _c["species"], _c["missing"], f"short after section {SHORT_UNTIL}"))
         if bool(_c.get("must")) != _is_must: _late_short.append((_k, _c["stage"], _c["step"], _c["species"], "must"))
         if _last and (_last[2] != "cut" or _last[3] != _c["want"] or _hand_at(_last[:2]) >= _BALLS.price(_c["want"])
-                      + (0 if _is_must else _BALLS.POCKET_YEN)):
+                      + (0 if _is_must else _kept_for_items(_last[:2]))):
             _late_short.append((_k, _c["stage"], _c["step"], _c["species"], _c["ball"], _last))
     # and the bag is short by no more than the money cut: after each pass that was cut,
     # the throws the catches miss up to the next pass that sells that ball are within what
@@ -3267,20 +3281,134 @@ for _k, _plan in _ball_plans.items():
     if collections.Counter((c["stage"], c["step"], c["species"]) for c in _plan["catches"] if c["missing"]) != \
             collections.Counter((c["stage"], c["step"], c["species"]) for c in _plan["short"]):
         _bag_bad.append((_k, "the short catches are not the ones that miss throws"))
-check("the page names the pocket money the ball plan keeps",
-      [str(_BALLS.POCKET_YEN)] == re.findall(r"const POCKET_YEN = (\d+);", open(os.path.join(
-          os.path.dirname(os.path.abspath(__file__)), "app_template.html")).read()),
-      str(_BALLS.POCKET_YEN))
+# Healing items (healing.py): on the same stops, out of the same purse (the guards above).
+# Here: each is sold at a shop the walk passes, by then, at its price; and the bag, walked
+# again with the route's own pickups, the plan's buys and dice of its own, is enough and no
+# more. From each shop on, up to the next that sells the kind, it lacks a Potion of
+# that shop that would help, or a cure, in no more than 1 - SURE of the plays (where the money reached), and the
+# last one bought is used in no fewer; the same for the League's own bag, over what the walk
+# leaves. A pickup counted twice, a shop passed by or a buy too many shows in either.
+import healing as _HEAL
+HEAL_PLAYS = 300
+# two samples of 300 plays, at 15 in 100, differ by 3 in 100 (one sigma); the runs have about
+# a thousand such numbers
+HEAL_MARGIN = 0.1
+_MEDICINE = {E.ITEMS[i]["name"]: i for i in (*_HEAL.HP, *_HEAL.CURES, *_HEAL.REVIVES, *_HEAL.X_ITEMS)}
+_league_first = next((q for q in _order if _stops[q]["kind"] == "trainer" and q[0] == 32), (10 ** 6, 0))
+def _items_at(pt):
+    """{item: shop} a stop's walk passes a shop for, by the shops' own scripts."""
+    maps = {p[0] for p in _stops[pt]["path"]} | {_stops[pt]["map"]}
+    before = [_stops[q]["what"] for q in _order if q < pt]
+    out = {}
+    for mart in sorted(_BALLS.drugstores()):
+        if not {mart, _shop_town(mart)} & maps: continue
+        lists = _shop_items(mart)
+        if mart == "ViridianCity_Mart" and not any(w.startswith("Deliver the Parcel") for w in before): continue
+        # Two Island: one more list each time the story moves on; the third waits for the League
+        if mart == "TwoIsland": lists = [lists[1 if any("Lostelle" in w for w in before) else 0]]
+        for i in set().union(*lists): out.setdefault(i, mart)
+    return out
+_items_sold = {pt: _items_at(pt) for pt in _order}
+_kinds = {i: ("hp",) if i in _HEAL.HP and i not in _HEAL.CURES else tuple(sorted(_HEAL.CURES[i]))
+          for i in (*_HEAL.HP, *_HEAL.CURES) if not (i in _HEAL.HP and i in _HEAL.CURES)}
+def _bag_plays(label):
+    """One run's bag, HEAL_PLAYS times: ([(stop, kind or item, bought, share of plays short
+    of the kind, share that use the last one)], [(League item, bought, short, uses the last)])."""
+    run, plan = secs[label], _ball_plans[label]
+    states = _BALLS._setting_of(_routej, run)[2]["states"]
+    acts = _HEAL.script(_routej, run, _BALLS.hand(_routej, run), states)
+    bought = collections.defaultdict(dict)
+    for b in plan["heals"]:
+        if not b.get("league"): bought[(b["stage"], b["step"])][b["item"]] = b["count"]
+    cut = {(b["stage"], b["step"], b["item"]) for b in plan["healCut"]}
+    seen_at, opens, tops, peaks = {}, [], {}, []
+    for pt, e in zip(_order, acts):
+        new = {c for i in _items_sold[pt] for c in _kinds.get(i, ())}
+        new = {c for c in new if seen_at.get(c, -1) < pt[0]}
+        for c in new: seen_at[c] = pt[0]
+        # what it bought there of each kind; None: the bag it comes with is to be enough
+        opens.append({c: next((i for i in _items_sold[pt] if c in _kinds.get(i, ()) and i in bought[pt]), None) for c in sorted(new)})
+        for d in [*(d for _, met in e["wild"] for _, d in met), *(d for d, _ in e["catch"]), *e["duels"]]: tops[d.root] = d.max
+        peaks.append(dict(tops))
+    short, last, plays = collections.Counter(), collections.Counter(), []
+    kit = ((run.get("32") or run.get(32) or {}).get("leagueKit") or {}).get("items") or {}
+    for n in range(HEAL_PLAYS):
+        t, sold = _HEAL._Trial(1_000_000 + n), {}
+        ran_out, used_up = set(), set()
+        for k, pt in enumerate(_order):
+            for i, x in bought[pt].items(): t.bag[i] += x
+            sold.update({c: (pt, i) for c, i in opens[k].items()})
+            s = _stops[pt]
+            i = _MEDICINE.get(s["what"]) if s["kind"] in ("item", "hidden") else _HEAL.GIFTS.get(s["what"])
+            if i: t.bag[i] += 1
+            lacked, t.gap = t.lacked.copy(), _HEAL.FULL
+            t.stop(k, acts[k], peaks[k])
+            # (a hit no Potion of that shop makes up for is not the bag's fault)
+            if "hp" in sold and t.gap >= max(_HEAL.HP.get(i, 0) for i in _items_sold[sold["hp"][0]]): t.lacked["hp"] = lacked["hp"]
+            ran_out |= {(sold[c][0], c) for c in t.lacked - lacked if c in sold}
+            used_up |= {x for x in sold.values() if x[1] and t.bag[x[1]] <= 0}
+        short.update(ran_out); last.update(used_up); plays.append(t.bag)
+    # (a pass is one row a kind, and one a thing bought; none where the money cut it)
+    rows = [(pt, i, bought[pt].get(i, 0), short[pt, i] / HEAL_PLAYS, last[pt, i] / HEAL_PLAYS)
+            for pt, got in zip(_order, opens) for i in sorted({*got, *got.values()} - {None}) if not any(x[:2] == pt for x in cut)]
+    own = {b["item"]: b["count"] for b in plan["heals"] if b.get("league")}
+    # what the kit still wants once these are in the bag, a larger Potion standing in for a
+    # smaller and a Max Revive for a Revive: [Potions, and each other thing]
+    kind = lambda i: "a Potion" if i in _HEAL.HP else i
+    def lacking(buys):
+        out = collections.Counter()
+        for bag in plays:
+            have, miss = bag + collections.Counter(buys), set()
+            for nm, x in sorted(kit.items(), key=lambda q: -_HEAL.HP.get(_MEDICINE[q[0]], 0)):
+                want = _MEDICINE[nm]
+                fits = sorted((i for i in have if i in _HEAL.HP and _HEAL.HP[i] >= _HEAL.HP[want]), key=lambda i: _HEAL.HP[i]) \
+                    if want in _HEAL.HP else ["ITEM_REVIVE", "ITEM_MAX_REVIVE"] if want == "ITEM_REVIVE" else [want]
+                for _ in range(math.ceil(x)):
+                    i = next((i for i in fits if have[i] > 0), None)
+                    if i: have[i] -= 1
+                    else: miss.add(kind(want))
+            out.update(miss)
+        return {i: n / len(plays) for i, n in out.items()}
+    left = lacking(own)
+    return rows, [(i, own.get(i, 0), left.get(kind(i), 0), lacking({**own, i: own[i] - 1}).get(kind(i), 0) if own.get(i) else 1)
+                  for i in sorted(set(own) | {k for k in left if k not in map(kind, own)})]
+_heal_bad, _heal_rows = [], 0
+_bag_seen = dict(zip(_ball_plans, _POOL.fan_out(_bag_plays, _ball_plans)))
+for _k, _plan in _ball_plans.items():
+    for _b in _plan["heals"]:
+        _pt = (_b["stage"], _b["step"])
+        if _items_sold[_pt].get(_b["item"]) is None or _b["item"] not in set().union(*_shop_items(_b["mart"])) \
+                or not {_b["mart"], _shop_town(_b["mart"])} & ({p[0] for p in _stops[_pt]["path"]} | {_stops[_pt]["map"]}) \
+                or _b["count"] < 1 or _b["yen"] != _b["count"] * E.ITEMS[_b["item"]]["price"]:
+            _heal_bad.append((_k, *_pt, _b["mart"], _b["item"], "not sold there then"))
+        if _b.get("league"):
+            # the last visit: the stops on from there that still pass such a shop, and no more
+            _later = [q for q in _order if _pt < q < _league_first]
+            _sells_on = [any(i in _items_sold[q] for i in _HEAL.as_good(_b["item"])) for q in _later]
+            if any(_sells_on[(_sells_on + [False]).index(False):]): _heal_bad.append((_k, *_pt, _b["item"], "sold later too, or one as good"))
+    _rows, _own = _bag_seen[_k]
+    _heal_rows += len(_rows)
+    for _pt, _i, _n, _out, _all in _rows:
+        if _out > 1 - _HEAL.SURE + HEAL_MARGIN: _heal_bad.append((_k, *_pt, _i, f"{_n} bought, short in {_out:.2f}"))
+        if _n and _all < 1 - _HEAL.SURE - HEAL_MARGIN: _heal_bad.append((_k, *_pt, _i, f"{_n} bought, the last used in {_all:.2f}"))
+    for _i, _n, _out, _all in _own:
+        if _out > 1 - _HEAL.SURE + HEAL_MARGIN: _heal_bad.append((_k, "League", _i, f"{_n} bought, short in {_out:.2f}"))
+        if _n and _all < 1 - _HEAL.SURE - HEAL_MARGIN: _heal_bad.append((_k, "League", _i, f"{_n} bought, the last needed in {_all:.2f}"))
+check("the healing items bought are sold there then, at their price, and with the pickups are enough from shop to shop and for the League, with none to spare",
+      all(_p["heals"] for _p in _ball_plans.values()) and _heal_rows > 0 and not _heal_bad,
+      f"{_heal_rows} shop passes, {sum(b['yen'] for p in _ball_plans.values() for b in p['heals'])} yen over {len(_ball_plans)} runs; {len(_heal_bad)}: {_heal_bad[:6]}")
+check("no purchase is skipped while the money goes to one worth less",
+      not _order_bad, f"{len(_order_bad)} {_order_bad[:4]}")
 check("every Poké Ball buy is at a shop the walk passes, selling that ball then, at its price",
       all(_p["buys"] for _p in _ball_plans.values()) and not _bad_buy, str(_bad_buy[:4]))
-check("no catch runs short of balls unless no shop was passed yet or the last pass was cut for that very ball with less than its price in hand (over the pocket money, for a catch that can wait), nor by more than the money cut",
+check("no catch runs short of balls unless no shop was passed yet or the last pass was cut for that very ball with less than its price in hand (over the healing items' money, for a catch that can wait), nor by more than the money cut",
       not _late_short and _short_seen[False] > 0 and _pocket_seen > 0,
-      f"{len(_late_short)}: {_late_short[:4]}; short after a cut pass {_short_seen[False]}, before any shop {_short_seen[True]}; passes cut with the pocket money kept {_pocket_seen}")
+      f"{len(_late_short)}: {_late_short[:4]}; short after a cut pass {_short_seen[False]}, before any shop {_short_seen[True]}; passes cut with the healing items' money kept {_pocket_seen}")
 check("no catch but Mewtwo is planned with the Master Ball, and the bag still holds it at the end",
       not _master_bad, str(_master_bad[:4]))
 check("no catch throws a ball that another in reach beats on both money and throws",
       not _dominated, f"{len(_dominated)}: {_dominated[:4]}")
-check("every run pays for its Poké Balls, TMs and stones out of one purse, in route order, without going below zero",
+check("every run pays for its Poké Balls, healing items, TMs and stones out of one purse, in route order, without going below zero",
       not _ball_debt, str(_ball_debt[:4]))
 # the replay on its own: a buy the money before it does not cover is seen, whatever comes after
 check("the purse replay sees a purchase made before the money for it is earned",
@@ -3363,7 +3491,8 @@ for _k, _plan in _ball_plans.items():
         # (the money in hand at that pass, as the guard above works it out)
         _cut = _last and _last[2] == "cut" and _last[3] == _c["want"] and (
             sum(y for st, i, y in _cash if (st, i) < _last[:2])
-            - sum(b["yen"] for b in _plan["buys"] if (b["stage"], b["step"]) <= _last[:2]) < _BALLS.price(_c["want"]))
+            - sum(b["yen"] for b in _plan["buys"] if (b["stage"], b["step"]) <= _last[:2])
+            - sum(b["yen"] for b in _plan["heals"] if (b["stage"], b["step"]) < _last[:2]) < _BALLS.price(_c["want"]))
         if _c["missing"] and _last and not _cut:
             _once_bad.append((_k, *_pt, _c["species"], f"short {_c['missing']:.1f} with a shop passed"))
         # The reserve is really in the bag: a long one-chance catch begins with the balls
@@ -3390,8 +3519,8 @@ check("a one-chance battle is marked as its map's script leaves it (the birds ar
 # above, the shops' own scripts and the Money tab's rows (how often the two balls together
 # catch it is worked out with the catch lines below, from the battle played out): the shop is
 # the last one before it that sells Ultra Balls; every TM and stone the run had without them is
-# still bought, at the same stops, and the purse has the pocket money, or what the plan
-# without them left, after each; and no other catch pays for a dearer ball.
+# still bought, at the same stops, every healing item too, and the purse never comes to less
+# than nothing; and no other catch pays for a dearer ball.
 _mix_bad, _mix_n, _mix_none = [], [], []
 _mixes = {}                              # run -> (Ultra Balls, Poké Balls it has for Moltres, Ultra Balls bought)
 for _k, _plan in _ball_plans.items():
@@ -3422,20 +3551,20 @@ for _k, _plan in _ball_plans.items():
     for _b in _ultra_buys:
         if (_b["stage"], _b["step"]) != _sellers[-1][0]: _mix_bad.append((_k, "bought at", _b["mart"], "the last shop is", _sellers[-1]))
     _cash, (_was_plan, _was_shop) = EC.cash(graph, _routej, _k.split("/")[-1], secs[_k]), _without[_k]
-    _shop = [(x[0], x[1], x[2] * b.get("unitYen", b["yen"])) for keys, rows in _shop_rows.items() if keys[0] != "ballBuys"
+    _shop = [(x[0], x[1], x[2] * b.get("unitYen", b["yen"])) for keys, rows in _shop_rows.items() if keys[0] not in _ON_THE_WAY
              for b in rows.get(_k, []) for x in b["at"] if x[-1] == EC.BUY]
     # (what the TMs' own planner buys on the plan without the Ultra Balls)
-    if sorted(_shop) != sorted(_was_shop):
-        _mix_bad.append((_k, "changes a TM or stone"))
-    def _after(buys, p, _cash=_cash, _shop=_shop):
+    if sorted(_shop) != sorted(_was_shop) or _plan["heals"] != _was_plan["heals"]:
+        _mix_bad.append((_k, "changes a TM, a stone or a healing item"))
+    def _after(plan, p, _cash=_cash, _shop=_shop):
         return sum(y for st, i, y in _cash if (st, i) < p) - sum(y for st, i, y in _shop if (st, i) <= p) \
-            - sum(b["yen"] for b in buys if (b["stage"], b["step"]) <= p)
-    for _p in {(st, i) for st, i, _ in _shop} | {(b["stage"], b["step"]) for b in _plan["buys"]} if _ultra_buys else ():
+            - sum(b["yen"] for b in plan["buys"] + plan["heals"] if (b["stage"], b["step"]) <= p)
+    for _p in {(st, i) for st, i, _ in _shop} | {(b["stage"], b["step"]) for b in _plan["buys"] + _plan["heals"]} if _ultra_buys else ():
         if _p < (_ultra_buys[0]["stage"], _ultra_buys[0]["step"]): continue
-        if _after(_plan["buys"], _p) < min(1000, _after(_was_plan["buys"], _p)): _mix_bad.append((_k, "leaves", _after(_plan["buys"], _p), "at", _p))
+        if _after(_plan, _p) < 0: _mix_bad.append((_k, "leaves", _after(_plan, _p), "at", _p))
     if sum(c["missing"] for c in _plan["catches"]) > sum(c["missing"] for c in _was_plan["catches"]) + 1e-6: _mix_bad.append((_k, "leaves a catch short"))
     _mix_n.append(sum(b["count"] for b in _ultra_buys))
-check("Moltres is thrown at with Ultra Balls first and Poké Balls after, paid from what every TM, stone and other ball leaves; no other bird has a dearer ball bought",
+check("Moltres is thrown at with Ultra Balls first and Poké Balls after, paid from what every TM, stone, healing item and other ball leaves; no other bird has a dearer ball bought",
       len(_mix_n) > 0 and max(_mix_n) > 0 and not _mix_bad, f"{len(_mix_n)} runs, {min(_mix_n, default=0)}-{max(_mix_n, default=0)} Ultra Balls bought, {len(_mix_none)} runs without: {_mix_none[:3]}; {len(_mix_bad)}: {_mix_bad[:4]}")
 check("the bag never goes below zero, and every catch names a ball it holds",
       not _bag_bad and _spare_seen > 0, f"{_spare_seen} spare found balls named on a one-chance catch; {len(_bag_bad)}: {_bag_bad[:4]}")
@@ -3945,15 +4074,19 @@ for run, per_stage in secs.items():
                 _train_bad.append((run, stg, e["name"], "levels", _areas))
 check("every grind a section bills is a Train stop, with its Pokémon in the party, before the first trainer it is sent into",
       not _train_bad, f"{len(_train_bad)}: {_train_bad[:4]}")
-# A Poké Ball buy is a stop of the walk (stop slot 19, kind "mart"), not a sentence on
-# another stop: one per shop and route step the plan buys at, placed between the step
+# What the run buys on the way, Poké Balls and healing items, is one list on a stop of the
+# walk (stop slot 19, kind "mart"), not a sentence on another stop: one per shop door and
+# route step the plan buys at, placed between the step
 # before and the step whose walk passes the shop, standing at the shop's door in a town
 # that walk is on, and saying what the plan buys there. Read from the payload.
 _mart_bad = []
 _mart_walks = collections.defaultdict(list)     # the walks to and on from a Buy stop -> the runs that make them
 for run, rows in _packed.items():
     _want = collections.defaultdict(list)
-    for _b in _ball_plans[run]["buys"]: _want[(_b["stage"], _b["step"], _b["mart"])].append(_b)
+    _bp_run = _ball_plans[run]
+    # (a door, not a counter: Celadon's Dept. Store sells X items three floors above its Potions)
+    _visit = lambda b: (b["stage"], b["step"], _BALLS.door(b["mart"])[0])
+    for _b in _bp_run["buys"] + _bp_run["heals"]: _want[_visit(_b)].append(_b)
     _seen = set()
     for stg, row in rows.items():
         _rt = [x for L in row["legs"] for x in L["rt"]]
@@ -3961,16 +4094,25 @@ for run, rows in _packed.items():
         for j, x in enumerate(_rt):
             if _pool[x[0]] != _BALLS.MART: continue
             _i = next((i for i, k in enumerate(_at) if k > j), None)
-            _hit = next((k for k in _want if k[:2] == (int(stg), _i) and _BALLS.door(k[2]) == (x[2], [x[3], x[4]])
+            _hit = next((k for k in _want if k[:2] == (int(stg), _i) and _BALLS.door(_want[k][0]["mart"]) == (x[2], [x[3], x[4]])
                          and k not in _seen), None)
             if _hit is None or (_i and _at[_i - 1] > j): _mart_bad.append((run, stg, j, "no buy here")); continue
             _seen.add(_hit)
-            _bs = _want[_hit]
+            _bs, _hs = [b for b in _want[_hit] if "ball" in b], [b for b in _want[_hit] if "item" in b]
+            _cut_here = [b for b in _bp_run["broke"] if _visit(b) == _hit]
+            # one row a thing, the balls first, then what the fights may need, then the League's own
+            _list = [[_BALLS.NAME[b["ball"]], b["count"], b["yen"]] for b in _bs]
+            _own = [b["item"] for b in _hs if not b.get("league")]
+            for _it in dict.fromkeys(_own + [b["item"] for b in _hs]):
+                _n_it = sum(b["count"] for b in _hs if b["item"] == _it)
+                _list.append([E.ITEMS[_it]["name"], _n_it, _n_it * E.ITEMS[_it]["price"]])
+            _said = [f"{n} {nm}" + ("s" if n > 1 else "") for nm, n, _ in _list]
             if (x[2] not in _BALLS._passes(_steps_of[int(stg)][_i])
-                    or [_pool[x[19][0]], x[19][1]] != [_BALLS.shop_name(_hit[2]), sum(b["yen"] for b in _bs)]
-                    or x[19][3] != sum(b["missing"] for b in _ball_plans[run]["broke"] if (b["stage"], b["step"], b["mart"]) == _hit)
-                    or x[19][6] != max((b["pocket"] for b in _ball_plans[run]["broke"] if (b["stage"], b["step"], b["mart"]) == _hit
-                                        and b["pocket"] >= _BALLS.price(b["ball"])), default=0)
+                    or [_pool[x[19][0]], x[19][1]] != [_BALLS.shop_name(tuple(sorted({b["mart"] for b in _want[_hit]}))), sum(b["yen"] for b in _want[_hit])]
+                    or x[19][3] != sum(b["missing"] for b in _cut_here)
+                    or x[19][6] != int(any(b["pocket"] >= _BALLS.price(b["ball"]) for b in _cut_here))
+                    or x[19][8] != [len(_bs), sum(b["missing"] for b in _bp_run["healCut"] if _visit(b) == _hit),
+                                    len({b["item"] for b in _hs} - set(_own))]
                     or (x[19][7] and [_pool[x[19][7][0]], x[19][7][1]]) != next(
                         (["Moltres", b["count"]] for b in _bs if b["ball"] == "Ultra" and b.get("ultras")),
                         next((["Moltres", 0] for b in _bs if b["ball"] == "Poke" and b.get("sure") == "Moltres"
@@ -3978,8 +4120,8 @@ for run, rows in _packed.items():
                     # whose balls it holds, how often they are enough, and if it is there again after a run
                     or (x[19][4] and [_pool[x[19][4][0]], *x[19][4][1:]]) != next(
                         ([b["sure"], round(100 * _BALLS.sure_of(b["sure"])), int(b["sure"] in _BALLS.BIRDS)] for b in _bs if b.get("sure")), 0)
-                    or [[_pool[b], n, y] for b, n, y in x[19][2]] != [[_BALLS.NAME[b["ball"]], b["count"], b["yen"]] for b in _bs]
-                    or _pool[x[1]] != _BALLS.what(_bs)):
+                    or [[_pool[b], n, y] for b, n, y in x[19][2]] != _list
+                    or _pool[x[1]] != "Buy " + (", ".join(_said[:-1]) + " and " if _said[1:] else "") + _said[-1]):
                 _mart_bad.append((run, stg, j, _pool[x[1]]))
             if j and _pool[_rt[j - 1][0]] == _BALLS.MART: continue     # one walk, two shops: taken together
             # the heal at the end of a leg that this walk sets off from, if any
@@ -4026,7 +4168,7 @@ _mart_toy = _mart_ticks([(*_door, 2), (*_door, 3)]) == ([], 1) and _mart_ticks([
 check("a run's Mart stops each have a tick of their own, the same buy at one door in two sections too, and no two stand back to back at one door",
       not _mart_twice and _mart_toy and (_mart_again > 0 or "the same buy twice at a door" not in _REAL_CASES) and _key_src.replace(" ", "") == 'str(s[0]),str(s[1]),s[2],s[3],s[4],...(s[19]?["s"+s[19][5]]:[])',
       f"{len(_mart_twice)}: {_mart_twice[:4]}; {_mart_again} repeats told apart in the runs, and the made-up pair; key: {_key_src}")
-check("every Poké Ball buy is a Mart stop of the walk, at the shop the walk passes, saying what is bought",
+check("every Poké Ball and healing item is bought at a Mart stop of the walk, at the shop the walk passes, one list and one total a visit",
       any(_p["buys"] for _p in _ball_plans.values()) and not _mart_bad, f"{len(_mart_bad)}: {_mart_bad[:4]}")
 # And the page walks there. The stops had a pin on the door and no path, and the next stop set
 # off from before the shop: Pewter's led from Brock's gym straight past it. The two walks join

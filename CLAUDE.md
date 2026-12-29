@@ -230,7 +230,7 @@ JSON in `data/`. `tour.py` runs before `sections.py`, so `sections.py` may read 
   weakening and the ball are chosen together, per ball. The buys take the money in hand at the marts
   the walk passes, and `balls.held_for` (the plan's own buys) comes out of `economy.earned`, so
   `budget.py` plans the TMs on what is left. A catch is short only where the run had not the price
-  of a ball at the last shop, over `balls.POCKET_YEN` (kept for Potions and Antidotes) where the
+  of a ball at the last shop, over the price of that stop's healing items (`healing.py`) where the
   catch can be made any day; one whose Pokémon a later catch fetches (`feeds`) takes everything. A
   trade's or such a catch's balls are kept back only from the last shop before it, so the first
   catches of the game are not left short. A catcher evolved for the Pokédex is in the form the page's rows give
@@ -268,6 +268,16 @@ JSON in `data/`. `tour.py` runs before `sections.py`, so `sections.py` may read 
   level again by the next section; otherwise the bird is caught without the catcher. Packed as
   `bw` (the seat, `strip.benched` and the page's `benchSeats`), two `bx` lines (the PC visits) and the
   log rows' levels.
+- **Healing items are bought with the balls, one list a shop visit** (`healing.py`, an annotation too:
+  no party, level or battle changes). It plays the run's own fights, wild battles and shorter catches
+  `TRIALS` times with real rolls between the route's heals, uses the bag as a player would (pickups
+  first), and at each section's first shop of a kind buys what is enough up to the next in `SURE` of
+  the plays; the League's own bag (`leagueKit`) is bought at the last shop with each thing, or one as
+  good (the Plateau's Max Potions, when no TM needs the money), less what is left over. Whose money comes first is in `balls._plan_run`: catches that can't be had again or
+  that another catch or a trade needs, healing items, other catches, then TMs and stones (both plans' buys are in
+  `held_for`), then Moltres's Ultra Balls. A buy the money cut makes the plan again with what was
+  bought (`balls.plan_run`). Everything bought at one door on one walk is one Mart stop: slot 19's rows
+  are the balls, then the items, then the League's. verify.py walks the bag again with dice of its own.
 - **Ball plans are made side by side, before they are asked for** (`ball_pool.py`). A run's plan takes
   about 50 seconds and depends on no other run, so `economy.py`, `compact.py` and `verify.py` each call
   `prepare` with every run first, and `balls.ready` holds the results by the identity of the route and the
