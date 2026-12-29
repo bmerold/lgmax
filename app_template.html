@@ -6335,7 +6335,7 @@ function renderMoney(){
       <div class="money-stats">
         <div class="mstat"><b>${yen(inc.coin)}</b><span>from the Amulet Coin</span></div>
         ${lastStage >= ECON.gcStage ? `<div class="mstat"><b>${yen(gcOpen)}</b><span>in hand when you reach Celadon</span></div>` : ""}
-        <div class="mstat"><b>${yen(spent)}</b><span>you can spend there${gcCoins ? ` · ${gcCoins.toLocaleString()} coins` : ""}</span></div>
+        <div class="mstat"><b>${yen(spent)}</b><span>of planned TMs and stones you can pay for${gcCoins ? ` · ${gcCoins.toLocaleString()} coins` : ""}</span></div>
       </div>
     </div>
     <div class="money-note">${verdict}</div>
