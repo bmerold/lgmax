@@ -3950,6 +3950,7 @@ check("every grind a section bills is a Train stop, with its Pokémon in the par
 # before and the step whose walk passes the shop, standing at the shop's door in a town
 # that walk is on, and saying what the plan buys there. Read from the payload.
 _mart_bad = []
+_mart_walks = collections.defaultdict(list)     # the walks to and on from a Buy stop -> the runs that make them
 for run, rows in _packed.items():
     _want = collections.defaultdict(list)
     for _b in _ball_plans[run]["buys"]: _want[(_b["stage"], _b["step"], _b["mart"])].append(_b)
@@ -3980,6 +3981,8 @@ for run, rows in _packed.items():
                     or [[_pool[b], n, y] for b, n, y in x[19][2]] != [[_BALLS.NAME[b["ball"]], b["count"], b["yen"]] for b in _bs]
                     or _pool[x[1]] != _BALLS.what(_bs)):
                 _mart_bad.append((run, stg, j, _pool[x[1]]))
+            if j and _pool[_rt[j - 1][0]] == _BALLS.MART: continue     # one walk, two shops: taken together
+            _mart_walks[json.dumps([[[y[7], y[5], y[2:5]] for y in _rt[j:_at[_i] + 1]], int(stg), _i])].append(run)
     _mart_bad += [(run, *k, "not a stop") for k in _want if k not in _seen]
 # A Mart stop's tick is its kind, name, door and section (the page's `stopKey`, read here
 # from app_template.html so that the rule checked is the one the page ticks by): no two
@@ -4022,6 +4025,46 @@ check("a run's Mart stops each have a tick of their own, the same buy at one doo
       f"{len(_mart_twice)}: {_mart_twice[:4]}; {_mart_again} repeats told apart in the runs, and the made-up pair; key: {_key_src}")
 check("every Poké Ball buy is a Mart stop of the walk, at the shop the walk passes, saying what is bought",
       any(_p["buys"] for _p in _ball_plans.values()) and not _mart_bad, f"{len(_mart_bad)}: {_mart_bad[:4]}")
+# And the page walks there. The stops had a pin on the door and no path, and the next stop set
+# off from before the shop: Pewter's led from Brock's gym straight past it. The two walks join
+# at the door, begin and end where the route step's own does, take only moves the game allows
+# (world.neighbours), and cross no water, cut tree, boulder, body or sight line of their own.
+import mart_paths as _MP
+def _shop_walk_faults(stops, step, stage):
+    """What is wrong with the walks of the Buy stops made on the way to `step`, and with its own."""
+    flat = lambda runs: _MP.tiles([(m, *c[i:i + 2]) for m, c in runs for i in range(0, len(c), 2)])
+    *shops, last = [(flat(runs), paces, tuple(at)) for runs, paces, at in stops]
+    way, path, bad = _MP.tiles(step["path"]), step["path"], []
+    for w, _, door in shops:
+        cut = _MP.split(path, door, stage)
+        # a pin alone is right only where the walk can't reach the door
+        if bool(w) != bool(cut) or (w and w[-1] != door): bad.append("not to the door")
+        if cut: path = cut[2]
+    walks = [w for w, _, _ in shops if w] + [last[0]]
+    if not all(walks): return bad + ["no walk on"]
+    if any(a[-1] != b[0] for a, b in zip(walks, walks[1:])): bad.append("doesn't set off from the door")
+    if (walks[0][0], walks[-1][-1]) != (way[0], way[-1]): bad.append("ends elsewhere")
+    own = set(way) | {door for _, _, door in shops}
+    if any(_MP.off_limits(t) for w in walks for t in w if t not in own): bad.append("over water, an obstacle or a trainer's line")
+    known = set(zip(way, way[1:]))
+    for w in walks:
+        k = 0
+        while k < len(w) - 1:
+            to = {t for t, _ in _MP.WD.neighbours(w[k], stage)}
+            if (w[k], w[k + 1]) in known or w[k + 1] in to: k += 1
+            elif w[k + 2:k + 3] and w[k + 2] in to: k += 2       # over a ledge
+            else:
+                bad.append(("no such move", (w[k], w[k + 1]))); break
+    if (any(n != max(0, len(w) - 1) for w, n, _ in shops)
+            or sum(n for _, n, _ in shops) + last[1] - step["walk"] != sum(len(w) - 1 for w in walks) - (len(way) - 1)):
+        bad.append("steps miscounted")
+    return bad
+_walk_bad = []
+for _w, _runs in _mart_walks.items():
+    _rows, _sg, _i = json.loads(_w)
+    _walk_bad += [(_runs[0], _sg, _rows[0][2][0], x) for x in _shop_walk_faults(_rows, _steps_of[_sg][_i], _sg)]
+check("the walk to every Poké Ball buy ends at the shop's door, and the next stop's sets off from there",
+      _mart_walks and not _walk_bad, f"{len(_mart_walks)} walks, {len(_walk_bad)}: {_walk_bad[:4]}")
 # A catch line (`cb`) is the plan's catch, word for word, and names nothing the player lacks
 # there. Whoever weakens it, or adds a status, is one of three: a member of the section's
 # team, in the party at that stop by the page's own party lines (Player.held, as the player

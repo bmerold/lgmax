@@ -3930,6 +3930,12 @@ function trainWhere(s){
 const trainAfter = s => s[18] && s[18][2] ? `<b>${esc(str(s[1]).replace(/^Train (.+) to Lv \d+$/, "$1"))}</b> is in the PC until the Pokémon Center in <b>${esc(prettyMap(s[18][2]))}</b>, which the walk to the next stop passes: take it out there, then train.` : "";
 const trainTime = t => `~${Math.round(t[3])} turns of wild battles${t[5] ? ` · ${fmtDur(t[5])}` : ""}`;
 
+/* a Buy stop's shop may be in the town the next stop's walk flies, teleports or digs to first */
+function shopHop(d, s){
+  const all = secStops(d), to = s[19] && all.slice(all.indexOf(s) + 1).find(x => !x[19]);
+  return !to || !(to[6] || to[14] || to[15]) ? "" : to[6] && !(standInHop(d, to) && !standInHop(d, to)[1]) ? `after you fly to ${esc(prettyMap(to[6]))}`
+    : to[15] ? `after you dig out to ${esc(prettyMap(to[15]))}` : `once you are in ${esc(prettyMap(to[14] || to[6]))}`;
+}
 function rtRow(s, n, st, d, sid){
   const kind = str(s[0]), what = stopName(s), mp = s[2], walk = s[5],
         flyFrom = s[6], teleFrom = s[14], digFrom = s[15], species = s[8] || [], underfoot = s[9],
@@ -3948,7 +3954,7 @@ function rtRow(s, n, st, d, sid){
         : kind === "train" && tr ? `<span class="note">Lv ${tr[1]} → ${tr[2]} · ${trainTime(tr)}</span>
           ${trainAfter(s) ? `<div class="rt-fly">${trainAfter(s)}</div>` : ""}
           <div class="rt-fly">${trainWhere(s) ? `Fastest place you have reached: ${trainWhere(s)}` : "Grind in the first wild grass you reach"}</div>`
-        : kind === "mart" && s[19] ? `<span class="note">${esc(str(s[19][0]))} · ${yen(s[19][1])}</span>
+        : kind === "mart" && s[19] ? `<span class="note">${esc(str(s[19][0]))}${shopHop(d, s) && `, ${shopHop(d, s)}`} · ${yen(s[19][1])}</span>
           <div class="rt-fly">${s[19][6] ? `This leaves ${yen(s[19][6])} for Potions and Antidotes: the catches up to the next shop are expected to take about ${s[19][3]} more, and those Pokémon can wait.`
             : s[19][3] ? `All the money you have here buys: the catches up to the next shop are expected to take about ${s[19][3]} more.`
             : onlyUltras(s) ? "" : "About what the catches up to the next shop that sells them are expected to take."}${!s[19][4] ? ""
@@ -3969,7 +3975,7 @@ function rtRow(s, n, st, d, sid){
         hunt > 3 ? `<span class="note">~${hunt} encounters on average for the rarest${huntHi > hunt ? `, up to ~${huntHi} on an unlucky run` : ""}</span>` : ""}</div>` : ""}
     </span>
     <span class="rt-where">${kind === "train" && tr && s[18][1].length ? esc(str(s[18][1][0][0])) : esc(prettyMap(mp))}<br><span class="num">${
-      kind === "train" && tr ? (tr[5] ? fmtDur(tr[5]) : `~${Math.round(tr[3])} turns`) : kind === "mart" ? "on the way" : `${walk} steps`}</span></span>
+      kind === "train" && tr ? (tr[5] ? fmtDur(tr[5]) : `~${Math.round(tr[3])} turns`) : kind === "mart" && !walk ? "on the way" : `${walk} steps`}</span></span>
   </div>`;
 }
 
@@ -4527,23 +4533,33 @@ function moveVerb(a, b){
    screen change (floor, door, ferry, flight) along the way */
 function playNodes(L, d){
   const nodes = [];
+  // a Buy stop is made on the walk to the stop after it (compact.py's mart_stops): it goes
+  // among that one's nodes, after the flight, Teleport or Dig the walk opens with
+  let shops = [];
+  // the map a flight, Teleport or Dig lands on: the first shop's walk sets off there, if any
+  const lands = (runs, st) => (((shops[0] || [[]])[0][7] || []).filter(r => MAPART[r[0]])[0] || runs[0] || [st[2]])[0];
   (L.rt || []).forEach((st, i) => {
+    if (st[19] && i < L.rt.length - 1){ shops.push([st, i]); return; }
     const from = nodes.length;
     const runs = (st[7] || []).filter(r => MAPART[r[0]]);
     const hop = standInHop(d, st);
-    if (st[6]) nodes.push({t: "fly", st, hop, map: (runs[0] || [st[2]])[0],
+    if (st[6]) nodes.push({t: "fly", st, hop, map: lands(runs, st),
       label: (hop && !hop[1] ? "Walk to " : "✈ Fly to ") + prettyMap(st[6]), seg: null, stop: null});
-    if (st[14]) nodes.push({t: "fly", st, tele: true, map: (runs[0] || [st[2]])[0],
+    if (st[14]) nodes.push({t: "fly", st, tele: true, map: lands(runs, st),
       label: "⤢ Teleport back to " + prettyMap(st[14]), seg: null, stop: null});
-    if (st[15]) nodes.push({t: "fly", st, dig: true, map: (runs[0] || [st[2]])[0],
+    if (st[15]) nodes.push({t: "fly", st, dig: true, map: lands(runs, st),
       label: "⛏ Dig out to " + prettyMap(st[15]), seg: null, stop: null});
-    for (let ri = 0; ri < runs.length - 1; ri++)
-      nodes.push({t: "move", st, map: runs[ri][0], seg: runs[ri][1], to: runs[ri + 1][0],
-        label: moveVerb(runs[ri][0], runs[ri + 1][0]), stop: null});
-    const lastRun = runs.length ? runs[runs.length - 1] : null;
-    nodes.push({t: "stop", st, map: st[2],
-      seg: lastRun && lastRun[0] === st[2] ? lastRun[1] : null,
-      label: stopName(st), stop: st, stopIdx: i});
+    [...shops, [st, i]].forEach(([to, idx]) => {
+      const runs = (to[7] || []).filter(r => MAPART[r[0]]);
+      for (let ri = 0; ri < runs.length - 1; ri++)
+        nodes.push({t: "move", st, map: runs[ri][0], seg: runs[ri][1], to: runs[ri + 1][0],
+          label: moveVerb(runs[ri][0], runs[ri + 1][0]), stop: null});
+      const lastRun = runs.length ? runs[runs.length - 1] : null;
+      nodes.push({t: "stop", st, map: to[2],
+        seg: lastRun && lastRun[0] === to[2] ? lastRun[1] : null,
+        label: stopName(to), stop: to, stopIdx: idx});
+    });
+    shops = [];
     // each party change belongs to one node: a swap to the first one in the PC's town,
     // a catch or gift to the stop itself (partyAt's `when` says which are behind you)
     const mine = nodes.slice(from), moves = partyMoves(d, st), swap = moves.find(e => !e[1]);
@@ -4577,13 +4593,13 @@ function playNodes(L, d){
     last.party = [...(last.party || []), ...catchLines(d, st)];
     last.bag = ballLines(d, st, true);
     mine.forEach((n, j) => {
-      n.when = j > boxedAt ? "boxed" : n.t === "stop" ? "done" : (swap && j >= there) || j >= spareAt ? "pc" : "before";
+      n.when = j > boxedAt ? "boxed" : n === last ? "done" : (swap && j >= there) || j >= spareAt ? "pc" : "before";
       n.buyTrip = n.t === "fly" && j === 0;
       n.buyHere = n === shop;
-      n.moves = moves.filter(e => e[1] ? n.t === "stop" : j === there);
+      n.moves = moves.filter(e => e[1] ? n === last : j === there);
       // the coin comes off a holder where it goes in the PC, or changes hands at the stop
       n.coin = [true, false].flatMap(leaves => coinMoves(d, st, leaves).filter(m => m[0] >= 0
-        && (leaves && swap ? j === there : n.t === "stop")));
+        && (leaves && swap ? j === there : n === last)));
     });
   });
   return nodes;
@@ -4700,7 +4716,7 @@ function playDesc(ctx, row){
         : "The plan sends it into its next battle at that level."}${nextBit}`;
   }
   if (kind === "mart" && st[19])
-    return `Go into the <b>${esc(str(st[19][0]))}</b> (the pin is its door) and buy ${listOf(st[19][2].map(b =>
+    return `${walk ? `Walk ${walk} steps to` : "Go into"} the <b>${esc(str(st[19][0]))}</b> (the pin is its door) and buy ${listOf(st[19][2].map(b =>
       `<b>${b[1]} ${esc(str(b[0]))}${b[1] === 1 ? "" : "s"}</b>`))} for ${yen(st[19][1])}. ${st[19][6]
       ? `That leaves you ${yen(st[19][6])} for Potions and Antidotes. The catches up to the next shop are expected to take about ${st[19][3]} more balls than this: a Pokémon you run out on is found again any day, so come back for it later.`
       : st[19][3]
@@ -4858,7 +4874,7 @@ function renderPlayTeam(ctx){
   // the full six-slot plan: this section's roster (fighters, then pure HM
   // carriers), then the already-caught Pokémon the run needs soonest
   const pp = (ctx.d && ctx.d.pp && ctx.d.pp.length)
-    ? seatPlan(ctx.d, ctx.node && ctx.node.st, ctx.node && ctx.node.when, ctx.node && ctx.node.t === "stop")
+    ? seatPlan(ctx.d, ctx.node && ctx.node.st, ctx.node && ctx.node.when, ctx.node && ctx.node.stop === ctx.node.st)
     : team.map(t => [t[0], 0, [], 0, t[2]]);
   const byName = {};
   team.forEach((t, i) => byName[str(t[0])] = i);
