@@ -487,6 +487,8 @@ if __name__ == "__main__":
     tm_supply = json.load(open(f"{OUT}/tmSupply.json")) if os.path.exists(f"{OUT}/tmSupply.json") \
         else secs.get("tmSupply", {})
     core = (secs.get("core") or {}).get("options") or {}
+    import ball_pool
+    ball_pool.prepare(graph, route, ball_pool.runs_of(secs), ball_pool.sixes_of(secs), keep=True)
     econ = build(graph, route, avail, secs["sections"], core, tm_supply)
     with open(f"{OUT}/economy.json", "w") as f:
         json.dump(econ, f, separators=(",", ":"))
