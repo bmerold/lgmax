@@ -234,6 +234,11 @@ def _catches(step):
     return []
 
 
+def scripted_battle(step):
+    """Whether an event stop is a wild battle (a Snorlax, a bird)."""
+    return step["kind"] == "event" and bool(_catches(step))
+
+
 def trade_catches(route):
     """{(stage, i): [(species name, the name the trade asks for, (its stage, step))]}:
     one more catch for each in-game trade, at the stop spares.py has a run make it (the

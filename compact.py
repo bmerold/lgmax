@@ -407,37 +407,52 @@ def main():
         mp = pretty2map.get(core)
         return ((mp,) + center_door[mp]) if mp else None
 
-    def mini_corners(path):
-        if not path: return []
-        out = [path[0]]
-        for i in range(1, len(path) - 1):
-            (m0, x0, y0), (m1, x1, y1), (m2, x2, y2) = path[i-1], path[i], path[i+1]
-            if m0 != m1 or m1 != m2 or (x1-x0, y1-y0) != (x2-x1, y2-y1):
-                out.append(path[i])
-        if len(path) > 1: out.append(path[-1])
-        return out
+    _settled, _healed = {}, {}
+    def _before(step):
+        """What a detour made just before this route step may use (mart_paths.settled)."""
+        if not _settled:
+            done = []
+            for st in route["stages"]:
+                for s in st["steps"]:
+                    _settled[id(s)] = len(done); done.append(s)
+            _settled["steps"] = done
+        return mart_paths.settled(_settled["steps"][:_settled[id(step)]])
 
-    def heal_stop_for(leg, stops, stage):
+    def heal_stop_for(leg, last, after, stage, towns):
+        """The heal a leg ends at, as a stop on the walk between the route steps `last` and
+        `after`, and `after`'s own walk from there, (path, steps), or None where it starts
+        with a flight. `towns`: where the run buys Poké Balls on that walk."""
         hz = leg.get("endsAt")
-        if not hz: return None
+        site = heal_site(hz) if hz else None
+        if not site: return None, None
+        key = (hz, id(last), id(after), towns)
+        if key not in _healed:
+            there = on = None
+            if "flying" not in hz and last:
+                ground = _before(after or last)
+                here = last["path"][-1] if last["path"] else [last["map"], *last["at"]]
+                there = mart_paths.to_heal(tuple(here), tuple(site), stage, ground)
+                if after and after["path"] and not any(isinstance(after.get(k), str) for k in ("fly", "teleport", "dig")):
+                    more = mart_paths.resume(tuple(site), after["path"], stage, ground, towns)
+                    on = more and (more[0], after["walk"] + more[1])
+            _healed[key] = there or ([], 0), on
+        (path, walk), on = _healed[key]
+        return {"kind": "heal", "what": f"Heal up — {hz}", "map": site[0], "at": list(site[1:]),
+                "walk": walk, "path": path}, on
+
+    def heal_at(hz, steps, end):
+        """Where in the section's steps a leg-end heal after steps[:end] belongs: (the step
+        it goes before, True where the route heals there itself). A heal reached by flying
+        is made where the walk flies, which may be a stop later (the President's Master
+        Ball). Where the route goes back to that same Center before the next fight
+        (tour.py's heal before a boss), one heal is enough, unless a wild hunt lies between."""
         site = heal_site(hz)
-        if not site: return None
-        mp_h, hx, hy = site
-        hpath, hwalk = [], 0
-        if "flying" not in hz and stops:
-            last = stops[-1]
-            try:
-                pth = _W.path_between(
-                    _W.reach_tile((last["map"], last["at"][0], last["at"][1]), stage),
-                    (mp_h, hx, hy), stage)
-                if pth:
-                    hwalk = max(0, len(pth) - 1)
-                    hpath = mini_corners(pth)
-            except Exception:
-                pass
-        return {"kind": "heal", "what": f"Heal up — {hz}", "map": mp_h,
-                "at": [hx, hy], "walk": hwalk,
-                "path": [[m, x, y] for m, x, y in hpath]}
+        for k in range(end, len(steps)):
+            s = steps[k]
+            if site and "flying" in hz and s.get("fly") == site[0]: return k, False
+            if site and s["kind"] == "heal" and s["map"] == site[0]: return k + 1, True
+            if s["kind"] in ("trainer", "catch", "scripted") or balls.scripted_battle(s): break
+        return end, False
 
     def late_note(s):
         """The prize desk is a Celadon stop, but Porygon waits: say so on the spot."""
@@ -569,7 +584,7 @@ def main():
                   (n.get("stage", 99), _folder_of.get((n.get("id") or "").split(":")[1]))
                   for n in graph if n.get("kind") == "wild" and (n.get("id") or "").count(":") >= 1}
 
-    def train_stop(stage, i, entry, before, after, town):
+    def train_stop(stage, walks, i, entry, before, after, town):
         """The Train stop for a section's i-th training row. It stands where the player
         already is (where the walk to the next stop sets off, else the stop before it): the
         walk is not re-routed to the grind, the stop only names it.
@@ -588,7 +603,8 @@ def main():
         # where the walk to the next stop sets off from, which is on this leg's maps;
         # a Fly, Teleport or Dig there starts at its landing, so then the stop before
         hop = after and any(isinstance(after.get(k), str) for k in ("fly", "teleport", "dig"))
-        if after and after["path"] and not hop: mp, at = after["path"][0][0], after["path"][0][1:3]
+        path = after and walks.get(id(after), (after["path"],))[0]
+        if path and not hop: mp, at = path[0][0], path[0][1:3]
         elif before: mp, at = before[-1]["map"], before[-1]["at"]
         else: mp, at = (after["map"], after["at"]) if after else (None, [0, 0])
         return {"kind": train_stops.KIND, "what": train_stops.what(entry), "map": mp,
@@ -610,6 +626,9 @@ def main():
         steps = route_steps_by_stage.get(stage, [])
         out, i0, cursor = [], 0, 0
         cut = []
+        # the walks a heal or a shop on the way changes: {id(route step): (path, steps)}
+        walks = {}
+        landed = []       # a heal where the next leg's first walk lands: listed there, after the flight
         for li, leg in enumerate(legs):
             chunk = sec["log"][i0:i0 + leg["rows"]]; i0 += leg["rows"]
             merged = merge_walks(chunk)
@@ -619,18 +638,24 @@ def main():
                 if steps[end]["kind"] == "trainer": seen += 1
                 end += 1
             if li == len(legs) - 1: end = len(steps)
-            stops = steps[cursor:end]; cursor = end
-            hs = heal_stop_for(leg, stops, stage)
+            by_route = False
+            if leg.get("endsAt"): end, by_route = heal_at(leg["endsAt"], steps, end)
+            stops = landed + steps[cursor:end]; cursor = end; landed = []
+            after = steps[end] if end < len(steps) else None
+            hs, on = heal_stop_for(leg, steps[end - 1] if end else None, after, stage,
+                                   tuple(sorted({balls.door(b["mart"])[0] for b in plan["buys"]
+                                                 if b["stage"] == stage and b["step"] == end})))
             # don't synthesize a leg-end heal the route already walks to: the
             # deliberate heals (insert_heal) put a real heal stop at the same
             # Center, and two would draw two pins and double every callout
-            if hs and not any(str(x.get("kind")) == "heal"
-                              and x.get("map") == hs.get("map") for x in stops):
-                stops = stops + [hs]
+            if hs and not by_route and not any(str(x.get("kind")) == "heal"
+                                               and x.get("map") == hs.get("map") for x in stops):
+                if after and after.get("fly") == hs["map"]: landed = [hs]
+                else: stops = stops + [hs]
+                if on: walks[id(after)] = on
             cut.append((leg, merged, list(stops)))
         train_stops.insert([stops for _, _, stops in cut], sec,
-                           lambda *a: train_stop(stage, *a), steps, held)
-        walks = {}
+                           lambda *a: train_stop(stage, walks, *a), steps, held)
         walk_of = lambda s: walks.get(id(s), (s["path"], s["walk"]))
         mart_stops([stops for _, _, stops in cut], steps, *([x for x in plan[k] if x["stage"] == stage]
                                                              for k in ("buys", "broke")), stage, walks)
