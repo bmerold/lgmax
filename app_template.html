@@ -639,7 +639,8 @@ tr.loses{opacity:.62}
 #playPrev{padding:9px 12px;color:var(--ink-3)}
 #playNext{background:var(--accent-soft);border-color:var(--accent);color:var(--accent-ink)}
 #playPrev:hover,#playOutlineBtn:hover{border-color:var(--accent);color:var(--accent)}
-#playNext:hover{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}
+#playNext:disabled{opacity:.55;cursor:default}
+#playNext:not(:disabled):hover{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}
 #playTeam{display:flex;gap:6px;align-items:flex-end;justify-content:center;
   padding:6px 10px 4px;background:var(--surface);border-bottom:1px solid var(--line);
   flex-shrink:0;overflow-x:auto}
@@ -4569,13 +4570,9 @@ function playNodes(L, d){
   return nodes;
 }
 
-const LEG_ORDER = [];
-function legOrder(){
-  if (LEG_ORDER.length) return LEG_ORDER;
-  STAGES.forEach(sg => legsOf(secData(sg.id)).forEach((L, k) =>
-    LEG_ORDER.push([sg.id, k])));
-  return LEG_ORDER;
-}
+/* the legs Next and Back page through, in order: the post-game stages have no section, so
+   the walk ends at the Champion. Read afresh, since another starter or six cuts its own legs. */
+const legOrder = () => STAGES.flatMap(sg => legsOf(secData(sg.id)).flatMap((L, k) => L ? [[sg.id, k]] : []));
 
 function playCtx(){
   const d = secData(PLAY.sec);
@@ -4709,13 +4706,24 @@ function railSection(title, html){
 }
 function renderPlay(){
   const el = document.getElementById("playObj");
-  const ctx = playCtx();
-  if (!ctx){ el.innerHTML = "No data."; return; }
+  let ctx = playCtx();
+  if (!ctx){
+    // a step saved past the end of the walk (Next once led there): stand on the last one
+    const end = legOrder().pop();
+    if (end) PLAY = {sec: end[0], leg: end[1], node: 0};
+    ctx = playCtx();
+    if (!ctx){ el.innerHTML = "No data."; return; }
+    PLAY.node = ctx.nodes.length - 1;
+    ctx = playCtx();
+  }
   const {L, nodes, node, label} = ctx;
   if (PLAY.node > nodes.length - 1){
     heldPlay = {play: {...PLAY}, shown: nodes.length - 1};
     PLAY.node = nodes.length - 1;
   }
+  const [endSec, endLeg] = legOrder().pop(), next = document.getElementById("playNext");
+  next.disabled = PLAY.sec === endSec && ctx.k === endLeg && PLAY.node >= nodes.length - 1;
+  next.textContent = next.disabled ? "The end" : "Next ›";
   const keys2 = (L.rt || []).map(stopKey);
   const {done: doneCount, total: totalCount} = legProgress(ctx.d, PLAY.leg, L);
 
@@ -5180,7 +5188,7 @@ function playAdvance(dir){
   let n = PLAY.node + dir;
   if (n >= ctx.nodes.length || n < 0){
     const order = legOrder();
-    const at = order.findIndex(([sc, lg]) => sc === PLAY.sec && lg === PLAY.leg);
+    const at = order.findIndex(([sc, lg]) => sc === PLAY.sec && lg === ctx.k);
     const nxt = order[at + (dir > 0 ? 1 : -1)];
     if (!nxt) { n = Math.max(0, Math.min(PLAY.node, ctx.nodes.length - 1)); }
     else {
