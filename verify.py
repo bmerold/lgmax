@@ -3982,7 +3982,10 @@ for run, rows in _packed.items():
                     or _pool[x[1]] != _BALLS.what(_bs)):
                 _mart_bad.append((run, stg, j, _pool[x[1]]))
             if j and _pool[_rt[j - 1][0]] == _BALLS.MART: continue     # one walk, two shops: taken together
-            _mart_walks[json.dumps([[[y[7], y[5], y[2:5]] for y in _rt[j:_at[_i] + 1]], int(stg), _i])].append(run)
+            # the heal at the end of a leg that this walk sets off from, if any
+            _hl = next((y for y in reversed(_rt[:j]) if not (y[18] or y[19])), None)
+            _hl = _hl[2:5] if _hl and _pool[_hl[0]] == "heal" and _hl[7] and (not _i or _rt[_at[_i - 1]] is not _hl) else None
+            _mart_walks[json.dumps([[[y[7], y[5], y[2:5]] for y in _rt[j:_at[_i] + 1]], int(stg), _i, _hl])].append(run)
     _mart_bad += [(run, *k, "not a stop") for k in _want if k not in _seen]
 # A Mart stop's tick is its kind, name, door and section (the page's `stopKey`, read here
 # from app_template.html so that the rule checked is the one the page ticks by): no two
@@ -4030,6 +4033,12 @@ check("every Poké Ball buy is a Mart stop of the walk, at the shop the walk pas
 # at the door, begin and end where the route step's own does, take only moves the game allows
 # (world.neighbours), and cross no water, cut tree, boulder, body or sight line of their own.
 import mart_paths as _MP
+def _from_heal(step, stage, i, spot, towns):
+    """The route step as walked from a leg-end heal at `spot` (mart_paths.resume)."""
+    before = [s for st in _routej["stages"] if st["stage"] <= stage
+              for s in (st["steps"] if st["stage"] < stage else st["steps"][:i])]
+    path, more = _MP.resume(tuple(spot), step["path"], stage, _MP.settled(before), towns)
+    return {**step, "path": path, "walk": step["walk"] + more}
 def _shop_walk_faults(stops, step, stage):
     """What is wrong with the walks of the Buy stops made on the way to `step`, and with its own."""
     flat = lambda runs: _MP.tiles([(m, *c[i:i + 2]) for m, c in runs for i in range(0, len(c), 2)])
@@ -4061,10 +4070,57 @@ def _shop_walk_faults(stops, step, stage):
     return bad
 _walk_bad = []
 for _w, _runs in _mart_walks.items():
-    _rows, _sg, _i = json.loads(_w)
-    _walk_bad += [(_runs[0], _sg, _rows[0][2][0], x) for x in _shop_walk_faults(_rows, _steps_of[_sg][_i], _sg)]
+    _rows, _sg, _i, _hl = json.loads(_w)
+    _step = _steps_of[_sg][_i]
+    if _hl: _step = _from_heal(_step, _sg, _i, _hl, sorted({y[2][0] for y in _rows[:-1]}))
+    _walk_bad += [(_runs[0], _sg, _rows[0][2][0], x) for x in _shop_walk_faults(_rows, _step, _sg)]
 check("the walk to every Poké Ball buy ends at the shop's door, and the next stop's sets off from there",
       _mart_walks and not _walk_bad, f"{len(_mart_walks)} walks, {len(_walk_bad)}: {_walk_bad[:4]}")
+# The page draws one line: every stop's walk sets off where the last one ended. After eight heals
+# in every run the next walk began back at the fight before (Route 3's Jigglypuff grass, with the
+# player at the Route 4 Center), and a heal at the end of a flight came before the flight. A
+# flight, Teleport or Dig breaks the line, and so does what the route itself does (Mr. Fuji takes
+# you from the Tower to his house, PokemonTower_7F scripts.inc).
+_own_jumps, _end = set(), None
+for _st in _routej["stages"]:
+    for _s in _st["steps"]:
+        if not _s.get("path"): continue
+        if _end and tuple(_s["path"][0]) != _end: _own_jumps.add((_end, tuple(_s["path"][0])))
+        _end = tuple(_s["path"][-1])
+_line_bad, _heal_steps = set(), {}
+for run, rows in _packed.items():
+    _end = None
+    for stg in sorted(rows, key=int):
+        for L in rows[stg]["legs"]:
+            for j, x in enumerate(L["rt"]):
+                _kind, _what = _pool[x[0]], _pool[x[1]]
+                if _kind == _BALLS.MART and not x[7]: continue           # a pin alone: checked above
+                if _kind == "heal" and not x[7]:
+                    _on = next((y for y in L["rt"][j + 1:] if not (y[18] or y[19])), None)
+                    if not _on or _on[6] != x[2]: _line_bad.add((int(stg), _what, "no walk and no flight there"))
+                    continue
+                if not x[7]: continue
+                a, b = (x[7][0][0], *x[7][0][1][:2]), (x[7][-1][0], *x[7][-1][1][-2:])
+                # a shop's walk may open with the hop of the stop it is made on the way to
+                _lead = next((y for y in L["rt"][j:] if not (y[18] or y[19])), x) if _kind == _BALLS.MART else x
+                if _end and a != _end and (_end, a) not in _own_jumps and not (_lead[6] or _lead[14] or _lead[15]):
+                    _line_bad.add((int(stg), _what, _end, a))
+                if _kind == "heal" and _what.startswith("Heal up"): _heal_steps[(int(stg), _what, b)] = x
+                _end = b
+check("every walk the page draws sets off where the last one ended, but for a flight, Teleport, Dig or the route's own jump",
+      _heal_steps and not _line_bad, f"{len(_line_bad)}: {sorted(_line_bad, key=str)[:6]}")
+# Two heals at one Center with no fight or hunt between them are one heal too many
+_twice = set()
+for run, rows in _packed.items():
+    for stg, row in rows.items():
+        _last = None
+        for x in (x for L in row["legs"] for x in L["rt"]):
+            if _pool[x[0]] == "heal":
+                if _last == x[2]: _twice.add((int(stg), _pool[x[1]]))
+                _last = x[2]
+            elif _pool[x[0]] in ("trainer", "catch", "train", "scripted") or _BALLS.scripted_battle(
+                    {"kind": _pool[x[0]], "what": _pool[x[1]], "map": x[2], "species": ["?"]}): _last = None
+check("no walk heals twice at one Pokémon Center with nothing fought between", not _twice, str(sorted(_twice)[:5]))
 # A catch line (`cb`) is the plan's catch, word for word, and names nothing the player lacks
 # there. Whoever weakens it, or adds a status, is one of three: a member of the section's
 # team, in the party at that stop by the page's own party lines (Player.held, as the player

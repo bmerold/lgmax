@@ -4534,12 +4534,16 @@ function moveVerb(a, b){
 function playNodes(L, d){
   const nodes = [];
   // a Buy stop is made on the walk to the stop after it (compact.py's mart_stops): it goes
-  // among that one's nodes, after the flight, Teleport or Dig the walk opens with
+  // among that one's nodes, after the flight, Teleport or Dig the walk opens with. So does a
+  // heal at the Pokémon Center a flight lands at, which has no walk of its own, and a grind
+  // that comes after such a heal
+  const lander = (st, i) => str(st[0]) === "heal" && !(st[7] || []).length
+    && (L.rt.slice(i + 1).find(x => !x[19] && !x[18]) || [])[6] === st[2];
   let shops = [];
   // the map a flight, Teleport or Dig lands on: the first shop's walk sets off there, if any
-  const lands = (runs, st) => (((shops[0] || [[]])[0][7] || []).filter(r => MAPART[r[0]])[0] || runs[0] || [st[2]])[0];
+  const lands = (runs, st) => ([...shops.flatMap(e => e[0][7] || []), ...runs].find(r => MAPART[r[0]]) || [st[2]])[0];
   (L.rt || []).forEach((st, i) => {
-    if (st[19] && i < L.rt.length - 1){ shops.push([st, i]); return; }
+    if ((st[19] || lander(st, i) || (st[18] && shops.some(e => str(e[0][0]) === "heal"))) && i < L.rt.length - 1){ shops.push([st, i]); return; }
     const from = nodes.length;
     const runs = (st[7] || []).filter(r => MAPART[r[0]]);
     const hop = standInHop(d, st);

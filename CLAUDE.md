@@ -244,6 +244,9 @@ JSON in `data/`. `tour.py` runs before `sections.py`, so `sections.py` may read 
   Each buy is a Mart stop (stop slot 19, like a Train stop: no route step), each catch a `cb` row.
   `mart_paths.split` cuts the next route step's walk in two at the shop's door, in the payload only; a
   flight or Dig stays in that step's slots, and `playNodes` shows it before the shop.
+  A leg-end heal does the same (`to_heal`, `resume`): the next stop's walk comes back from the
+  Center, over ground already walked or won, through doors open by then. verify.py fails on any
+  drawn walk that doesn't set off where the last one ended.
   The ball is a money-plus-time choice (`balls.YEN_PER_SECOND`), and the Master Ball is never
   thrown on the route (`balls.RESERVED`). One owner's rule stands outside that choice: Moltres
   is thrown at with Ultra Balls first (`balls.ULTRAS_FOR`), as many as the money left over after
