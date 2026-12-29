@@ -138,6 +138,8 @@ def _xp(node, share):
     return total
 
 
+_KNOWS = functools.lru_cache(maxsize=None)(lambda species, level: frozenset(E.default_moveset(species, level)))
+
 def can_switch_out(form, node):
     """Whether `form` can always be withdrawn on the first turn here: no wild Pokemon of
     the area may trap it or know Pursuit at its level (TRAPS, PURSUIT)."""
@@ -151,7 +153,7 @@ def can_switch_out(form, node):
             if ab == "ARENA_TRAP" and "FLYING" not in sp["types"] and "LEVITATE" not in sp["abilities"]:
                 return False
             if ab == "MAGNET_PULL" and "STEEL" in sp["types"]: return False
-        if any(PURSUIT in E.default_moveset(s["species"], lv)
+        if any(PURSUIT in _KNOWS(s["species"], lv)
                for lv in range(s["minLevel"], s["maxLevel"] + 1)):
             return False
     return True

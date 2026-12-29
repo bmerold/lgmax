@@ -4,7 +4,7 @@ fetch. Same information, far fewer bytes: repeated object
 keys become positional arrays, and shared strings become indices into pools.
 """
 import base64, collections, functools, json, os, re, sys
-import aides, balls, engine, evo_grind, playthrough, progression, capture, spares, stones, strip, trade_evos, training_cost
+import aides, ball_pool, balls, engine, evo_grind, playthrough, progression, capture, spares, stones, strip, trade_evos, training_cost
 import train_stops
 import economy as _E
 import constraints as C
@@ -1096,6 +1096,12 @@ def main():
         both = [economy[k][mode][starter] for k in (stones_key, tms_key)]
         return [p for b in both for p in (b if i is None else b[i])]
 
+    solves = ball_pool.runs_of(secs)
+    ball_pool.prepare(graph, route, solves, ball_pool.sixes_of(secs), reuse=True)      # economy.py's, where it just made them
+    # the evolution grind plans too are each run's own, side by side
+    _grind.update((id(run), (run, plan)) for run, plan in zip(solves.values(), ball_pool.fan_out(
+        lambda label: evo_grind.plans(solves[label], stones.dex_rows(solves[label], *stones.plan(solves[label], route), route),
+                                      route, _avail), solves)))
     out_sections = {m: {st: pack_run(per, purchases("stoneBuys", "tmBuys", m, st), st, secs["tradeCommitments"][m]) for st, per in by.items()}
                     for m, by in secs["sections"].items()}
     # the core approach (core.py): per run, the League-viable sixes offered to the

@@ -259,6 +259,15 @@ JSON in `data/`. `tour.py` runs before `sections.py`, so `sections.py` may read 
   level again by the next section; otherwise the bird is caught without the catcher. Packed as
   `bw` (the seat, `strip.benched` and the page's `benchSeats`), two `bx` lines (the PC visits) and the
   log rows' levels.
+- **Ball plans are made side by side, before they are asked for** (`ball_pool.py`). A run's plan takes
+  about 50 seconds and depends on no other run, so `economy.py`, `compact.py` and `verify.py` each call
+  `prepare` with every run first, and `balls.ready` holds the results by the identity of the route and the
+  run: pass the very objects the plans will be asked for. `economy.py` leaves its plans in
+  `data/.ball_plans_<v>.pkl` for `compact.py`, under a hash of the code and inputs; `verify.py` must keep
+  making its own, or a stale file would check itself. A module or data file a plan newly reads goes in
+  `ball_pool.INPUTS` (every `.py` is hashed already). `verify.py` also plays its catch battles in forked helpers
+  (`_replays_shared_out`), which only fill the replays' memos: the loop itself still runs over every run, so a
+  new replay it calls needs a seed, a memo keyed by all it depends on, and a place in that list.
 - **Game Corner TMs are a store** (`tms.GAME_CORNER_STORE`): the prize room sets no flag, so
   Thunderbolt, Ice Beam, Flamethrower, Shadow Ball and Iron Tail are unlimited from Celadon;
   `economy.py` prices each copy. A section buys one only if it uses it (`drop_idle_buys`): the freed

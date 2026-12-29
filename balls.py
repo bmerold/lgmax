@@ -332,7 +332,7 @@ def cost(n, ball):
     return n * (price(ball) + TURN_YEN)
 
 
-_HANDED, _PLANS = {}, {}
+_HANDED, _PLANS, _READY = {}, {}, {}
 KEPT_PLANS = 4               # plans cached: each holds its run, so the cache must stay small
 def reset_caches():
     """Forget what was worked out under one run's solve (budget.settle calls this first).
@@ -342,7 +342,7 @@ def reset_caches():
     by its id. What a catch costs a given party
     (weaken._advise and below) is a pure function of its arguments and is kept: it is
     most of a plan's time, and the budget's rounds ask for the same catches again."""
-    _HANDED.clear(); _PLANS.clear()
+    _HANDED.clear(); _PLANS.clear(); _READY.clear()
 
 
 def _handed(route):
@@ -361,10 +361,24 @@ def hand(route, run):
     return inhand.Hand(run, route, _handed(route), sections.pc_on_walk)
 
 
+def planned(route, run):
+    """(the `setting`, {"plan", "ultras"}) of a run whose plan has been asked for, to hand
+    to `ready` in another process. The route's steps stay behind: they are its own."""
+    _route, _run, made, plans = _setting_of(route, run)
+    return {**made, "stops": None}, plans
+
+
+def ready(route, run, made, plans):
+    """Take what `planned` gave for this route and run, and keep it until reset_caches:
+    unlike the budget's, these are the finished runs, asked for again and again."""
+    stops = [(st["stage"], i, s) for st in route["stages"] for i, s in enumerate(st["steps"])]
+    _READY[(id(route), id(run))] = [route, run, {**made, "stops": stops}, plans]
+
+
 def _setting_of(route, run):
     """`setting`, once per route and run (economy asks per budget round, on a fresh copy
-    of the run each time: the last few are kept)."""
-    hit = _PLANS.get((id(route), id(run)))
+    of the run each time: the last few are kept, with the ones handed in by `ready`)."""
+    hit = _READY.get((id(route), id(run))) or _PLANS.get((id(route), id(run)))
     if hit is None or hit[0] is not route or hit[1] is not run:
         while len(_PLANS) >= KEPT_PLANS: del _PLANS[next(iter(_PLANS))]
         hit = _PLANS[(id(route), id(run))] = [route, run, setting(route, hand(route, run)), {}]

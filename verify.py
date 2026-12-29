@@ -3057,6 +3057,8 @@ check("the Money tab names every section the route is in Celadon",
 # one was cut that way: a run is not left short where a mart was open and it had money.
 import balls as _BALLS
 import celadon as _CEL
+import ball_pool as _POOL
+_POOL.prepare(graph, _routej, secs, CORE_TEAMS)                # worked out here, never read from economy.py's
 _ball_plans = {_k: EC.ball_plan(graph, _routej, _k.split("/")[-1], _run, CORE_TEAMS.get(_k, ()))
                for _k, _run in secs.items()}
 _bp = next(iter(_ball_plans.values()))       # for what is the route's alone: the trades' catches
@@ -4119,7 +4121,7 @@ def _play_policy(steps, wild, wlevel, stage, trials=4000, slowed=False, ball=Non
     ({(HP, max HP, last member that hit, the hits it took part in standing, it fell, it
      is paralysed): share}, [mean uses per step], mean turns, the chance somebody fell, with
     `ball` before the catch)."""
-    key = (tuple((sp, lvl, tuple(mvs), mv, until, name) for sp, lvl, mvs, mv, until, name in steps), wild, wlevel, stage, slowed, ball)
+    key = (tuple((sp, lvl, tuple(mvs), mv, until, name) for sp, lvl, mvs, mv, until, name in steps), wild, wlevel, stage, slowed, ball, trials)
     if key in _POLICIES: return _POLICIES[key]
     rng = _random.Random(1980)
     has = _O.badges_for(stage)
@@ -4216,7 +4218,7 @@ def _replay(sp, level, moves, smove, wild, wlevel, faced, odds, trials=3000, sto
     (its Speed is quartered, GetWhoStrikesFirst). `numb`: it is paralysed already (while
     it hit); the actions it stood are then any that are no Protect, else ones that did
     not paralyse it."""
-    key = (sp, level, tuple(moves), smove, wild, wlevel, faced, tuple(odds), stood, numb)
+    key = (sp, level, tuple(moves), smove, wild, wlevel, faced, tuple(odds), stood, numb, trials)
     if key in _REPLAYS: return _REPLAYS[key]
     rng = _random.Random(198)
     me = E.make_mon(sp, level, moves=list(moves))
@@ -4457,7 +4459,7 @@ def _play_risked(step, wild, stage, ball, levels, again, trials=_RISK_TRIALS):
     battle played: levels, IVs, the hitter's Speed roll, damage, a critical hit at 1 in
     16 (1 in 8 for the high-critical moves, Cmd_critcalc), and one more wild one looked
     for after a knock-out (`again` turns)."""
-    key = (step[0], step[1], tuple(step[2]), step[3], wild, stage, ball, tuple(levels), again)
+    key = (step[0], step[1], tuple(step[2]), step[3], wild, stage, ball, tuple(levels), again, trials)
     if key in _RISKED: return _RISKED[key]
     rng, has = _random.Random(198), {k: _O.badges_for(stage)[k] for k in ("atk", "spatk")}
     sp, lvl, moves, mv = step
@@ -4558,7 +4560,7 @@ def _play_mending(steps, wild, wlevel, stage, ball, trials):
     Snore works and awake Snore fails; Recover and its like fill half. Yawn (asleep at the
     end of the next turn), a sleep or a paralysis cost the member turns. The member hits
     while the bar is above the step's colour, else a ball is thrown."""
-    key = (tuple((s[0], s[1], tuple(s[2]), *s[3:]) for s in steps), wild, wlevel, stage, ball)
+    key = (tuple((s[0], s[1], tuple(s[2]), *s[3:]) for s in steps), wild, wlevel, stage, ball, trials)
     if key in _MENDED: return _MENDED[key]
     rng, has = _random.Random(202), _O.badges_for(stage)
     known, rate = E.default_moveset(wild, wlevel), E.SPECIES[wild]["catchRate"]
@@ -4655,7 +4657,37 @@ def _needs_heal(c, sec, stg):
             pc = not p[0].startswith("Route") and _SEC.pc_on_walk({**_stops[st, j], "fly": None, "path": [p]})
             if pc: return [who, steps[after[0]]["what"], pc[0]]
     return 0
-for run, rows in _packed.items():
+def _replays_shared_out(runs):
+    """`runs`, once the battles the loop over them will ask for have been played side by
+    side. Every replay is seeded and kept by all it depends on (the four memos), so where it
+    is played changes nothing. Forked helpers go through the loop first, each over its share
+    of the runs, for their memos alone: what they find is thrown away with them. Then the
+    loop runs here over every run, and makes every comparison itself; a battle a helper did
+    not bring back (it died, say) is played here."""
+    import pickle, tempfile
+    memos = (_POLICIES, _REPLAYS, _RISKED, _MENDED)
+    runs, was = list(runs), [set(m) for m in memos]
+    helpers = min(int(os.environ.get("LGMAX_WORKERS", os.cpu_count() or 1)) or 1, len(runs))
+    if helpers > 1:
+        sys.stdout.flush(); sys.stderr.flush()        # or a helper would print it again
+        with tempfile.TemporaryDirectory() as d:
+            pids = []
+            for n in range(helpers):
+                pid = os.fork()
+                if pid: pids.append(pid); continue
+                try:
+                    yield from runs[n::helpers]
+                    with open(f"{d}/{n}", "wb") as f:
+                        pickle.dump([{k: v for k, v in m.items() if k not in w} for m, w in zip(memos, was)], f)
+                finally: os._exit(0)
+            for n, pid in enumerate(pids):
+                os.waitpid(pid, 0)
+                try:
+                    with open(f"{d}/{n}", "rb") as f:
+                        for m, got in zip(memos, pickle.load(f)): m.update(got)
+                except (OSError, EOFError, pickle.UnpicklingError): pass
+    yield from runs
+for run, rows in _replays_shared_out(_packed.items()):
     _mine = collections.defaultdict(list)
     for _c in _ball_plans[run]["catches"]: _mine[_c["stage"]].append(_c)
     _raised = {C.line_root(t["species"]) for sec in secs[run].values() if sec for t in sec["team"]}

@@ -12,7 +12,7 @@ It can only change at a PC; between two PCs it has to hold everyone who fights, 
 the wild battles or carries a field move there, with room for a gift that fights
 before the next one. Where that leaves the bird no seat, the flight is walked.
 """
-import re
+import functools, re
 import build_graph as G
 import constraints as C
 import hms as HM
@@ -34,6 +34,11 @@ def species_of(step):
         out.append((m.group(1), int(m.group(2)) if m.group(2) else None))
     return out
 
+@functools.lru_cache(maxsize=4)
+def _any_of(names):
+    """A pattern for any of these names, the longest first (Mew is in Mewtwo)."""
+    return re.compile("|".join(sorted(map(re.escape, names), key=len, reverse=True)))
+
 def received(step, names):
     """Display names of the species a route step puts in the player's hands."""
     if step["kind"] == "catch": got = [n for n, _ in species_of(step)]
@@ -41,7 +46,7 @@ def received(step, names):
         # gifts and one-off catches name the species in the stop's title; a trade's
         # "(give X)" is the one handed over, not received
         title = step["what"].split(" (give ")[0]
-        got = re.findall("|".join(sorted(map(re.escape, names), key=len, reverse=True)), title)
+        got = _any_of(tuple(names)).findall(title)
     else: got = []                # a rival stop names a starter
     return {n for n in got if n in names}
 
