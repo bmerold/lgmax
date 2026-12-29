@@ -297,6 +297,16 @@ JSON in `data/`. `tour.py` runs before `sections.py`, so `sections.py` may read 
   `ball_pool.INPUTS` (every `.py` is hashed already). `verify.py` also plays its catch battles in forked helpers
   (`_replays_shared_out`), which only fill the replays' memos: the loop itself still runs over every run, so a
   new replay it calls needs a seed, a memo keyed by all it depends on, and a place in that list.
+- **Trainers who walk up are in the drawn walks only** (`spotted.py`, the last thing `compact.py` does
+  to a run). A trainer who sees the player comes to the tile beside them and is a wall there until the
+  map is loaded again (`src/trainer_see.c`; `LoadObjEventTemplatesFromHeader`, `src/overworld.c`), so a
+  walk to a fight ends where the player is seen, the next one sets off there and goes round whoever
+  moved. Being seen from another tile is taken where that makes the two walks shorter. Who looks around
+  is taken to see the player on the first tile of a line (they turn to a running player), or, where that
+  leaves no way on, the stop says to wait. It is a correction to the payload (stop slots 5 and 7, the
+  leg's `st` and `mp`, and `up` = `[stop, x, y, last stop they still stand there]`, which `standsAt`
+  in the page reads): the route, the order of stops, the parties and the wild-battle counts stay. A new
+  kind of drawn walk goes in before `spotted.redraw`. verify.py replays every run with its own code.
 - **Game Corner TMs are a store** (`tms.GAME_CORNER_STORE`): the prize room sets no flag, so
   Thunderbolt, Ice Beam, Flamethrower, Shadow Ball and Iron Tail are unlimited from Celadon;
   `economy.py` prices each copy. A section buys one only if it uses it (`drop_idle_buys`): the freed

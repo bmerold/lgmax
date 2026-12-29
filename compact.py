@@ -7,6 +7,7 @@ import base64, collections, functools, json, os, re, sys
 import aides, ball_pool, balls, engine, evo_grind, playthrough, progression, capture, spares, stones, strip, trade_evos, training_cost
 import trade_lines
 import mart_paths
+import spotted
 import train_stops
 import economy as _E
 import constraints as C
@@ -729,6 +730,8 @@ def main():
                 "log": packed_log,
                 "rt": [pack_stop(s, *walk_of(s)) for s in stops],
                 "amb": amb,
+                # (spotted.redraw corrects the walks in "rt", "st" and "mp" at the end, and adds
+                # "up": the trainers who walk up to the player, and where they then stand)
                 "mp": [[mp, segs.get(mp, [])] for mp in seq],
                 "cl": clusters_of(seq),
             })
@@ -748,6 +751,7 @@ def main():
     def line(i): return C.line_root(_species[pool[i]])
 
     STONE_WARN = re.compile(r" — teach .+ BEFORE using the stone")
+    _walks = spotted.Walks(route)
     _grind = {}      # id(a run's solved sections) -> (them, its evolution grind plans)
     def pack_run(per_stage, purchases, starter, picks, idle=(), held=None, six=()):
         """`picks`: the run's one-time choices by display name. `idle`: (section, line root) of each fill-in that stays in the PC (spares.py).
@@ -1150,6 +1154,8 @@ def main():
         place = functools.lru_cache(maxsize=None)(lambda s: stop_places(rows[str(s)], s))
         for p in purchases:
             p["at"] = [[s, place(s)[i], *rest] for s, i, *rest in p["at"]]
+        # last, since only the drawn walks change: the trainers who walk up to the player
+        spotted.redraw(rows, order, places, route_steps_by_stage, _walks, pool, S, path_runs)
         return rows
 
     # The money model is small (an income curve + a shopping list), so it ships
@@ -1427,6 +1433,7 @@ def main():
     path = f"{OUT}/payload.json"
     # escaped so it stays safe to inline in a <script> element (script_json.py)
     script_json.dump(payload, path)
+    if _walks.stuck: print(f"walks through a trainer, for want of a way round: {sorted(_walks.stuck)}")
     print(f"pool strings: {len(pool)}")
     print(f"encounters: {len(out_encs)}")
     print(f"payload.json: {os.path.getsize(path)/1e6:.2f} MB")
