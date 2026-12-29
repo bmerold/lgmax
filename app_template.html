@@ -1822,6 +1822,13 @@ const TPICS = DATA.tpics || {};
    tile each trainer/NPC/item-ball stop is anchored to: {map: {"x,y": [key,h]}}. */
 const OW = DATA.ow || {};
 const OWBYMAP = DATA.owByMap || {};
+/* The tile stop i of a leg is drawn on while the player is on the way to stop `now`. A trainer
+   who saw the player has walked up to them and stays there until the map is left (spotted.py's
+   leg rows `up`: [stop, x, y, the last stop they still stand there at]). */
+const standsAt = (L, i, now) => {
+  const up = (L.up || []).find(u => u[0] === i && now > i && now <= u[3]);
+  return up ? [up[1], up[2]] : [L.rt[i][3], L.rt[i][4]];
+};
 /* Choices the run makes once and keeps; the section parties are solved with
    these locked, so a single Eevee can't become a Vaporeon in one town and a
    Jolteon in the next. */
@@ -3178,7 +3185,7 @@ function renderSecPanel(id, leg){
     const mp = s[2];
     if (!MAPART[mp]) return;
     (pinsByMap[mp] = pinsByMap[mp] || []).push(
-      {n: i + 1, x: s[3], y: s[4], kind: str(s[0]), what: stopName(s),
+      {n: i + 1, x: standsAt(L, i, nextIdx)[0], y: standsAt(L, i, nextIdx)[1], art: s[3] + "," + s[4], kind: str(s[0]), what: stopName(s),
        walk: s[5], fly: s[6], walkFly: (standInHop(d, s) || [0, 1])[1] === 0,
        teleport: s[14], dig: s[15], species: (s[8] || []).length,
        underfoot: s[9], renew: str(s[10]), hunt: s[11] || 0, huntHi: s[13] || 0,
@@ -3259,7 +3266,7 @@ function renderSecPanel(id, leg){
             // the game's own graphic under the numbered pin: a sprite for the
             // trainer/NPC/item ball you interact with, its feet on the tile; a
             // ghost marker for a hidden item, which has no on-screen sprite.
-            const a = anc[p.x + "," + p.y], spr = a && OW[a[0]];
+            const a = anc[p.art], spr = a && OW[a[0]];
             // a hidden item shows no sprite in-game, so its item ball is drawn
             // ghosted; both it and a real sprite are "art" the number badges above
             const ghost = !spr && p.kind === "hidden" && OW["ITEM_BALL"];
@@ -4712,7 +4719,9 @@ function playDesc(ctx, row){
     const opps = row ? row[4] : [];
     const link = row ? ` — <button class="fightlink" data-enc="${esc(row[1])}"
       data-n="${node.stopIdx + 1}">full matchup analysis ↗</button>` : "";
-    return `Walk the ${walk}-step green path to the pin and battle. The plan
+    // one who sees you before the pin walks up (`up`, see standsAt)
+    const meets = (ctx.L.up || []).some(u => u[0] === node.stopIdx);
+    return `Walk the ${walk}-step green path${meets ? `. <b>${esc(what)}</b> sees you where it ends and walks up to battle` : " to the pin and battle"}. The plan
       under each opponent is the run's answer, in order${link}.`;
   }
   if (kind === "item")
@@ -5006,8 +5015,10 @@ function renderPlayMap(ctx){
   // pins: every stop of this leg on this map, each under the game's own sprite
   let pins = "", owHtml = "";
   const anc = OWBYMAP[node.map] || {};
+  const now = node.stop ? node.stopIdx : (L.rt || []).indexOf(node.st);
   (L.rt || []).forEach((st, i) => {
     if (st[2] !== node.map) return;
+    const [sx, sy] = standsAt(L, i, now);
     const key = stopKey(st);
     const cur = node.stop && node.stopIdx === i;
     const a = anc[st[3] + "," + st[4]], spr = a && OW[a[0]];
@@ -5016,14 +5027,14 @@ function renderPlayMap(ctx){
     const artW = spr ? (a[2] || 16) : 16;   // see region map: width keeps aspect, centred on the tile
     if (spr || ghost) owHtml += `<img class="owsprite${ghost ? " owfaded" : ""}" alt="" aria-hidden="true"
       src="data:image/png;base64,${OW[spr ? a[0] : "ITEM_BALL"]}"
-      style="left:${st[3] * 16 - (artW - 16) / 2}px;top:${(st[4] + 1) * 16 - artH}px;width:${artW}px;height:${artH}px"${
+      style="left:${sx * 16 - (artW - 16) / 2}px;top:${(sy + 1) * 16 - artH}px;width:${artW}px;height:${artH}px"${
       ghost ? ' title="hidden item — no sprite shows in-game"' : ""}>`;
     else if (str(st[0]) === "hidden") owHtml += `<span class="owhidden"
-      style="left:${st[3] * 16}px;top:${st[4] * 16}px" title="hidden item — no sprite">?</span>`;
+      style="left:${sx * 16}px;top:${sy * 16}px" title="hidden item — no sprite">?</span>`;
     const onArt = spr || ghost;
-    const py = onArt ? (st[4] + 1) * 16 - artH : (st[4] + 0.5) * 16;
+    const py = onArt ? (sy + 1) * 16 - artH : (sy + 0.5) * 16;
     pins += `<button class="mark${onArt ? " onspr" : ""}${DONE.has(key) ? " done" : ""}${cur ? " cur" : ""}"
-      data-jump="${i}" style="left:${(st[3] + 0.5) * 16}px;top:${py}px;
+      data-jump="${i}" style="left:${(sx + 0.5) * 16}px;top:${py}px;
       background:${(RKIND[str(st[0])] || RKIND.event).color}"
       title="${i + 1}. ${esc(stopName(st))}">${i + 1}</button>`;
   });
