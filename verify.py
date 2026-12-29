@@ -3825,6 +3825,7 @@ _gol, _grav, _geo = "SPECIES_GOLEM", "SPECIES_GRAVELER", "SPECIES_GEODUDE"
 _tr = lambda form, since=9, **sec: _STRIP._traded({"team": [{"species": _gol}], **sec}, {_geo: form}, {_geo: (since, 0)}, 19, _names)
 _reader = object.__new__(_PT.Player)
 _reader.names, _reader.pool = _names, _pool
+_reader.s, _reader.trades, _reader.ready = 19, collections.defaultdict(list), {}
 _reader.party, _reader.box = [_PT.Mon("Graveler", 1)], [_PT.Mon("Graveler", 2)]
 _reader.trade_up({"pp": [[_pi["Golem"], 0, [], 0, 31, -1, 0]]}, {_geo: "Golem"})
 check("a trade evolution is made as the section that fields it starts, by one in the party and not one in the PC",
@@ -3832,6 +3833,67 @@ check("a trade evolution is made as the section that fields it starts, by one in
       and not _tr(_grav, standIn={"away": ["Golem"], "events": []})
       and (_reader.party[0].name, _reader.box[0].name) == ("Golem", "Graveler"),
       f"{_tr(_grav)} {_reader.party[0].name} {_reader.box[0].name}")
+# And the page says to make it. A core six's Golem just replaced its Graveler in the party strip,
+# with no line telling the player to trade it. Every traded form a run fields has one line, no
+# later than its first battle or field move and than any PC line that calls it by the new name,
+# with the Pokémon in the party, at a PC the walk (or the section's own swap) passes; one the
+# section still has to raise to the form that is traded has it on the Train stop that does.
+_trade_from = {ev["to"]: sp for sp, evs in E.EVOS.items() for ev in evs if ev["method"].startswith("TRADE")}
+_evolves_at = {ev["to"]: P.evolve_level(sp, ev["to"], ev["param"]) for sp, evs in E.EVOS.items()
+               for ev in evs if ev["method"] == "LEVEL"}
+# line root -> the names the route hands it over as: a wild Haunter below Lv 25 is one already
+_handed = collections.defaultdict(set)
+for _st in _routej["stages"]:
+    for _x in _st["steps"]:
+        for _n in _standin.received(_x, _names): _handed[C.line_root(_names[_n])].add(_n)
+def _trade_faults(run, rows, solved, held):
+    bad, said, need, named = [], collections.defaultdict(list), {}, {}
+    for s in sorted(map(int, rows)):
+        row, sec = rows[str(s)], solved[str(s)]
+        at, rt = _stops_of(s, row), [x for L in row["legs"] for x in L["rt"]]
+        used = _STRIP.uses(sec, _steps_of[s], _names, _SEC.R.battle_key, wild=True, field=True)
+        for t in sec["team"]:
+            if t["species"] in _trade_from and (u := used.get(C.line_root(t["species"]))):
+                need.setdefault(t["name"], (s, at[min(u)[0]]))
+        sw = row.get("sw")
+        for k, xs in ([(0 if sw[0] else sw[1], sw[3] + [x[0] for x in sw[4]])] if sw else []) + [
+                (b[0], b[2] + [x[0] for x in b[3]]) for b in row.get("bx", [])]:
+            for x in xs: named.setdefault(_pool[x], (s, k))
+        for k, town, frm, to, lv, late in row.get("tv", []):
+            frm, to = _pool[frm], _pool[to]
+            said[to].append((s, k))
+            root = C.line_root(_names[to])
+            bills = [e for e in sec.get("training") or [] if C.line_root(e["species"]) == root]
+            if _trade_from.get(_names[to]) != _names[frm]: bad.append((run, s, frm, to, "no such trade"))
+            step = next((i for i, j in enumerate(at) if j >= k), len(at) - 1)
+            along = held[s][step][0] | set(held[s][step][1])
+            if root not in along: bad.append((run, s, k, to, "not in the party"))
+            if lv:
+                tr = rt[k][18]
+                if not (town and tr and (bill := sec["training"][tr[0]]) in bills and bill["from"] < lv <= bill["to"] and lv == _evolves_at.get(_names[frm])):
+                    bad.append((run, s, k, to, "not on the Train stop that reaches the level", lv))
+                continue
+            # caught below the level its trade takes, it has been raised to it by now
+            if any(e["from"] < _evolves_at.get(_names[frm], 0) and frm not in _handed.get(root, ()) for e in bills):
+                bad.append((run, s, k, to, "still has to be raised to", frm))
+            if late == 2:       # sent back: no PC passed since it joined, and a town that has one
+                got = next(i for i, h in enumerate(held[s]) if root in h[0] | set(h[1]))
+                if any(map(_SEC.pc_on_walk, _steps_of[s][got:step + 1])) or not _SEC.pc_on_walk({"path": [[town, 0, 0]]}):
+                    bad.append((run, s, k, to, "sent back past a PC, or to a town with none", town))
+                continue
+            # (a line on the Train stop of that same town comes ahead of the walk past its PC)
+            until = max(step, min(used.get(root, [(step, 0)]))[0]) if rt[k][18] else step
+            if not (any((pc := _SEC.pc_on_walk(x)) and pc[0] == town for x in _steps_of[s][step:until + 1]) or (sw and sw[0] and sw[2] == town)
+                      or any(b[0] == k and b[1] == town for b in row.get("bx", []))):
+                bad.append((run, s, k, to, "no PC there", town))
+    for to, when in need.items():
+        if len(said[to]) != 1: bad.append((run, to, "lines", said[to])); continue
+        if said[to][0] > min(when, named.get(to, when)): bad.append((run, to, said[to][0], "needed by", when, named.get(to)))
+    return bad + [(run, to, "never fielded") for to in said if said[to] and to not in need]
+_trade_bad = [x for run in _packed for x in _trade_faults(run, _packed[run], secs[run], _held_by[run])]
+_trade_n = {m: sum(len(row.get("tv", [])) for run, rows in _packed.items() if f"/{m}/" in f"/{run}" for row in rows.values()) for m in ("no", "yes")}
+check("every trade evolution a run fields has one line, at a PC in time, or on the Train stop that readies it",
+      not _trade_bad and not _trade_n["no"] and _trade_n["yes"] > 0, f"{_trade_n}, {len(_trade_bad)}: {_trade_bad[:4]}")
 check("the played runs raise no other kind of fault", not set(_played) - set(_PT.CHECKS), str(sorted(_played)))
 # Level grinding is a step of the walk (train_stops.py). The guide billed the grind in a card at
 # the top of the section and nowhere else, and a LeafGreen Squirtle run walked into the Route 22
