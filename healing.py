@@ -351,7 +351,7 @@ class _Trial:
     def cure(self, status):
         """Use what cures a status: its own item or berry, what cures them all, the shop's."""
         have = sorted((i for i in CURES if self.bag[i] > 0 and status in CURES[i] and i not in HP),
-                      key=lambda i: (len(CURES[i]), price(i))) or [i for i in self.open.get("cures", ()) if status in CURES[i]]
+                      key=lambda i: (len(CURES[i]), price(i))) or [i for s, i in self.open.get("cures", {}).items() if s == status]
         if not have: self.lacked[status] += 1; return False
         self._take(min(have, key=lambda i: (len(CURES[i]), price(i), i)))
         return True
@@ -502,14 +502,18 @@ def plan(made, caps=None):
         """(what each trial wants of the shop, over its own bag, from stop k until each due
         class is next on sale; the share that wanted a larger Potion than `hp`)."""
         ends = {c: next((x for x in first[c] if x > k), len(stops)) for c in due}
-        cures = {min((i for i in sells(k, c)), key=lambda i: (price(i), i)) for c in due if c != "hp"}
+        cure = {c: min((i for i in sells(k, c)), key=lambda i: (price(i), i)) for c in due if c != "hp"}
+        cures = set(cure.values())
         used, small = [], 0
         for t in trials:
             t = t.copy()
-            t.open = {"hp": hp, "cures": cures}
+            t.open = {"hp": hp}
             seen = collections.Counter()
             for x in range(k, max(ends.values())):
                 was = t.wanted.copy()
+                # a Full Heal is wanted for each status only until that one's own cure is on
+                # sale: Cinnabar's was bought for a poisoning after Vermilion's Antidotes
+                t.open["cures"] = {c: i for c, i in cure.items() if x < ends[c]}
                 if x == ends.get("hp"): small += t.lacked["hp"] > 0
                 if (i := found(stops[x][2])): t.bag[i] += 1
                 t.stop(x, acts[x], peaks[x])

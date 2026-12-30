@@ -453,7 +453,10 @@ def _past_obstacles(path, n):
         if here != m: break
         d = max(abs(x - x0), abs(y - y0), 1)
         if any((x0 + (x - x0) * i // d, y0 + (y - y0) * i // d) in hm for i in range(1, d + 1)): last = k
-    return last + 1 if last is not None and last + 1 < len(path) else n
+    if last is not None and last + 1 < len(path): return last + 1
+    # or the way out is through a house: Fuchsia's fenced pond is left by the Fishing Guru's
+    # two doors (FuchsiaCity_House2's warps), and the Center is in reach from the far one
+    return next((k for k in range(n + 1, len(path)) if path[k][0] == m and WD.center_on_foot(tuple(path[k]))), n)
 
 _ROUTE_POS = None
 
@@ -1014,6 +1017,7 @@ class Member:
         ground to the section's level (training_cost.Roster.resting)."""
         share = self.hp / self.maxhp
         self.mon, self.obey, self.base = mon, obey, (mon, obey)
+        self.species, self.name, self.types = mon["species"], mon["name"], mon["types"]
         self.maxhp, self.level = mon["stats"]["hp"], mon["level"]
         self.hp, self.pool = share * self.maxhp, list(pool)
         self.moves = []
@@ -1643,7 +1647,8 @@ def dex_evolutions(avail):
         # catch (the Celadon Grimer needs Surf to reach its fishing tile) lands
         # stages after availability suggests, and "evolve it" must not precede it.
         bs = avail.get(frm, {}).get("stage") if frm else None
-        rc = route_catch_stages().get(fname) if frm else None
+        # (a form caught later in place of a grind is the run's to wait for: run_dex_rows)
+        rc = route_catch_stages().get(fname) if frm and frm not in later_catches(avail) else None
         if rc is not None:
             bs = rc if bs is None else max(bs, rc)
         if bs is not None and bs >= disp and bs + 1 <= _MAX_STAGE:
@@ -1664,6 +1669,82 @@ def fielded_before(run, root, stage=None):
     return [(t["species"], t["level"], not t.get("idle"))
             for st in sorted(run, key=int) if stage is None or int(st) < int(stage)
             for t in (run[st] or {}).get("team", []) if C.line_root(t["species"]) == root]
+
+_LATER = None
+def later_catches(avail):
+    """species -> (stage, top level, map) of the catch stop that hands over a form the first
+    of its line would otherwise be ground up to (dex_source.py: the hunt is the quicker)."""
+    global _LATER
+    if _LATER is None:
+        import weaken
+        _LATER, names = {}, {v["name"]: k for k, v in E.SPECIES.items()}
+        for st in _route_stages():
+            for s in st["steps"]:
+                if s.get("kind") != "catch": continue
+                for n in (str(x).split(" (")[0] for x in s.get("species") or []):
+                    rec = avail.get(names.get(n)) or {}
+                    if (rec.get("kind") == "evolution" and names[n] not in _LATER
+                            and str(rec.get("evoMethod", "")).startswith("LEVEL")):
+                        _LATER[names[n]] = (st["stage"], weaken.wild_levels(s, n)[-1][0], s["map"])
+    return _LATER
+
+def result_at(result, stage):
+    """A run's section, whichever way its stages are keyed."""
+    return result.get(stage) or result.get(str(stage))
+
+def run_dex_rows(result, avail, six=()):
+    """({stage: rows}, {stage: waits}): the Pokedex evolutions this run makes, and the ones it
+    leaves for a later catch. A form the route catches later on is not ground up to, unless
+    the run's own fights bring one there first (grows_free) or a section has one along that
+    could be nothing less. What evolves from a caught form then waits for that catch, and
+    starts at its level: a Pidgeotto caught at 40 is a Pidgeot one level on. A core run asks
+    as it goes, with the sections solved so far; the answer for a section it has reached
+    stays the same."""
+    by_name = {v["name"]: k for k, v in E.SPECIES.items()}
+    later, held = later_catches(avail), {}
+    out, waits = defaultdict(list), defaultdict(list)
+    rows = [(st, by_name[r["from"]], by_name[r["to"]], r)
+            for st, rs in dex_evolutions(avail).items() for r in rs]
+    depth = lambda sp: 0 if TC._pre_evo(sp) is None else 1 + depth(TC._pre_evo(sp))
+    made = {}           # form -> the section its row ended up in
+    for st, frm, to, r in sorted(rows, key=lambda x: (depth(x[2]), x[0], x[3]["to"])):
+        st = max(st, made.get(frm, st))         # nothing evolves from a form not made yet
+        got = later.get(to)
+        if got and not grows_free(to, st, result, six):
+            along = next((int(s) for s in sorted(result, key=int) if int(s) <= got[0]
+                          for t in (result[s] or {}).get("team", [])
+                          if t["species"] == to or C.evolves_into(to, t["species"])), None)
+            if along is None:
+                held[to] = got
+                if got[0] >= st: waits[st].append({"from": r["from"], "to": r["to"], "stage": got[0], "map": got[2]})
+                continue
+            st = max(st, along)
+            # The training a section bills one it sends in goes up from the earlier form, so
+            # it makes this evolution on its way: no grind is asked for besides.
+            if any(t["species"] == to or C.evolves_into(to, t["species"]) for t in result_at(result, along)["team"]
+                   if not t.get("idle")): r = {**r, "fights": True}
+        elif frm in held:
+            stage, top, _map = held[frm]
+            st = min(max(st, stage + 1), _MAX_STAGE)
+            lv = (avail[to] or {}).get("evoParam")
+            if str(avail[to].get("evoMethod", "")).startswith("LEVEL") and isinstance(lv, int):
+                lv = max(P.evolve_level(frm, to, lv), top + 1)
+                r = {**r, "note": None, "caughtAt": top, "lv": lv,
+                     "how": f"level it to {lv}" + (" (it evolves on its next level-up)" if lv == top + 1 else "")}
+        # A row is where the player's one becomes the form, so not before a section that still
+        # has it along as an earlier one: a core's Dratini rides at its own level past the
+        # section the shared curve has a Dragonair in. (A grind a core run made for a line
+        # outside its six has been made by then, and stays where its experience was counted.)
+        if (got or not six or C.line_root(to) in six) and TC._pre_evo(to) == frm:
+            forms = [(int(s), t["species"] == to or C.evolves_into(to, t["species"])) for s in sorted(result, key=int)
+                     for t in (result[s] or {}).get("team", []) if C.line_root(t["species"]) == C.line_root(to)
+                     and (t["species"] == to or C.evolves_into(t["species"], to) or C.evolves_into(to, t["species"]))]
+            first = next((s for s, grown in forms if grown), None)
+            if first and first > st and any(s >= st and not grown for s, grown in forms if s < first): st = first
+        out[st].append(r)
+        made[to] = st
+    for st in out: out[st].sort(key=lambda r: r["to"])
+    return dict(out), dict(waits)
 
 def grows_free(to, stage, run, six=()):
     """Whether the run's own fights bring a line to the form `to`, so that its Pokedex
@@ -1687,6 +1768,9 @@ def price_dex_evos(result, avail, six=()):
     (Caterpie -> Metapod -> Butterfree) is one mon raised up its chain, so each row pays
     only the levels past the previous one. Stones, trades and friendship cost no XP,
     unless the timing plan holds one until a move's level. `six`: a core run's line roots."""
+    own, waits = run_dex_rows(result, avail, six)
+    for st, sec in result.items():
+        if sec: sec["dexEvos"], sec["dexWaits"] = own.get(int(st), []), waits.get(int(st), [])
     seat_late_evos(result, avail, six)
     by_name = {v["name"]: k for k, v in E.SPECIES.items()}
     rows = []
@@ -1700,7 +1784,9 @@ def price_dex_evos(result, avail, six=()):
             # the level the evolution really happens at: a held one (evo_timing)
             # waits for its move -- a held stone evolution included, which then
             # costs XP like a level-up one
-            if rec.get("holdTo"):
+            if r.get("lv"):
+                lv = r["lv"]                 # raised on from the later catch (run_dex_rows)
+            elif rec.get("holdTo"):
                 lv = rec["holdTo"]
             elif str(rec.get("evoMethod", "")).startswith("LEVEL"):
                 lv = rec.get("evoParam")
@@ -1708,12 +1794,12 @@ def price_dex_evos(result, avail, six=()):
                     lv = max(lv, TC.first_level_as(tgt, avail))
             else:
                 lv = None
-            if not frm or not isinstance(lv, int) or grows_free(tgt, st, result, six):
+            if not frm or not isinstance(lv, int) or r.get("fights") or grows_free(tgt, st, result, six):
                 continue
             rows.append((C.line_root(tgt), lv, frm, st, r))
     done = {}                       # line root -> level its grind already reached
     for root, lv, frm, st, r in sorted(rows, key=lambda x: (x[0], x[1])):
-        start = max([TC.obtained_level(frm, avail), done.get(root, 0)]
+        start = max([r.get("caughtAt") or TC.obtained_level(frm, avail), done.get(root, 0)]
                     + [was for _sp, was, _f in fielded_before(result, root, st)])
         if lv > start:
             r["sec"] = round(TC.grind_seconds(frm, start, lv, avail))
@@ -2507,6 +2593,7 @@ def run_section(team, battles, badges, heal_after_idx, tm_value=None,
                 for m in team: m.restore(); m.leg_mark()
                 log[-1]["healedAfter"] = why
             continue
+        before_it = trainers_seen       # the trainers fought before this one
         if enc["kind"] == "wild":
             # You cannot pick your lead against something you have not seen yet.
             # One Pokemon walks the route and meets whatever the grass sends;
@@ -2688,13 +2775,14 @@ def run_section(team, battles, badges, heal_after_idx, tm_value=None,
         # The last foe can go down with the last member: a Self-Destruct that empties both
         # sides is a draw, and the game handles a draw as a loss (sEndTurnFuncsTable's
         # B_OUTCOME_DREW is HandleEndTurn_BattleLost, src/battle_main.c). Only who is along
-        # counts: one not caught yet, or in the PC, saves nobody. Every foe was
+        # counts: one not caught yet, or in the PC, saves nobody, and nor does the Lapras Silph
+        # Co. hands over after its Rival is beaten (SilphCo_7F scripts.inc). Every foe was
         # answered, and the player blacks out all the same. Not applied in the League yet
         # (`kit`), where the same draw still counts as a win in the replays: it is a loss
         # there too, and moves clear levels (LeafGreen's Blastoise, Lapras, Magneton,
         # Ninetales, Snorlax, Weezing from L53 to L55), so it needs league_sets.py rerun.
         if kit is None and entries and failed == failed_before and not any(
-                m.hp > 0 and JOIN_AT.get(m.species, 0) <= trainers_seen and has_room(m, team, trainers_seen) for m in team):
+                m.hp > 0 and JOIN_AT.get(m.species, 0) <= before_it and has_room(m, team, before_it) for m in team):
             failed += 1
         log.append({"enc": enc["name"], "id": enc["id"], "kind": enc["kind"],
                     "location": enc["location"], "steps": entries,
@@ -2910,12 +2998,48 @@ def rest_carriers(team, extra, sc, battles, badges, heal_idx, carry, stage, obj,
         else: m.sits = False
     return sc
 
-def settle_idle(team, idle, stage, level, badges, avail, roster):
+def as_held(m, stage, avail, roster, jobs):
+    """The form a member that fights nobody really has. Nobody grinds it to a form the route
+    catches later on (run_dex_rows), so a Rattata along for Cut stays one until its fights
+    or that catch, if the earlier form can use the field moves it is there for (`jobs`)."""
+    later, form, have = later_catches(avail), m.species, roster.held(m.species, avail)
+    def waits(sp):
+        """Is this form, or one it comes through, still to be caught? A Pidgeot flies no
+        better than its Pidgey, and comes through the Pidgeotto of the Berry Forest."""
+        while sp:
+            if sp in later: return later[sp][0] >= stage
+            sp = TC._pre_evo(sp)
+        return False
+    while (waits(form) and have < TC.first_level_as(form, avail)
+           and (pre := TC._pre_evo(form)) and avail.get(pre, {}).get("stage", 99) <= stage):
+        form = pre
+    if form == m.species: return form
+    pool = O.move_pool(form, have, stage)
+    return form if all(mv in pool or HM.can_learn(form, mv) for mv in jobs) else m.species
+
+def settle_idle(team, idle, stage, level, badges, avail, roster, hm_plan):
     """Put each member that fights nobody back at the level it really has, with the moves
     it can know there and the field moves it is along for."""
     for m in team:
         if m.species not in idle: continue
-        real = min(m.level, roster.resting(m.species, avail))
+        jobs = [p["move"] for p in hm_plan if p.get("species") == m.species]
+        form = as_held(m, stage, avail, roster, jobs)
+        if form != m.species:
+            real = roster.held(m.species, avail)
+            was, pool = m.species, O.move_pool(form, real, stage)
+            # (an HM move can't be forgotten on the road, so one learnt for another section
+            # stays, where this form learns it at all: a Rattata has no Strength, a Raticate has)
+            moves = [mv for mv in m.moves if mv in pool or mv in jobs or mv == TELE_MOVE
+                     or mv in HM.HM_MOVE.values() and HM.can_learn(form, mv)]
+            m.settle(O.player_mon(form, real), moves, pool, obey_factor(form, real, badges, avail))
+            for p in hm_plan:
+                if p.get("species") == was: p.update(species=form, by=E.SPECIES[form]["name"])
+            if was in JOIN_AT: JOIN_AT[form] = JOIN_AT.pop(was)
+            idle.discard(was); idle.add(form)
+            continue
+        # one the route has caught as it is, since, needs no raising to be it
+        got, have = later_catches(avail).get(m.species), roster.held(m.species, avail)
+        real = min(m.level, max(have, got[1]) if got and got[0] < stage else roster.resting(m.species, avail))
         if real == m.level: continue
         pool = O.move_pool(m.species, real, stage)
         moves = [mv for mv in m.moves
@@ -3728,7 +3852,11 @@ def _solve_section(stage, encs, starter, avail, tm_value=None, carry=None, moon_
         # every line of it fights (core.league_idle). Elsewhere, only one that no replay
         # ever sends in is idle.
         idle = set() if core else idle - {sp for (sp, _mv), v in league_throws().items() if v > 0}
-    if idle: settle_idle(final["team"], idle - set(core), stage, level, badges, avail, train_roster)
+    if idle:
+        rest = idle - set(core or ())
+        kept = idle - rest
+        settle_idle(final["team"], rest, stage, level, badges, avail, train_roster, hm_plan)
+        idle = rest | kept
     if O.TM_OWNER:      # the measuring passes keep no memory of the moves, and price every TM
         if idle_share is not None:
             if stage == TAC.LEAGUE_STAGE: league_use = league_throws()

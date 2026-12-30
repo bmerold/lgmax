@@ -190,7 +190,7 @@ STATIC_SOURCES = [
     ("SPECIES_CLEFAIRY",  15, "prize",    "Celadon Game Corner prize"),
     ("SPECIES_PORYGON",   15, "prize",    "Celadon Game Corner prize"),
     ("SPECIES_EEVEE",     15, "gift",     "Celadon Condominiums roof, L25"),
-    ("SPECIES_HYPNO",     18, "static",   "Pokemon Tower, L30"),
+    ("SPECIES_HYPNO",     28, "static",   "Berry Forest, Three Island (Lostelle), L30"),
     # The Ghost Marowak on Pokemon Tower 6F can't be caught (a scripted fight, kept as
     # a tour event), so it is NOT how you obtain Marowak -- you evolve a Cubone at L28.
     # Listing it here as a static masked that evolution, leaving the Dex/guide with no
@@ -315,7 +315,7 @@ def trade_availability(held):
     out = {sp: dict(rec) for sp, rec in held.items() if rec["kind"] != "evolution"}
     for sp, want, stage, where in INGAME_TRADES:
         if want in held:
-            _record(out, sp, max(stage, held[want]["stage"]),
+            _record(out, sp, max(stage, held[want]["stage"], TRADE_WAITS.get(sp, 0)),
                     f"In-game trade for {E.SPECIES[want]['name']} ({where})", "ingame_trade")
     return out
 
@@ -364,8 +364,43 @@ def use_evo_timing(plan=None):
     if plan is None:
         path = evo_timing_path()
         plan = _json.load(open(path)) if _os.path.exists(path) else {}
+        # the plan is made on the route, so whoever adopts the one takes the other's word
+        # for which forms it raises instead of catching
+        route = _os.path.join(_os.path.dirname(path), "route.json")
+        if _os.path.exists(route): use_route_sources(_json.load(open(route)))
     EVO_DELAYS.update(plan)
     return dict(EVO_DELAYS)
+
+# The evolved forms the route leaves in the grass because the form before them is quicker to
+# raise (dex_source.py): it catches the Dratini and not the 1% Dragonair beside it. For a run
+# they come from evolving, so full_availability gives them no wild source.
+RAISED = set()
+# received species -> the section of an in-game trade that waits for a form the route catches
+# instead of raising (LeafGreen's Lickitung wants a Slowbro)
+TRADE_WAITS = {}
+
+def use_route_sources(route):
+    """Adopt the route's choice of what to raise: every form with a wild source that no catch
+    stop lists, where one lists the form it evolves from by level. Opt-in like the timing
+    plan: the route itself is made without it."""
+    RAISED.clear(); TRADE_WAITS.clear()
+    names = {E.SPECIES[sp]["name"]: sp for sp in E.SPECIES}
+    got = {names.get(str(n).split(" (")[0]) for st in route["stages"] for s in st["steps"]
+           if s.get("kind") == "catch" for n in s.get("species") or []}
+    base = base_availability()
+    for frm, evos in E.EVOS.items():
+        for ev in evos:
+            to = ev["to"]
+            if (ev["method"] == "LEVEL" and frm in got and to not in got
+                    and (base.get(to) or {}).get("kind") == "wild"
+                    and base[to]["stage"] <= ROUTE_MAX_STAGE):
+                RAISED.add(to)
+    grown = {ev["to"] for evos in E.EVOS.values() for ev in evos if ev["method"] == "LEVEL"}
+    for sp, want, _stage, _where in INGAME_TRADES:
+        if want in got and want in grown:
+            TRADE_WAITS[sp] = next((st["stage"] for st in route["stages"] for s in st["steps"]
+                                    if s["what"].startswith(f"Trade for {E.SPECIES[sp]['name']} (give")), 0)
+    return set(RAISED)
 
 def evo_delay(frm, to):
     """The level `frm` is held to before evolving into `to`, or None."""
@@ -389,7 +424,8 @@ def full_availability():
     """Propagate evolutions forward. Returns species -> record with the earliest
     stage the player could actually have that species in hand (under the
     evolution-timing plan, when one is in use)."""
-    avail = _evolve_forward(trade_availability(_evolve_forward(base_availability())))
+    base = {sp: rec for sp, rec in base_availability().items() if sp not in RAISED}
+    avail = _evolve_forward(trade_availability(_evolve_forward(base)))
     for rec in avail.values():
         rec.setdefault("requiresTrade", False)
     return avail

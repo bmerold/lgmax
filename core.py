@@ -579,16 +579,16 @@ def dex_grinds(stage, starter, result, ledger, roster, raiser, targets, avail):
         if form: party.append((E.SPECIES[form]["name"], form, lv,
                                tuple(S._MOVE_CONST[x["name"]] for x in m["moves"])))
     rows = []
-    for r in S.dex_evolutions(avail).get(stage, []):
+    for r in S.run_dex_rows(result, avail, set(six))[0].get(stage, []):
         to = _species_by_name(r["to"])
-        lv = EG.target_level(to, avail)
+        lv = EG.row_level(r, to, avail)
         if (lv and C.line_root(to) not in six and C.starter_of(to) in (None, starter)
                 and C.allowed(to) and not S.grows_free(to, stage, result, six)):
-            rows.append((C.line_root(to), lv, to, r["to"]))
+            rows.append((C.line_root(to), lv, to, r["to"], EG.caught_later(r)))
     out = []
-    for root, lv, to, name in sorted(rows):
+    for root, lv, to, name, later in sorted(rows, key=lambda x: x[:4]):
         own = EG._fielded(result, stage, set(EG._line_below(to)))
-        plan = raiser.plan(stage, to, name, lv, own, tuple(party))
+        plan = raiser.plan(stage, to, name, lv, own, tuple(party), later=later)
         roster.raised[root] = max(lv, roster.raised.get(root, 0))
         if not plan: continue        # nobody in hand can make it: the page plans it after the training
         out.append(plan)

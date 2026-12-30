@@ -322,6 +322,19 @@ def target_level(to, avail):
     return None
 
 
+def row_level(r, to, avail):
+    """target_level for one run's row: one raised on from a later catch says its own level
+    (sections.run_dex_rows)."""
+    return r.get("lv") or target_level(to, avail)
+
+
+def caught_later(r):
+    """(form, level) of the catch a run's row raises on from, where that isn't the first of
+    the line, or None."""
+    by_name = {v["name"]: k for k, v in E.SPECIES.items()}
+    return (by_name[r["from"]], r["caughtAt"]) if r.get("caughtAt") else None
+
+
 def _got_level(form, avail):
     """The level a catch of this form comes at: the top of its wild range, as the rest of
     the guide reckons (training_cost.obtained_level), read for the form itself -- a wild
@@ -474,16 +487,18 @@ class Raiser:
         by_name = {v["name"]: k for k, v in E.SPECIES.items()}
         self.raised[C.line_root(to)] = (by_name[plan["base"]], plan["gotLevel"], plan["target"])
 
-    def plan(self, stage, to, name, lv, own, party, trained=()):
+    def plan(self, stage, to, name, lv, own, party, trained=(), later=None):
         """The plan of the row into `to` (`name`) at `lv`, or None. `party`: the partners in
         hand as the section starts (_party). `own`: the run's own one of the line, as
         (form, level), or None. `trained`: the party to plan with where `party` can't
-        make it."""
+        make it. `later`: the catch the row raises on from (caught_later)."""
         root, avail = C.line_root(to), self.avail
         # the world as the section finds it: what this section opens isn't open yet
         gate, start_at = max(0, stage - 1), self.starts[stage]
         below = _line_below(to)
-        if root in self.raised:
+        if later:
+            cands = [(*later, later[1], False)]
+        elif root in self.raised:
             cands = [(*self.raised[root], False)]
         elif own:
             cands = [(own[0], own[1], own[1], True)]
@@ -542,7 +557,7 @@ def plans(result, evos, route, avail):
     for stage, rs in evos.items():
         for r in rs:
             to = by_name.get(r["to"])
-            lv = to and target_level(to, avail)
+            lv = to and row_level(r, to, avail)
             if not lv: continue
             if r.get("sec") and int(stage) in raiser.starts:
                 rows.append((C.line_root(to), lv, int(stage), to, r))
@@ -556,6 +571,6 @@ def plans(result, evos, route, avail):
         else:
             got = raiser.plan(stage, to, r["to"], lv, _fielded(result, stage, set(_line_below(to))),
                               _party(result, stage, root, avail),
-                              _party(result, stage, root, avail, trained=True))
+                              _party(result, stage, root, avail, trained=True), caught_later(r))
         if got: out.setdefault(stage, []).append(got)
     return {st: sorted(ps, key=lambda p: p["to"]) for st, ps in out.items()}

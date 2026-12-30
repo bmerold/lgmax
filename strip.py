@@ -71,7 +71,9 @@ def uses(sec, steps, names, battle_key, wild=False, field=False):
             if p[0] in leads: out[leads[p[0]]].append((i, c))
         if not field: continue
         for mv, at in FM.used(step).items():
-            if mv in carries: out[carries[mv]].append((i, at[0][0]))
+            # every one of them: a walk from Route 12's water to Route 6's pond passes
+            # Lavender's PC between the two, and its surfer was put away there for a trade
+            if mv in carries: out[carries[mv]].extend((i, c) for c in sorted({c for c, *_ in at}))
         if step.get("fly") and FLY in carries: out[carries[FLY]].append((i, -1))
     return out
 

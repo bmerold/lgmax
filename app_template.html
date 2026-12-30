@@ -2905,7 +2905,12 @@ function evoPlanHtml(p){
 }
 function dexEvoHtml(d){
   const items = sectionEvos(d);
-  if (!items.length) return "";
+  /* d.dw: [from, to, the catch's section, where]: catching the evolved form there is
+     quicker than grinding this one up, so there is nothing to do or tick here */
+  const waits = ((d && d.dw) || []).filter(w => !DONE.has(evolveKey(str(w[1]))));
+  const later = waits.length ? `<p class="note kitnote"><b>Don't grind for these.</b> Catching them later is quicker: ${
+    waits.map(w => `<b>${esc(str(w[1]))}</b> at ${esc(str(w[3]))} (section ${w[2]})`).join(", ")}.</p>` : "";
+  if (!items.length) return later && `<div class="dex-evo">${later}</div>`;
   const card = r => {
     const from=str(r[0]), to=str(r[1]), how=str(r[2]), note=str(r[3]||""), plan=evoPlan(d, r), grind=evoGrindSeconds(d, r);
     const key = evolveKey(to), done = DONE.has(key), fs = SPRITES[from], ts = SPRITES[to];
@@ -2927,7 +2932,7 @@ function dexEvoHtml(d){
          <div class="evo-choice-opts">${it.options.map(card).join("")}</div></div>`
     : card(it.options[0]);
   return `<div class="dex-evo"><div class="dex-h">✦ Pokédex — evolve for new entries · check when done</div>
-    <div class="evo-cards">${items.map(block).join("")}</div></div>`;
+    <div class="evo-cards">${items.map(block).join("")}</div>${later}</div>`;
 }
 function wildPlanHtml(d, onlyMap){
   let wp = (d && d.wp) || [];

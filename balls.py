@@ -1032,6 +1032,8 @@ def with_ultras(route, run, cash, spends):
         return {p: sum(y for st, i, y in cash if (st, i) < p) - sum(y for st, i, y in out if (st, i) <= p)
                 for p in points if p >= at(shop[0])}
     lack = sum(c["missing"] for c in base["catches"])
+    # the next shop with Poké Balls, bought at or not: the bag's own can all go before it
+    resupply = next((at(k) for k in range(key[0] + 1, len(s["stops"])) if any("Poke" in sold for sold in s["passes"][k].values())), (math.inf, 0))
     first = s["states"][key[0]][key[1]][1]
     def tried(state, count):
         """(the plan with `count` Ultra Balls bought, does the money reach, are the Poké Balls
@@ -1041,8 +1043,10 @@ def with_ultras(route, run, cash, spends):
                                  "ultras": count + found, "ultra": ultra, "left": left, "backup": backup})
         low, c = purse(got["buys"] + got["heals"]), next(c for c in got["catches"] if c.get("mix"))
         # (the bag has the whole backup, not only what it is expected to throw of it)
+        # and what the catches after it throw before the next shop is not there for it
+        later = sum(x["used"].get("Poke", 0.0) for x in got["catches"] if at(key[0]) < (x["stage"], x["step"]) < resupply)
         ok = sum(c["missing"] for c in got["catches"]) <= lack + 1e-6 \
-            and c["mix"]["left"] + c["used"].get("Poke", 0.0) >= backup - 1e-6 \
+            and c["mix"]["left"] + c["used"].get("Poke", 0.0) - later >= backup - 1e-6 \
             and all(y >= 0 for y in low.values()) \
             and got["heals"] == base["heals"]      # a buy cut for want of money leaves the purse at nothing, not below
         return got, ok, not any(b.get("backup") for b in got["buys"])

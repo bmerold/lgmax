@@ -222,6 +222,18 @@ JSON in `data/`. `tour.py` runs before `sections.py`, so `sections.py` may read 
   stay `training_cost`'s. A core solve makes the same plans on its way through `evo_grind.Raiser`
   (`core.dex_grinds`, section field `evoGrinds`), credits the partner and hands them on as made, so
   the page shows the grinds the levels count on. So `evo_grind.py` now moves core levels. `evo_grind.pack` has the field map; the page reads it in `evoPlanHtml`.
+- **A level is not ground where a later catch is quicker.** `dex_source.py` prices raising a form
+  against hunting it. The route asks it once (`tour.harvest`), so `data/route.json` decides what is
+  caught: what it raises instead is `progression.RAISED`, and an in-game trade that waits for a caught
+  form is in `TRADE_WAITS`. Both come from `use_route_sources`, opt-in like the timing plan.
+  Per run, `sections.run_dex_rows` then drops the Pokédex row of any form the route catches later,
+  unless the run's own fights bring one there (`grows_free`) or a section fields it. Those are
+  `dexWaits` (payload `dw`: "don't raise it, catch it there"). A row belongs to the first section that
+  fields the evolved form; one marked `fights` is paid for by that section's training and bills no
+  grind of its own. A member that fights nobody is shown in the form it really has (`as_held`).
+  In the lines, a Pokémon may have grown since its catch (`field_moves.grown_as`), and the plan's own
+  one and a spare of its line are told apart: `spares.py` renames the spare only for a row that the
+  plan's own does not make.
 - **Nothing fights before the route hands it over.** An in-game trade waits for the Pokémon it asks
   for (`progression.trade_availability`), and `sections.line_joins` gives the trainer ordinal of the
   first stop (catch, gift, trade, fossil lab) that hands a line over, read from `data/route.json`.

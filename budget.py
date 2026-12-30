@@ -36,6 +36,9 @@ def _bills(result, starter, six):
     """(the run as the guide will show it, its stone rows, its TM rows with `at`)."""
     run = copy.deepcopy(result)
     S.build_party_plans(run, _IN["avail"])
+    # the Pokédex rows say which form a catcher has by then, and so what the balls cost
+    S.keep_lists(run, _IN["avail"])
+    S.price_dex_evos(run, _IN["avail"], {C.line_root(t) for t in six})
     S.annotate(run, _IN["route"], _IN["avail"], core=bool(six))
     run = {str(s): sec for s, sec in run.items()}
     return (run, *EC.bills(_IN["graph"], _IN["route"], _IN["supply"], starter, run, six))

@@ -28,6 +28,7 @@ import build_graph as G
 import engine as E
 import walking as WK
 import aides
+import dex_source as DS
 
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
 REPO = R.REPO
@@ -359,6 +360,19 @@ def ambient_renewables():
 def pretty_item(const):
     return const.replace("ITEM_", "").replace("_", " ").title().replace("Tm", "TM").replace("Hm", "HM")
 
+def _catch_tile(name, label):
+    """The tile that stands for a catch on this map, met this way."""
+    mode = "water" if label == "surfing" else "shore" if "rod" in label else "land"
+    return WD.encounter_anchor(name, mode) or WD.encounter_anchor(name, "land")
+
+_STAND = {}
+def _can_stand(gate, name, label):
+    """Can the player get to a catch's tile once `gate` opens? Kindle Road's water nearest
+    the door is cut off from the shore, so its Tentacruel is not a stop."""
+    if gate not in _STAND: _STAND[gate] = WD.bfs(WD.spawn(), gate)
+    xy = _catch_tile(name, label)
+    return bool(xy) and WD.reach_tile((name, *xy), gate) in _STAND[gate]
+
 def harvest():
     """Every collectable with a tile: items, hidden items, trainers."""
     balls = _item_ball_scripts()
@@ -457,7 +471,11 @@ def harvest():
 
     first_gate = {}
     cands = collections.defaultdict(dict)   # sp -> {(map,label): (share, spe)}
-    def offer(sp, gate, name, label, share, spe):
+    offers = collections.defaultdict(dict)  # sp -> {(gate,map,label): (seconds, share, spe)}
+    def offer(sp, gate, name, label, share, spe, rate=0):
+        sec = DS.hunt_seconds(label, rate, share, 0 if (gate, name) in trainer_ground else OFF_ROUTE_PENALTY)
+        if gate <= P.ROUTE_MAX_STAGE and sec < offers[sp].get((gate, name, label), (INF,))[0]:
+            offers[sp][gate, name, label] = (sec, share, spe)
         cur = first_gate.get(sp)
         if cur is None or gate < cur:
             first_gate[sp] = gate; cands[sp] = {(name, label): (share, spe)}
@@ -482,10 +500,11 @@ def harvest():
                     gate = max(ms, P.ROD_STAGE.get(rod, 0))
                     slots = [x for x in tbl["slots"] if x["slot"] in idxs]
                     tot = sum(x["rate"] for x in slots) or 1
-                    for slot in slots:
-                        offer(slot["species"], gate, name,
-                              rod.replace("_", " "),
-                              slot["rate"] / tot, NON_LAND_SPE)
+                    # a species on several slots (Seaking, Gyarados) bites for all of them
+                    agg = collections.defaultdict(float)
+                    for slot in slots: agg[slot["species"]] += slot["rate"] / tot
+                    for sp, share in agg.items():
+                        offer(sp, gate, name, rod.replace("_", " "), share, NON_LAND_SPE)
             else:
                 gate = max(ms, P.METHOD_GATE.get(method, 0))
                 label = {"land_mons": "grass/cave", "water_mons": "surfing",
@@ -497,15 +516,41 @@ def harvest():
                 for slot in tbl["slots"]:
                     agg[slot["species"]] += slot["rate"] / tot
                 for sp, share in agg.items():
-                    offer(sp, gate, name, label, share, spe)
+                    offer(sp, gate, name, label, share, spe, tbl.get("encounterRate", 0))
 
     # a species the run already owns by other means needs no wild stop:
     # the Route 4 salesman's Magikarp precedes the Old Rod one by three stages
     av = P.full_availability()
     for sp in list(first_gate):
         rec = av.get(sp)
+        raised = DS.raise_seconds(sp) if offers[sp] else None
         if rec and rec["stage"] < first_gate[sp]:
+            # ... unless the other means is a grind longer than the hunt (dex_source.py)
+            if raised and rec["kind"] == "evolution":
+                # (never by Rock Smash: a map has a handful of rocks, back only once it is
+                # loaded again, and no catch plan prices that)
+                best = min((k for k in offers[sp] if k[2] != "Rock Smash" and _can_stand(*k)), default=None,
+                           key=lambda k: (offers[sp][k][0], k))
+                if best and offers[sp][best][0] < raised:
+                    gate, name, label = best
+                    first_gate[sp] = gate; cands[sp] = {(name, label): offers[sp][best][1:]}
+                    # an in-game trade that asks for it waits with it. The Route 5 gate is
+                    # out of the way of the Safari Zone's Nidorina, so not before the section
+                    # that is next door (progression.INGAME_TRADES' own)
+                    for got, want, near, _where in P.INGAME_TRADES:
+                        if want != sp: continue
+                        for n in nodes:
+                            if str(n.get("what", "")).startswith(f"Trade for {E.SPECIES[got]['name']} (give"):
+                                n["stage"] = max(node_stage(n), gate, near)
+                    continue
             del first_gate[sp]; cands.pop(sp, None)
+        # (against the hunt its stop would really be: a quicker one elsewhere is no help here)
+        elif raised and min((sec for k, (sec, *_) in offers[sp].items() if k[0] == first_gate[sp]
+                             and k[2] != "Rock Smash" and _can_stand(*k)), default=0) > raised:
+            # the earlier form is quicker to raise than this one is to find
+            pre = DS.pre_evolution(sp)[0]
+            if pre in first_gate and first_gate[pre] <= first_gate[sp]:
+                del first_gate[sp]; cands.pop(sp, None)
 
     # each species goes where its hunt is cheapest; then stops group by site
     grouped = collections.defaultdict(list)  # (gate,map,label) -> [(sp, share)]
@@ -533,9 +578,7 @@ def harvest():
               if rare_share < 1 else 1
         picked_stops.append((gate, name, label, species, mean, max(p80, mean)))
     for gate, name, label, species, hunt, huntHi in sorted(picked_stops):
-        mode = ("water" if label == "surfing"
-                else "shore" if "rod" in label else "land")
-        xy = WD.encounter_anchor(name, mode) or WD.encounter_anchor(name, "land")
+        xy = _catch_tile(name, label)
         if xy is None:
             g = WD.grid(name)
             if not g.warps: continue

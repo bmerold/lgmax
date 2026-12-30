@@ -48,7 +48,6 @@ solved run: no party, level or battle changes.
 import re
 import constraints as C
 import engine as E
-import field_moves as FM
 import progression as P
 import route_order as R
 import standin
@@ -155,7 +154,6 @@ class Hand:
         self.pcs = {s: [i for i, x in enumerate(self.steps[s]) if pc_on_walk(x)] for s in self.order}
         self.towns = {s: {i: pc_on_walk(self.steps[s][i])[0] for i in self.pcs[s]} for s in self.order}
         # the corner of each step's walk its PC is at: what comes before it is the stretch before
-        self._field = {}                # (stage, step) -> field_moves.used
         self._loose = {}                # stage -> line roots of the fights the route does not place
         self.corner = {s: {i: pc_on_walk(self.steps[s][i])[1] for i in self.pcs[s]} for s in self.order}
         self._uses = {}
@@ -362,13 +360,6 @@ class Hand:
         if stage not in self._loose:
             self._loose[stage] = standin.fighters(self.run[stage], self.steps[stage], R.battle_key).get(None, set())
         out |= self._loose[stage]
-        # strip.uses gives a field move's first corner on each walk, which is all a seat
-        # for the whole walk needs; here the walk is cut at its PC, so every use counts
-        carries = {h["move"]: C.line_root(h["species"]) for h in self.run[stage].get("hms", []) if h.get("species")}
-        for i in range(lo, min(hi + 1, len(self.steps[stage]))):
-            if (stage, i) not in self._field: self._field[stage, i] = FM.used(self.steps[stage][i])
-            out |= {carries[mv] for mv, spots in self._field[stage, i].items()
-                    if mv in carries and any(first <= (i, c) < last for c, *_ in spots)}
         bird = (self.run[stage].get("standIn") or {}).get("bird")
         # a flight lands at its PC: the one to step lo is over before the visit, and the
         # one to step hi leaves with the party as the stretch had it

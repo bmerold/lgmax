@@ -154,12 +154,23 @@ class Run:
         # (`home`: the PC visit they come out again at, None for a walk back after the trade)
         lent, due, home, holding, self.lends, self.back, self.owed = {}, None, None, None, {}, {}, None
         lent_in = {}        # line root -> the section it was put in the PC in
+        handed = set()      # the lines whose first one went to an in-game trade
         for s in self.order:
             row, at = self.rows[s], self.at[s]
             for frm, to, *_ in row["de"]:
                 # the plan's own Pokémon of the line makes this evolution, or else a spare does
                 frm, to = self.pool[frm], self.pool[to]
-                if self.now(C.line_root(self.names[to]), s, None) != to \
+                root = C.line_root(self.names[to])
+                mine = None if root in handed else self.now(root, s, None)
+                grows = lambda a, b: C.evolves_into(self.names[a], self.names[b])
+                was = self.now(root, max(t for t in self.order if t < s), None) if mine and s != self.order[0] else None
+                # (not where its own becomes `to` in this section, or passes through it: a kept
+                # Nidoran♂ is no Nidorino for the row that uses a Moon Stone on one)
+                into = {self.pool[d[1]]: self.pool[d[0]] for d in row["de"]}
+                source = frm
+                while source != mine and source in into: source = into[source]
+                own = mine and (mine == to or source == mine or was and grows(was, to) and grows(to, mine))
+                if not own \
                         and (x := next((x for x in away + spare if x.name == frm and not x.trade), None)): x.name = to
             how, stop, _, outs, ins = row.get("sw") or [0, 0, 0, [], []]
             outs, ins = {self.line(n) for n in outs}, {self.line(x[1]) for x in ins}
@@ -279,8 +290,11 @@ class Run:
                             return "catch", (s, i), src
                     elif mine in spare:
                         spare.remove(mine)
+                        if mine.first: handed.add(mine.root)
                         if holding and (s, i) >= max(self.bring.get(holding) or [(s, i)]): holding = None
-                    elif (s, i) in self.stuck: (stored if mine.first else away).remove(mine)
+                    elif (s, i) in self.stuck:
+                        (stored if mine.first else away).remove(mine)
+                        if mine.first: handed.add(mine.root)
                     else: return "bring", (s, i), mine
                 names = {r: x.name for r, x in got.items()}
                 if bad := seat(want(k, True, True), i, names): return bad
@@ -502,6 +516,17 @@ class Run:
                 if here: self.rows[s]["al"] = here
                 sw[4] = [x for x in sw[4] if x[1] not in here]
                 if not (sw[3] or sw[4]): del self.rows[s]["sw"]
+            # the same for one a stand-in's row takes out at a later PC: it has been along since
+            # an earlier section, so its seat is its own from this one's start. A core's
+            # Kangaskhan was caught with the party open and "taken out" two sections later
+            si = self.rows[s].get("si")
+            for e in [e for e in si[11] if e[1] == 0] if si and si[9] else ():
+                here = [x[1] for x in e[3] if (s, r := self.line(x[1])) in self.along and self.got[r][0] < s and x[1] not in si[9]]
+                if not here: continue
+                e[3] = [x for x in e[3] if x[1] not in here]
+                si[9] += here
+                self.rows[s]["al"] = [*self.rows[s].get("al", []), *here]
+                if not (e[3] or e[4]): si[11].remove(e)
         for s in self.order:
             row = self.rows[s]
             for p in row["pp"] if not (row.get("si") and row["si"][9]) else []:

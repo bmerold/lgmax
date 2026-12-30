@@ -14,6 +14,7 @@ import constraints as C
 import walking as W
 import hms as HM
 from economy import COIN_MAP, ENDGAME_ONLY, suggestible
+from build_graph import pretty_location
 import script_json
 progression.use_evo_timing()     # the evolution-timing plan sections.py solved under
 
@@ -831,6 +832,10 @@ def main():
                 # the grind plan of each level-up row of "de", by its `to` (evo_grind.pack
                 # has the field map): what to raise, where, alone or switching, the time
                 "gp": [evo_grind.pack(p, S) for p in grind.get(int(stage), [])],
+                # evolutions not to grind for, a later catch being quicker (sections.
+                # run_dex_rows): [from, to, the section of the catch, where]
+                "dw": [[S(w["from"]), S(w["to"]), w["stage"], S(pretty_location(w["map"]))]
+                       for w in sec.get("dexWaits", [])],
                 "wp": [[S(w["map"]), S(w["lead"]), w["battles"],
                         [[S(r["name"]), r["level"], r["share"], S(r["by"]),
                           r["turns"], r["dmg"], r["hp"],
@@ -1017,8 +1022,11 @@ def main():
             row = rows[str(c["stage"])]
             at, out, came = stop_places(row, c["stage"]), S(b["name"]), S(f["name"])
             row.setdefault("bw", []).append([at[b["from"]], at[b["until"]], out, came])
-            row.setdefault("bx", []).extend([[at[b["from"]], f["town"], [out], [[came, came]], []],
-                                             [at[b["until"]], b["back"], [came], [[out, out]], []]])
+            for stop, town, puts, takes in ((at[b["from"]], f["town"], out, came), (at[b["until"]], b["back"], came, out)):
+                # one that comes back from a trade's visit at this very PC stays in it
+                same = next((x for x in row.get("bx", []) if x[:2] == [stop, town] and any(t[0] == puts for t in x[3])), None)
+                if same: same[3] = [t for t in same[3] if t[0] != puts] + [[takes, takes]]
+                else: row.setdefault("bx", []).append([stop, town, [puts], [[takes, takes]], []])
             row["bx"].sort(key=lambda x: x[0])
             for leg in row["legs"]:
                 for l in leg["log"]:
