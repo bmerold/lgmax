@@ -2647,6 +2647,12 @@ def run_section(team, battles, badges, heal_after_idx, tm_value=None,
                                items=(slots, n_opp - oi) if slots else None,
                                opp_hp=rem,
                                tac=(kit, enc["_mons"][oi + 1:]) if league else None)
+                # one that needs the levels may go out first for a share of the XP
+                pupil = None
+                if walk is not None and plan and replans == 1 and enc["kind"] not in ("wild", "scripted"):
+                    pupil, plan = walk.teach(have, opp, plan, lambda m: plan_vs(
+                        have, opp, badges, m, terrain,
+                        items=(slots, n_opp - oi) if slots else None, opp_hp=rem))
                 if plan is None:
                     failed += 1
                     entries.append({"opp": opp["name"], "lvl": opp["level"],
@@ -2764,6 +2770,9 @@ def run_section(team, battles, badges, heal_after_idx, tm_value=None,
                         # League bag/setup use on this foe, e.g. "X Special ×2"
                         "tactics": tactic_label(tinfo),
                     })
+                    if pupil is not None and si == 0:
+                        # sent out first and switched at once: it shares this foe's XP
+                        entries[-1]["leadFor"], entries[-1]["leadSpecies"] = pupil.name, pupil.species
                     if bag_use and any(bag_use):
                         entries[-1]["itemUse"] = bag_use
                         entries[-1]["validMons"] = n_opp - oi

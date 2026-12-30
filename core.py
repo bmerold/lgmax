@@ -406,12 +406,13 @@ def _species_by_name(name):
         _NAME_TO_SP = {v["name"]: k for k, v in E.SPECIES.items()}
     return _NAME_TO_SP.get(name)
 
-def battle_xp(steps, kind, core_species, avail):
-    """XP the core members gained in one battle, from its log steps. A foe's steps
+def battle_shares(steps, kind, core_species, avail):
+    """{core species: the XP it gained} in one battle, from its log steps. A foe's steps
     run until its HP reaches 0; everyone sent in against it shares the KO (integer
-    split, then the trainer and traded multipliers, as the battle script does)."""
+    split, then the trainer and traded multipliers, as the battle script does:
+    Cmd_getexp, src/battle_script_commands.c). One that was not sent in gets none."""
     T = _exp()
-    total = 0.0
+    got = {}
     bonus = TRAINER_BONUS if kind not in ("wild", "scripted") else 1.0
     by, foe_key = [], None
     for st in steps:
@@ -421,6 +422,7 @@ def battle_xp(steps, kind, core_species, avail):
         key = st.get("_oppIdx") or (st.get("opp"), st.get("lvl"))
         if key != foe_key:
             by, foe_key = [], key
+        if st.get("leadSpecies"): by.append(st["leadSpecies"])   # out first, switched at once
         by.append(st.get("bySpecies"))
         if st.get("foeHpLeft", 1) <= 0 or st.get("selfKO"):
             foe = _species_by_name(st["opp"])
@@ -430,9 +432,13 @@ def battle_xp(steps, kind, core_species, avail):
                 share = base // max(1, len(who))
                 for b in who:
                     if b in core_species:
-                        total += share * bonus * TC.exp_factor(b, avail)
+                        got[b] = got.get(b, 0.0) + share * bonus * TC.exp_factor(b, avail)
             by = []
-    return total
+    return got
+
+def battle_xp(steps, kind, core_species, avail):
+    """All the XP the core members gained in one battle (battle_shares, summed)."""
+    return sum(battle_shares(steps, kind, core_species, avail).values())
 
 def wild_xp(plan, avail):
     """{lead's name: the experience the wild battles of one map pay it} from a section's
@@ -452,6 +458,10 @@ def earned_xp(res, core_species, avail):
                for log in res.get("log", []))
 
 # ------------------------------------------------------------------ fight by fight
+# A plan that has a weaker member out first must hold at least this often (plan_vs's win
+# chance for each share): the experience is not worth a faint.
+TEACH_P = 0.95
+
 class FightLevels:
     """How a section's walks level the core (sections.LEVELLING): from `ledger`,
     the six's experience as the section starts, each trainer's XP is credited the
@@ -550,13 +560,42 @@ class _Walk:
             if lv > m.level: self._level_up(m, t, lv)
         self._in = ({m.name: m.level for m, _t in here}, failed)
 
+    def teach(self, have, opp, plan, starting_with):
+        """Who goes out first against `opp` for the experience: (member, the plan that then
+        follows), or (None, plan) where nobody should. Everyone sent out shares the KO
+        (Cmd_getexp), so a member behind the others can lead and switch, which costs the turn
+        and the hit the switch brings, or win the fight itself and keep it all. It is worth it
+        where the grinding that experience saves is longer than the turns it adds.
+        `starting_with(m)` plans the foe with `m` on the field, the switch priced."""
+        p, here = self.plan, self._here(have)
+        base = E.SPECIES[opp["species"]]["expYield"]
+        ko = _exp().exp_on_ko(base, opp["level"]) * TRAINER_BONUS
+        fighters = {seg[0] for seg in plan}
+        lead = max((m.level for m in fighters), default=0)
+        cost = sum(seg[3] for seg in plan)
+        fine = min(seg[13] for seg in plan)
+        best = (0.0, None, plan)
+        for m, _line in here:
+            # one that is level with whoever fights has no levels to catch up
+            if m in fighters or m.level >= lead or not m.alive(): continue
+            alt = starting_with(m)
+            if not alt: continue
+            # never a likelier loss than the plan without it, nor a member fallen for it
+            if min(seg[13] for seg in alt) < min(fine, TEACH_P): continue
+            shares = len({seg[0] for seg in alt} | {m})
+            saved = ko / shares * TC.exp_factor(m.species, p.avail) * TC.turns_per_xp(m.species, m.level)
+            gain = saved - (sum(seg[3] for seg in alt) - cost)
+            if gain > best[0] + 1e-9:
+                best = (gain, None if alt[0][0] is m else m, alt)
+        return best[1], best[2]
+
     def leave(self, enc, entries, have, failed):
         """After a fight: its XP goes to the lines that were in the party for it.
         -> the levels they went in at, for the log."""
         levels, was = self._in
         if failed > was and self.failed_at is None: self.failed_at = enc["id"]
-        xp = battle_xp(entries, enc["kind"], self.plan.lines, self.plan.avail)
-        if xp: self.ledger.credit(xp, {t for _m, t in self._here(have)})
+        for sp, xp in battle_shares(entries, enc["kind"], self.plan.lines, self.plan.avail).items():
+            self.ledger.earn(self.plan.lines[sp], xp)
         return levels
 
 # ------------------------------------------------------------------ the evolution grinds

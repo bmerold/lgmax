@@ -267,6 +267,14 @@ def grind_turns(species, frm, to):
     tpl = _turns_per_level()
     return sum(_level_value(tpl, species, lv) for lv in range(max(1, int(frm)), int(to)))
 
+def turns_per_xp(species, level):
+    """Turns of grinding one point of experience saves `species` at `level`: what a share
+    of a trainer's knockout is worth to one that is behind."""
+    import training as T      # here: training.py reads this module's inputs at import
+    g = E.SPECIES[species]["growthRate"]
+    step = T.exp_at_level(g, level + 1) - T.exp_at_level(g, level)
+    return grind_turns(species, level, level + 1) / max(1, step)
+
 # ------------------------------------------------------------------ grind time
 # The same itineraries priced in real seconds (training.py's effective time per
 # level: finding each wild battle, fighting it, and the Center round-trips), for
