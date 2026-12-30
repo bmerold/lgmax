@@ -176,7 +176,22 @@ button{font:inherit;color:inherit}
      padding:8px 12px;cursor:pointer;display:grid;
      grid-template-columns:minmax(0,1fr) 34px;gap:2px 8px}
 .enc:hover{background:var(--surface-2)}
-.enc[aria-current="true"]{background:var(--accent-soft);box-shadow:inset 3px 0 0 var(--accent)}
+/* The current row has the game's menu cursor (▶) beside it. It stands in the row's own
+   left padding, so nothing shifts as the row becomes current; a shape and not the
+   character, which phones may draw as an emoji. */
+.enc[aria-current="true"],.sec-row[aria-current="true"],.side-row.next,.rt-row.next,.logrow.next,
+.dr-sec.cur,.dr-node.cur{position:relative}
+.enc[aria-current="true"]::before,.sec-row[aria-current="true"]::before,.side-row.next::before,
+.rt-row.next::before,.logrow.next::before,.dr-sec.cur::before,.dr-node.cur::before{
+  content:"";position:absolute;left:var(--cur-x,3px);top:var(--cur-y,11px);width:6px;height:10px;
+  background:var(--accent);clip-path:polygon(0 0,100% 50%,0 100%);forced-color-adjust:none}
+.enc[aria-current="true"] .enc-n,.sec-row[aria-current="true"] .sec-n,.side-row.next .side-t,
+.rt-row.next .rt-what,.logrow.next .log-n,.dr-sec.cur,.dr-node.cur{font-weight:700}
+.logrow.next,.rt-row.next,.dr-sec.cur{--cur-x:5px}
+.logrow.next{--cur-y:15px}
+.side-row.next{--cur-x:2px}
+.sec-row[aria-current="true"],.dr-sec.cur{--cur-y:13px}
+.dr-node.cur{--cur-x:18px;--cur-y:8px}
 .enc-n{grid-column:1;grid-row:1;font-size:12.8px;font-weight:500;line-height:1.3;
        overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .enc-l{grid-column:1;grid-row:2;font-size:11px;color:var(--ink-3);
@@ -189,7 +204,6 @@ button{font:inherit;color:inherit}
 .sec-row{width:100%;text-align:left;background:none;border:0;border-bottom:1px solid var(--line);
          padding:9px 12px;cursor:pointer;display:block}
 .sec-row:hover{background:var(--surface-2)}
-.sec-row[aria-current="true"]{background:var(--accent-soft);box-shadow:inset 3px 0 0 var(--accent)}
 .sec-top{display:flex;justify-content:space-between;gap:8px;align-items:baseline}
 .sec-n{font-size:12.8px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .sec-k{font-family:var(--mono);font-size:11px;color:var(--ink-3);white-space:nowrap;
@@ -408,8 +422,10 @@ tr.loses{opacity:.62}
 .cl-steps{margin:3px 0 2px;padding-left:18px}
 .cl-steps li{margin:2px 0}
 .cl-if{margin-top:3px;font-weight:400;opacity:.9}
+.pb-intro{padding:12px 16px}
 .pb-intro p{font-size:13px;color:var(--ink-2);line-height:1.5;margin:6px 0}
-.pb-tip{background:var(--good-soft);border-left:3px solid var(--good);padding:8px 12px}
+.pb-tip{border-top:1px solid var(--line);padding-top:8px}
+.tip-l{display:block;font-size:11px;font-weight:700;color:var(--accent-ink)}
 .pb-h{margin:2px 16px 8px}
 .pb-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:12px;padding:0 16px}
 .pb-card{border:1px solid var(--line);background:var(--surface-2);padding:12px}
@@ -523,8 +539,6 @@ tr.loses{opacity:.62}
 .side-row.done,.rt-row.done,.logrow.done{opacity:.45}
 .side-row.done .side-t,.rt-row.done .rt-what{text-decoration:line-through}
 .mark.done{opacity:.35;filter:saturate(.4)}
-.side-row.next,.rt-row.next,.logrow.next{box-shadow:inset 3px 0 0 var(--accent);
-  background:color-mix(in srgb, var(--accent) 6%, transparent)}
 .mark.next{z-index:3;outline:2px solid #fff;box-shadow:0 0 0 4px var(--accent),0 1px 5px rgba(0,0,0,.55)}
 .mark.amb{background:rgba(46,125,70,.7);border-style:dashed;cursor:help;font-size:10px;
   transform:translate(-50%,-50%)}
@@ -620,7 +634,7 @@ tr.loses{opacity:.62}
 /* the step's "what to do" card, now the first block in the rail */
 #playRail .rail-step{margin-bottom:12px}
 #playRail .po-desc{font-size:13px;color:var(--ink);font-weight:500;line-height:1.45;
-  display:flex;gap:9px;align-items:flex-start;padding-left:9px;border-left:3px solid var(--accent)}
+  display:flex;gap:9px;align-items:flex-start}
 #playRail .po-body{min-width:0}
 #playRail .po-desc b{color:var(--ink);font-weight:700}
 #playRail .po-desc .fightlink{color:var(--accent);font-weight:700;text-decoration:underline dotted}
@@ -731,7 +745,7 @@ tr.loses{opacity:.62}
 #playRail .foes{gap:7px}
 #playRail .foe{width:auto;flex:1 1 100%}
 /* a Safari (catch-only) card has no battle answer, so its body is just the header */
-.foe.wild.catchonly{border-top-color:var(--accent)}
+.foe.wild.catchonly .foe-n{color:var(--accent-ink)}
 .ans-mv.bad{color:var(--bad);white-space:normal}
 @media (max-width:640px){
   #playStage{flex-direction:column}
@@ -746,12 +760,13 @@ tr.loses{opacity:.62}
 .vs-tn{font-size:10.5px;font-weight:700;text-align:center;line-height:1.25}
 .vs-tot{font-family:var(--mono);font-size:9.5px;color:var(--ink-2)}
 .foes{display:flex;flex-wrap:wrap;gap:6px}
-.foe{width:216px;border:1px solid var(--line);border-top:3px solid var(--bad);
+.foe{width:216px;border:1px solid var(--line);
   background:var(--surface);padding:5px 8px 6px}
 .foe-h{display:flex;align-items:center;gap:5px;min-height:36px}
 .foe-h img{width:36px;height:36px;image-rendering:pixelated;flex-shrink:0}
-.foe-n{font-size:11.5px;font-weight:700;flex:1;line-height:1.2}
-.foe-n .num{font-weight:500;font-size:9.5px}
+/* the name's colour says what it is: a trainer's, a wild one, a catch (a trade's tag says so itself) */
+.foe-n{font-size:11.5px;font-weight:700;flex:1;line-height:1.2;color:var(--bad)}
+.foe-n .num{color:var(--ink-2);font-weight:500;font-size:9.5px}
 .foe .tw .type{font-size:7.5px;padding:1px 4px}
 .foe-mv{display:flex;flex-wrap:wrap;gap:1px 9px;font-size:9.5px;color:var(--ink-3);margin:2px 0 5px}
 .ans{display:flex;align-items:center;gap:6px;border-top:1px solid var(--line);padding-top:4px;margin-top:2px}
@@ -763,11 +778,11 @@ tr.loses{opacity:.62}
 .ans-bar i.ko{background:var(--accent)}
 .ans-note{font-size:10.5px;line-height:1.4;color:var(--ink-2);margin-top:5px}
 .ans-note.warn{color:var(--warn)}
-.foe.wild{border-top-color:var(--warn);width:172px}
+.foe.wild{width:172px}
+.foe.wild .foe-n{color:var(--warn)}
 .vsband.trade{align-items:center;gap:14px}
 .foe.trade{width:186px;position:relative;padding-top:16px}
-.foe.trade.give{border-top-color:var(--bad)}
-.foe.trade.get{border-top-color:var(--good)}
+.foe.trade .foe-n{color:var(--ink)}
 .tr-tag{position:absolute;top:3px;left:8px;font-size:8.5px;font-weight:800;letter-spacing:.08em;color:var(--ink-2)}
 .foe.trade.get .tr-tag{color:var(--good)}
 .tr-arrow{font-size:22px;font-weight:700;color:var(--accent);flex-shrink:0}
@@ -792,7 +807,6 @@ tr.loses{opacity:.62}
 .dr-sec{width:100%;text-align:left;border:0;background:none;font:inherit;cursor:pointer;
   padding:8px 14px;border-bottom:1px solid var(--line);display:flex;gap:8px;align-items:baseline}
 .dr-sec:hover{background:var(--surface-2)}
-.dr-sec.cur{box-shadow:inset 3px 0 0 var(--accent)}
 .dr-sec .num{margin-left:auto}
 .dr-sec::after{content:"\203A";color:var(--ink-3);font-size:14px;line-height:1;
   transition:transform .15s ease;flex-shrink:0}
@@ -801,7 +815,6 @@ tr.loses{opacity:.62}
   font-size:12px;cursor:pointer;padding:5px 14px 5px 30px;display:flex;gap:8px}
 .dr-node:hover{background:var(--surface-3)}
 .dr-node.done{opacity:.5;text-decoration:line-through}
-.dr-node.cur{box-shadow:inset 3px 0 0 var(--accent);font-weight:700}
 /* train-to-evolve steps stand out from the walking stops so a missing one is
    easy to find when a section's progress is short */
 .dr-evo{color:var(--accent);font-weight:600;background:var(--surface-1)}
@@ -865,13 +878,13 @@ textarea.sync-code{width:100%;height:60px;resize:vertical;font-family:var(--mono
 .dex-manual{color:var(--accent);font-size:10px}
 .dex-card.need{opacity:.6}
 .dex-card.off{opacity:.5;border-style:dashed}
-.dex-card.reg{box-shadow:inset 3px 0 0 var(--accent)}
 .dex-no{font-family:var(--mono);font-size:10.5px;color:var(--ink-3);letter-spacing:.04em}
 .dex-spr{position:relative;height:56px;display:flex;align-items:center;justify-content:center}
 .dex-spr img{width:56px;height:56px;image-rendering:pixelated}
 .dex-noimg{color:var(--ink-3);font-size:22px}
-.dex-tick{position:absolute;top:-3px;right:-3px;background:var(--accent);color:var(--on-accent);
-  width:18px;height:18px;border-radius:50%;font-size:11px;display:flex;align-items:center;justify-content:center}
+.dex-ball{position:absolute;top:-3px;right:-3px;width:18px;height:18px}
+.dex-ball circle{fill:var(--surface);stroke:var(--ink);stroke-width:1.5}
+.dex-ball path{fill:var(--bad);stroke:var(--ink);stroke-width:1.5}
 .dex-nm{font-family:var(--display);font-weight:700;font-size:13.5px}
 .dex-types{display:flex;gap:4px;flex-wrap:wrap}
 .dex-src{font-size:11px;color:var(--ink-3);line-height:1.35}
@@ -6175,6 +6188,9 @@ function renderDex(){
     if (q && !n.toLowerCase().includes(q) && String(d[0]) !== q) return false;
     return true;
   });
+  // a registered one has a Poké Ball by it, as in the game's own Pokédex list
+  // (sDexScreen_CaughtIcon, src/pokedex_screen.c)
+  const DEX_BALL = `<svg class="dex-ball" viewBox="0 0 16 16" role="img" aria-label="registered"><circle cx="8" cy="8" r="7"/><path d="M1 8a7 7 0 0 1 14 0z"/><circle cx="8" cy="8" r="2.2"/></svg>`;
   document.getElementById("dexGrid").innerHTML = rows.length ? rows.map(d => {
     const n = nm(d), isReg = registered.has(n), coll = collectable.has(n), spr = SPRITES[n];
     const manual = n in DEXMANUAL;
@@ -6182,7 +6198,7 @@ function renderDex(){
       role="button" tabindex="0" title="tap to ${isReg ? "unmark" : "mark"} registered">
       <div class="dex-no">#${String(d[0]).padStart(3, "0")}${manual ? ` <span class="dex-manual" title="manually set">✎</span>` : ""}</div>
       <div class="dex-spr">${spr ? `<img src="data:image/png;base64,${spr}" alt="">`
-        : `<span class="dex-noimg">?</span>`}${isReg ? `<span class="dex-tick">✓</span>` : ""}</div>
+        : `<span class="dex-noimg">?</span>`}${isReg ? DEX_BALL : ""}</div>
       <div class="dex-nm">${esc(n)}</div>
       <div class="dex-types">${typeChips(d[2])}</div>
       <div class="dex-src">${esc(str(d[4]) || "")}${d[6] === 1 ? ` <span class="dex-trade">trade</span>` : ""}</div>
@@ -6255,7 +6271,7 @@ function renderCatch(){
     <section class="card pb-intro">
       <h2>Catching</h2>
       <p>Every chance below is the Game Boy Advance's own capture math — catch rate, ball, HP and status — so the numbers are what the cartridge actually rolls. Odds are per throw; “balls” is the average number you'll spend.</p>
-      <p class="pb-tip"><b>The setup:</b> put the target to <b>Sleep</b> (best) or <b>Paralysis</b> and bring its HP down without fainting it, then throw. Sleep doubles your odds and 1 HP roughly triples them. The last row of each table is that ideal; every catch on your route says what your own party can really do there, and which ball to throw.</p>
+      <p class="pb-tip"><span class="tip-l">Tip</span><b>The setup:</b> put the target to <b>Sleep</b> (best) or <b>Paralysis</b> and bring its HP down without fainting it, then throw. Sleep doubles your odds and 1 HP roughly triples them. The last row of each table is that ideal; every catch on your route says what your own party can really do there, and which ball to throw.</p>
     </section>
     <section class="card">
       <h2 class="pb-h">Legendaries &amp; one-offs</h2>
