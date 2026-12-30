@@ -177,9 +177,13 @@ def _sampler(thr):
 
 
 def _wild_acts(foe, mon, badges):
+    # only the player's side has badge boosts (ShouldGetStatBadgeBoost, src/pokemon.c): of
+    # ours, those that defend. Our Intimidate lowers its Attack (sections.threat has both)
+    badges = {"def": badges["def"], "spdef": badges["spdef"]}
+    hits, us = E.with_entry_boosts(foe, mon)
     out, top, avg = [], 0, 0.0
     for mv in foe["moves"]:
-        p = E.move_profile(foe, mon, mv, badges) if E.MOVES[mv]["power"] > 0 or E.MOVES[mv]["effect"] in E.FIXED_DAMAGE_EFFECTS else None
+        p = E.move_profile(hits, us, mv, badges) if E.MOVES[mv]["power"] > 0 or E.MOVES[mv]["effect"] in E.FIXED_DAMAGE_EFFECTS else None
         if p and not p["immune"]:
             out.append(_entry(mv, _sample(p["dist"]), p["accuracy"], mon, foe))
             top, avg = max(top, p["max"]), avg + p["avg"] * p["accuracy"] / 100
@@ -268,12 +272,15 @@ def script(route, run, hand, states):
                 d = _duel(C.line_root(t["species"]), mon, foe, _MOVE[r["by"]], _wild_acts(foe, mon, badges), badges)
                 if d: met.append((r["share"], d))
             if met: lead[w["map"]] = (w["battles"] / walked[w["map"]], met)
-        fought = 0
+        fought, fights = 0, sum(s["kind"] == "trainer" for s in st["steps"])
         for i, s in enumerate(st["steps"]):
             e = {"stage": stage, "steps": s["walk"], "wild": [], "duels": [], "catch": [], "after": False,
                  # the heals the solver has: the section's start (unless the walk passes none),
-                 # the route's own stops, and the ones the log puts after a battle
-                 "heal": s["kind"] == "heal" or not fought and stage not in cold and bool(S._step_heal(s, doors, zones))}
+                 # the route's own stops, the ones the log puts after a battle, and one the walk
+                 # passes after the section's last trainer: the next section's start, which the
+                 # solver has healed there already (cold_stage_starts)
+                 "heal": s["kind"] == "heal" or (not fought and stage not in cold or fought == fights)
+                 and bool(S._step_heal(s, doors, zones))}
             for m, tiles in _tiles(s).items():
                 if m in lead: e["wild"].append((lead[m][0] * tiles, lead[m][1]))
             if s["kind"] == "trainer":

@@ -2647,12 +2647,14 @@ def run_section(team, battles, badges, heal_after_idx, tm_value=None,
                         break          # re-plan the remainder with who is left
         # The last foe can go down with the last member: a Self-Destruct that empties both
         # sides is a draw, and the game handles a draw as a loss (sEndTurnFuncsTable's
-        # B_OUTCOME_DREW is HandleEndTurn_BattleLost, src/battle_main.c). Every foe was
+        # B_OUTCOME_DREW is HandleEndTurn_BattleLost, src/battle_main.c). Only who is along
+        # counts: one not caught yet, or in the PC, saves nobody. Every foe was
         # answered, and the player blacks out all the same. Not applied in the League yet
         # (`kit`), where the same draw still counts as a win in the replays: it is a loss
         # there too, and moves clear levels (LeafGreen's Blastoise, Lapras, Magneton,
         # Ninetales, Snorlax, Weezing from L53 to L55), so it needs league_sets.py rerun.
-        if kit is None and entries and failed == failed_before and not any(m.hp > 0 for m in team):
+        if kit is None and entries and failed == failed_before and not any(
+                m.hp > 0 and JOIN_AT.get(m.species, 0) <= trainers_seen and has_room(m, team, trainers_seen) for m in team):
             failed += 1
         log.append({"enc": enc["name"], "id": enc["id"], "kind": enc["kind"],
                     "location": enc["location"], "steps": entries,
@@ -3747,6 +3749,9 @@ def keep_lists(per_stage, avail):
         for p in sec.get("hms", []):
             if p.get("species"): hm_by[p["species"]].append(p["name"])
         for t in sec["team"]:
+            # one along for a field move alone goes in at the level it has: a Raticate
+            # wanted for Cut needs no levelling before
+            if t.get("idle"): continue
             roles = []
             if t["species"] in hm_by:
                 roles.append("carries " + "/".join(sorted(hm_by[t["species"]])))

@@ -794,6 +794,14 @@ def solve_core_run(starter, targets, avail, tm_value=None):
 
         # the measuring run (tm_value) only prices TMs: the typical outcome will do
         by_replay = stage == TAC.LEAGUE_STAGE and tm_value is None
+        kept = []       # raises that clear the section only with a line that never fights raised too
+        def lean_raise(t):
+            """A clearing raise without its idle grinds, or, where the section is then lost,
+            that; the clearing one is kept for when nothing else clears."""
+            if t[0][0] or tm_value is not None: return t
+            s = spared(t)
+            if s[0][0]: kept.append(t)
+            return s
         tries = league_tries() if by_replay else [attempt(0, False)]
         if tries[0][0][0] and not by_replay:
             tries.append(attempt(0, True))
@@ -804,18 +812,17 @@ def solve_core_run(starter, targets, avail, tm_value=None):
             there = next((l.get("levels") for l in tries[0][1]["log"] if l["id"] == stuck), None)
             if there and stuck != next(l["id"] for l in tries[0][1]["log"] if "levels" in l):
                 for floor in raise_floors(there, max(there.values())):
-                    t = attempt(floor, False, at=stuck)
-                    if not t[0][0] and tm_value is None: t = spared(t)
+                    t = lean_raise(attempt(floor, False, at=stuck))
                     tries.append(t)
                     if not t[0][0]: break
             # ...or before the section, which also fields the form and the moves
             # the higher level brings (the raise on the way keeps the section's)
             for floor in raise_floors(own, base):
-                t = attempt(floor, False)
-                if not t[0][0] and tm_value is None: t = spared(t)
+                t = lean_raise(attempt(floor, False))
                 tries.append(t)
                 if not t[0][0]: break
         best = min(tries, key=lambda x: x[0])
+        if best[0][0] and kept: best = min(kept, key=lambda x: x[0])
         if best[0][0] and not by_replay and tm_value is None: best = spared(best)
         key, res, held, lv_of, spec, walk, led, how = best
         level = max(lv_of.values()) if lv_of else base
@@ -828,7 +835,11 @@ def solve_core_run(starter, targets, avail, tm_value=None):
             else:
                 floor, specialists, at, who = how
                 without = attempt(floor, specialists, at=at, who=who, start=lean)
-                needs = bool(below) and without[0][0] > key[0]
+                needs = without[0][0] > key[0]
+                # nobody starts a level lower, but one levels up too late on the way
+                if needs and not below:
+                    below = {t: lv for t, lv in levels_in(lean).items() if lean.exp[t] < ledger.exp[t]}
+                needs = needs and bool(below)
         S.HM_HELD.clear(); S.HM_HELD.update(held)
         res["approach"] = {"level": level, "ledgerLevel": base,
                            # traded lines benched here for disobedience (verify.py)

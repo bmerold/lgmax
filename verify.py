@@ -2277,6 +2277,14 @@ _kept_early = [(run, st, k["name"], per[str(st)]["level"])
                if not _TC.evolved_by(k["species"], per[str(st)]["level"], av)]
 check("nobody is kept in the PC as a form the one caught can't be yet",
       not _kept_early, f"{len(_kept_early)}: {_kept_early[:6]}")
+# ...nor to keep one levelled for a section that only takes it along for a field move: a
+# Raticate wanted for Cut fights nobody there and goes in at the level it has (sections.settle_idle).
+_kept_idle = [(run, st, k["name"], k["next"]) for run, per in secs.items() for st in per if per[st]
+              for k in per[st].get("keep", [])
+              if not any(C.line_root(t["species"]) == C.line_root(k["species"]) and not t.get("idle")
+                         for t in per[str(k["next"])]["team"])]
+check("nobody is to be kept levelled for a section it fights nobody in",
+      not _kept_idle, f"{len(_kept_idle)}: {_kept_idle[:6]}")
 def _first_as(caught, *chain):
     """first_level_as down `chain` (base first), its base caught at `caught`."""
     recs = {chain[0]: {"stage": 1, "kind": "wild"}}
@@ -3308,6 +3316,32 @@ def _items_at(pt):
         if mart == "TwoIsland": lists = [lists[1 if any("Lostelle" in w for w in before) else 0]]
         for i in set().union(*lists): out.setdefault(i, mart)
     return out
+# The trials heal wherever the solver has the party healed: a section that starts warm
+# (sections.cold_stage_starts) is healed between the last trainer before it and its first. A
+# Center passed after a section's last trainer was once left out, and the hurt it had healed was
+# paid for in Potions.
+_heal_run = next(iter(CORE_TEAMS), next(iter(secs)))
+_heal_acts = _HEAL.script(_routej, secs[_heal_run], _BALLS.hand(_routej, secs[_heal_run]),
+                          _BALLS._setting_of(_routej, secs[_heal_run])[2]["states"])
+_unhealed, _at, _since, _n = [], 0, True, 0
+for _st in _routej["stages"]:
+    _first = True
+    for _s in _st["steps"]:
+        _since = _since or _heal_acts[_at]["heal"]
+        if _s["kind"] == "trainer":
+            if _first and not _since and _st["stage"] not in _SEC.cold_stage_starts(): _unhealed.append(_st["stage"])
+            _n += _first; _first, _since = False, _heal_acts[_at]["after"]
+        _at += 1
+check("the healing trials start a section healed wherever the solver does", _n and not _unhealed, f"{_n} sections, {_unhealed}")
+# A wild Pokemon hits without the player's badge boosts (ShouldGetStatBadgeBoost, src/pokemon.c)
+# and with its Attack lowered by our Intimidate.
+_wild_foe, _all_badges = E.make_mon("SPECIES_RATICATE", 30), {"atk": True, "def": False, "spatk": True, "spdef": False}
+_top = lambda sp, b: _HEAL._wild_acts(_wild_foe, _O.player_mon(sp, 30), b)[1]
+_plain = max(p["max"] for mv in _wild_foe["moves"] if E.MOVES[mv]["power"] > 0
+             for p in [E.move_profile(_wild_foe, _O.player_mon("SPECIES_GYARADOS", 30), mv, {})] if p and not p["immune"])
+check("in the healing trials a wild Pokemon has no badge boosts, and our Intimidate lowers its Attack",
+      _top("SPECIES_PIKACHU", _all_badges) == _top("SPECIES_PIKACHU", {**_all_badges, "atk": False, "spatk": False})
+      and 0 < _top("SPECIES_GYARADOS", _all_badges) < _plain, f"{_top('SPECIES_GYARADOS', _all_badges)} of {_plain}")
 _items_sold = {pt: _items_at(pt) for pt in _order}
 _kinds = {i: ("hp",) if i in _HEAL.HP and i not in _HEAL.CURES else tuple(sorted(_HEAL.CURES[i]))
           for i in (*_HEAL.HP, *_HEAL.CURES) if not (i in _HEAL.HP and i in _HEAL.CURES)}
@@ -3833,7 +3867,9 @@ for _sk in CORE_TEAMS:
     for _st, _sec in CORE_RUNS[_sk].items():
         _low = ((_sec or {}).get("approach") or {}).get("needsGrinds")
         _said = {C.line_root(_gp_sp[_pool[n]]): (lv, at) for n, lv, at in next(iter((_packed[_sk][_st].get("ap") or [])[3:]), [])} if _sec else {}
-        if _low is not None and (not _low or any(lv >= _sec["approach"]["ledger"][r] for r, lv in _low.items())):
+        # (or, with nobody a level lower at its start, who would level up too late on the way)
+        _led = _low and [(lv, _sec["approach"]["ledger"][r]) for r, lv in _low.items()]
+        if _low is not None and (not _low or not (all(a < b for a, b in _led) or all(a == b for a, b in _led))):
             _short_bad.append((_sk, _st, _low))
         _lv = {C.line_root(t["species"]): t["level"] for t in (_sec or {}).get("team", [])}
         if _said != {r: (lv, _lv[r]) for r, lv in (_low or {}).items() if r in _lv}: _short_bad.append((_sk, _st, _said))
@@ -6479,13 +6515,25 @@ for sk, per in raw["sections"].items():
 # game handles as a loss (sEndTurnFuncsTable: B_OUTCOME_DREW is HandleEndTurn_BattleLost,
 # src/battle_main.c). Every foe was answered, so the count above calls it a clear: a core six
 # once left Victory Road that way.
+# Only who is along counts: a member the route hands over later, or one a full party sent to
+# the PC, is no help. One down since an earlier fight is not up either, until a heal.
 _all_down = []
 for sk, per in secs.items():
-    for st, sec in per.items():
-        for e in (sec or {}).get("log", []):
+    _carried = set()
+    for st in sorted(per, key=int):
+        sec = per[st]
+        if not sec or not sec["team"]: continue
+        _joins, _crowd = _SEC.line_joins(av).get(int(st), {}), _SEC.crowds(av).get(int(st)) or {}
+        _mine, _fell, t = {C.line_root(m["species"]) for m in sec["team"]}, set(), 0
+        for e in sec["log"]:
             _down = {x["by"] for x in e.get("steps", []) if x.get("faint")}
-            if _down and _down >= {t["name"] for t in sec["team"]}:
-                _all_down.append((sk, st, e.get("enc")))
+            _fell |= _down
+            _along = {m["name"] for m in sec["team"] for r in [C.line_root(m["species"])] if _joins.get(r, 0) <= t
+                      and not ((c := _crowd.get(r)) and t < c[1] and _SEC.finds_full(c, r, _mine, _carried))}
+            if _down and _fell >= _along: _all_down.append((sk, st, e.get("enc")))
+            if e.get("healedAfter") or e.get("patchedAfter"): _fell = set()
+            t += e["kind"] not in ("wild", "scripted")
+        _carried = _SEC.party_out(int(st), _mine, _carried, av)
 check("no fight a section counts as cleared leaves the whole party fainted", not _all_down,
       f"{len(_all_down)}: {_all_down[:4]}")
 check("no fainted member is credited with a KO it never landed", not _ghost_ko,

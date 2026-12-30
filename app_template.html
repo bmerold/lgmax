@@ -3119,8 +3119,11 @@ function renderSecPanel(id, leg){
         ? `Their experience so far has the six at this level going in, and they gain more fight by fight. One fight on the way needs a grind first (below, and at that fight in Step by step).`
         : `Their experience so far has the six at this level going in: the fights, the wild battles on the way, and their half of the Pokédex evolution grinds. No grinding is needed for them here. They level up fight by fight: Step by step shows the level expected at each one.`}
       ${spec.length ? ` A specialist joins for this section only: <b>${spec.map(n => esc(str(n))).join(", ")}</b>.` : ""}
-      ${short.length ? ` <b>This section counts on the Pokédex evolution grinds so far.</b> They are optional, but without their experience the six would be too low for it: ${
-        short.map(([n, low, lv]) => `${esc(str(n))} about Lv ${low}, not ${lv}`).join(", ")}. If you skipped them, train to the levels shown here first.` : ""}
+      ${short.length ? ` <b>This section counts on the Pokédex evolution grinds so far.</b> They are optional, but ${short.some(([, low, lv]) => low < lv)
+        ? `without their experience the six would be too low for it: ${
+        short.map(([n, low, lv]) => `${esc(str(n))} about Lv ${low}, not ${lv}`).join(", ")}. If you skipped them, train to the levels shown here first.`
+        : `without their experience the six would level up too late in it. If you skipped them, train ${
+        short.map(([n, , lv]) => `${esc(str(n))} to Lv ${lv + 1}`).join(", ")} first.`}` : ""}
       </p>${d.si ? `<div class="note kitnote">${standInList(d, id)}</div>` : ""}</section>`;
   }
   if (d.ac)

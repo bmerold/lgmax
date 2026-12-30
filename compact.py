@@ -566,7 +566,9 @@ def main():
         for (i, marts), bs in sorted(by_step.items(), key=reached):
             mp, at = balls.door(marts[0])
             hs = [h for h in heals if h["step"] == i and h["mart"] in marts]
-            rows, short = balls.basket(bs, hs), [x for x in broke if x["step"] == i and x["mart"] in marts]
+            # what the money cut, on any floor: one where nothing was bought is in no `marts`
+            here = lambda x: x["step"] == i and balls.door(x["mart"])[0] == mp
+            rows, short = balls.basket(bs, hs), [x for x in broke if here(x)]
             path, n = walks.get(id(steps[i]), (steps[i]["path"], steps[i]["walk"]))
             to_door, paces, on, more = mart_paths.split(path, (mp, *at), stage) or ([], 0, path, 0)
             walks[id(steps[i])] = on, n + more - paces
@@ -582,7 +584,7 @@ def main():
                              # how many of the rows are balls, how many healing items the money cut,
                              # how many rows are for the League alone
                              [len({b["ball"] for b in bs}),
-                              sum(x["missing"] for x in heal_cut if x["step"] == i and x["mart"] in marts),
+                              sum(x["missing"] for x in heal_cut if here(x)),
                               len({h["item"] for h in hs if h.get("league")} - {h["item"] for h in hs if not h.get("league")})]]}
             li, si = next((li, si) for li, stops in enumerate(legs) for si, s in enumerate(stops) if s is steps[i])
             legs[li].insert(si, stop)
@@ -888,7 +890,8 @@ def main():
                 # core approach only: [levelTheLedgerReached, levelAfterThisSection,
                 #                      [specialist names], [[name, its level without the
                 #                      evolution grinds, its level here]] where the section
-                #                      can't be cleared without them] (core.solve_core_run)
+                #                      can't be cleared without them: the same level where
+                #                      they only level up too late on the way] (core.solve_core_run)
                 short = ap.get("needsGrinds") or {}
                 rows[str(stage)]["ap"] = [ap["ledgerLevel"], ap["levelAfter"],
                                           [S(engine.SPECIES[sp]["name"]) for sp in ap["specialists"]],

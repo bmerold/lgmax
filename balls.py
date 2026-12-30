@@ -1043,7 +1043,8 @@ def with_ultras(route, run, cash, spends):
         # (the bag has the whole backup, not only what it is expected to throw of it)
         ok = sum(c["missing"] for c in got["catches"]) <= lack + 1e-6 \
             and c["mix"]["left"] + c["used"].get("Poke", 0.0) >= backup - 1e-6 \
-            and all(y >= 0 for y in low.values())
+            and all(y >= 0 for y in low.values()) \
+            and got["heals"] == base["heals"]      # a buy cut for want of money leaves the purse at nothing, not below
         return got, ok, not any(b.get("backup") for b in got["buys"])
     def least(yes, lo, hi):
         """The smallest count from lo to hi that `yes` holds for (it does for hi)."""
