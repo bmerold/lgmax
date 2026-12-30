@@ -1044,6 +1044,28 @@ def usable(member, opp, badges, boosts=None, hp=None):
             best = p
     return best
 
+_AIMS = {}
+def able(member):
+    """The moves a member can use right now: what usable() chooses from."""
+    return tuple(mv for mv in member.moves if mv not in MOVE_LOCKED and member.pp[mv] >= 1)
+
+def aim(member, moves, opp, badges, boosts):
+    """(usable's move for the member at stat stages `boosts`, the member so boosted, the
+    foe's hits on it, does it move first), the move None where nothing hurts the foe.
+    `moves` is able(member). Its HP plays no part, nor does the foe's (so not for a member
+    whose self-KO move counts only on a worn foe: plan_vs), which is why the answer holds
+    from one decision to the next: a League replay asks for the same few thousand millions
+    of times. The two Pokemon are told apart by identity and kept with the answer."""
+    key = (id(member.mon), member.obey, moves, tuple(sorted(boosts.items())) if boosts else (), id(opp),
+           badges["atk"], badges["spatk"], badges["def"], badges["spdef"])
+    hit = _AIMS.get(key)
+    if hit is None:
+        mon = with_boosts(member.mon, boosts)
+        p = usable(member, opp, badges, boosts)
+        hit = _AIMS[key] = ((p, mon, threat(opp, mon, badges), E.effective_speed(mon) > E.effective_speed(opp))
+                            if p and "table" in p else (None, mon, None, None)), member.mon, opp
+    return hit[0]
+
 def alt_turns(member, opp, badges, exclude):
     """Best this Pokemon could manage against the same opponent WITHOUT one move
     — the honest price of the TM it is holding."""
@@ -1823,32 +1845,33 @@ def _tactic_eval(m, opp, badges, H, s, k, boosts, heal, n, item_drag, rest, team
 def _tactic_line(m, opp, badges, H, s, k, boosts, heal, n, item_drag, rest, team, kit,
                  memo, stages):
     """_tactic_eval, worked out (it remembers each answer in `memo`)."""
+    if id(m) not in memo:      # what it can use, and the hits it takes while setting up
+        memo[id(m)] = able(m), threat(opp, m.bmon(), badges)
+    moves, thr0 = memo[id(m)]
     if stages not in memo:
-        p = usable(m, opp, badges, boosts)
-        if not p or "table" not in p or E.MOVES[p["move"]]["effect"] == "EXPLOSION":
+        p, _mon, thr, fast = aim(m, moves, opp, badges, boosts)
+        if not p or self_ko(p["move"]):
             memo[stages] = None
         else:
-            mon_b = with_boosts(m.mon, boosts)
             t = p["table"][min(H, len(p["table"]) - 1)]
-            memo[stages] = (p, mon_b, threat(opp, mon_b, badges),
-                            E.effective_speed(mon_b) > E.effective_speed(opp),
-                            t, item_drag(t, p["turns"]), {})
+            memo[stages] = p, thr, fast, t, item_drag(t, p["turns"])
     if memo[stages] is None:
         return None
-    p, mon_b, thr, fast, t, (xt, xa, uses), later = memo[stages]
-    if id(m) not in memo:
-        memo[id(m)] = threat(opp, m.bmon(), badges)   # hits taken while setting up
-    thr0 = memo[id(m)]
+    p, thr, fast, t, (xt, xa, uses) = memo[stages]
     t += xt
     hp1 = m.hp - (s + k) * thr0["avg"]
     if hp1 <= 0:
         return None                                   # dies before it ever attacks
+    stood = (id(m), s + k)
+    if stood not in memo: memo[stood] = survive(thr0, m.hp, s + k)
+    if n and memo[stood] < LAND_P:
+        return None                                   # no heal makes up for the way there
     amt = kit.heal_amount(heal, m.maxhp) if heal else 0.0
     pool = hp1 + n * max(0.0, min(amt, m.maxhp - thr["avg"]))
     acts = acting_turns(pool, thr["avg"], n, fast) + sum(uses or ())   # foe heal turns
     # its odds: live through the switch-in and the setup turns at its unboosted
     # bulk, then out-race the foe with the boosted move from the healed-up pool
-    pw = survive(thr0, m.hp, s + k) * win_chance(
+    pw = memo[stood] * win_chance(
         p, H, thr, pool, n, fast, pace=m.obey, extra=xt, free=sum(uses or ()),
         pp=m.pp[p["move"]])
     lands = pw >= LAND_P
@@ -1860,26 +1883,24 @@ def _tactic_line(m, opp, badges, H, s, k, boosts, heal, n, item_drag, rest, team
     if lands and boosts:
         run = hp_end
         for j, f in enumerate(rest):
-            if j not in later:
-                pj = usable(m, f, badges, boosts)
-                later[j] = pj and (pj, threat(f, mon_b, badges),
-                                   E.effective_speed(mon_b) > E.effective_speed(f))
-            if not later[j]: break
-            pj, thj, fj = later[j]
+            pj, _mon, thj, fj = aim(m, moves, f, badges, boosts)
+            if not pj: break
             if acting_turns(run, thj["avg"], 0, fj) < pj["turns"]: break
             if ("plain", j) not in memo:
                 memo["plain", j] = [(o, q["turns"]) for o in team if o.alive()
-                                    for q in [usable(o, f, badges, {})] if q]
-            base = min((q_turns + (0 if o is m else 1) for o, q_turns in memo["plain", j]),
-                       default=pj["turns"])
-            saving += max(0.0, base - pj["turns"])
+                                    for q in [aim(o, able(o), f, badges, {})[0]] if q]
+            if ("base", id(m), j) not in memo:
+                memo["base", id(m), j] = min((q_turns + (0 if o is m else 1) for o, q_turns in memo["plain", j]),
+                                             default=None)
+            base = memo["base", id(m), j]
+            saving += max(0.0, (pj["turns"] if base is None else base) - pj["turns"])
             run -= max(0.0, pj["turns"] - (1.0 if fj else 0.0)) * thj["avg"]
     turns = s + k + n + (t if lands else acts)
     return {"p": p, "thr": thr, "fast": fast, "t": t, "uses": uses, "lands": lands,
             "pw": pw, "acts": s + k + n + min(acts, t),
             "frac": frac, "hp_end": hp_end, "turns": turns, "saving": saving,
-            # what it leaves the foe at on the runs where it does go down
-            "failLeft": hp_after(p, H, 0, min(FAIL_FRAC, acts / t if t > 0 else 0.0))}
+            # how far it gets on the runs where it does go down
+            "fell": min(FAIL_FRAC, acts / t if t > 0 else 0.0)}
 
 def league_variants(team, opp, badges, active, H, item_drag, tac, fallback):
     """The League lines worth comparing with the plain plans: per member, a greedy
@@ -1922,7 +1943,7 @@ def league_variants(team, opp, badges, active, H, item_drag, tac, fallback):
                 cost = sum(TAC.price(x[1]) for x in seq_l if x[0] == "item") + \
                        (TAC.price(heal) * n if heal else 0)
                 lands = ev["lands"]
-                fails = ([(1.0 - ev["pw"], ev["acts"], fallback(m, ev["failLeft"]))]
+                fails = ([(1.0 - ev["pw"], ev["acts"], fallback(m, hp_after(ev["p"], H, 0, ev["fell"])))]
                          if ev["pw"] < 1.0 - 1e-9 else [])
                 key = plan_key(ev["pw"], ev["turns"] - ev["saving"], False,
                                ev["thr"]["avg"] * ev["turns"], fails, cost)
@@ -2121,13 +2142,28 @@ def win_chance(p, h, thr, hp, sw, faster, pace=1.0, extra=0.0, free=0.0,
     if kmax < 1 or h <= 0:
         return 1.0 if h <= 0 else 0.0
     c = _curve(p, int(h))
+    cdf, move, head = c.cdf, p["move"], 1.0 if faster else 0.0
+    plain = _use_turn(move, 2) == 2        # one use a turn
+    # Without a chip its HP is the same at every k, and so is the foe's curve: `survive`,
+    # with that looked up once (this is the innermost loop of the League's replays)
+    foe = None
+    if not chip and hp > 0:
+        safe = not thr.get("const") or not thr.get("dist")
+        foe = _curve(thr, int(math.ceil(hp - 1e-9))) if not safe else True
     total, k = 0.0, 1
     while k <= kmax:
-        cdf = c.upto(k)
+        if len(cdf) <= k: c.upto(k)        # (it adds to this same list)
         pk = cdf[k] - cdf[k - 1]
-        a = _use_turn(p["move"], k) * pace + extra
-        n = max(0.0, sw + a - (1.0 if faster else 0.0) - free) * foe_scale
-        alive = survive(thr, hp - chip * maxhp * a, n)
+        a = (k if plain else _use_turn(move, k)) * pace + extra
+        n = max(0.0, sw + a - head - free) * foe_scale
+        if foe is None: alive = survive(thr, hp - chip * maxhp * a, n)
+        elif foe is True or n <= 0: alive = 1.0
+        else:
+            lo = int(n + 1e-9); f = n - lo
+            fell = foe.cdf
+            if len(fell) <= lo + 1: fell = foe.upto(lo + (1 if f > 1e-9 else 0))
+            alive = 1.0 - fell[lo]
+            if f > 1e-9: alive += ((1.0 - fell[lo + 1]) - alive) * f
         total += pk * alive
         if cdf[k] >= 1.0 - 1e-6 or alive < 1e-6:
             break
@@ -2206,11 +2242,15 @@ def plan_vs(team, opp, badges, active, terrain=None, items=None, opp_hp=None,
     opts = []
     for m in team:
         if not m.alive(): continue
-        p = usable(m, opp, badges, hp=H)
-        if not p or "table" not in p: continue
-        bm = m.bmon()
-        opts.append((m, p, threat(opp, bm, badges),
-                     E.effective_speed(bm) > E.effective_speed(opp)))
+        moves = able(m)
+        if any(map(self_ko, moves)):          # one counts only where it finishes the foe at H
+            p, bm = usable(m, opp, badges, hp=H), m.bmon()
+            if not p or "table" not in p: continue
+            thr, faster = threat(opp, bm, badges), E.effective_speed(bm) > E.effective_speed(opp)
+        else:
+            p, _mon, thr, faster = aim(m, moves, opp, badges, m.boosts)
+            if not p: continue
+        opts.append((m, p, thr, faster))
     if not opts:
         # nothing can damage it as things stand -- in the League a boost may
         # still open a way (handled below); elsewhere it is unanswered
@@ -3328,8 +3368,9 @@ def remember_sections(on):
 def _section_key(args, kw, levelling):
     """Everything a section solve reads that can differ between the solves of one run:
     its arguments, the run's record (optimize.memory: forms, moves, the party carried in),
-    the HMs lines are stuck with, and the shop copies paid for BY this section and the
-    moves used AFTER it, all that optimize.tm_allowed and hold_bought ask of the budget."""
+    the HMs lines are stuck with, and the shop copies paid for BY this section and not
+    taught yet and the moves used AFTER it: all that optimize.tm_allowed and hold_bought
+    ask of the budget."""
     a = inspect.signature(_solve_section).bind(*args, **kw)
     a.apply_defaults()
     a = dict(a.arguments)
@@ -3337,13 +3378,19 @@ def _section_key(args, kw, levelling):
     stage = a["stage"]
     del a["encs"], a["avail"]
     roster, a["train_roster"] = a["train_roster"], None
-    if a["plan"]: a["plan"] = {r: [st for st in sts if st >= stage] for r, sts in a["plan"].items()}
+    # Objective.member spreads a bill over the sections from here on, and one or none is the same
+    if a["plan"]: a["plan"] = {r: n for r, sts in a["plan"].items() if (n := sum(st >= stage for st in sts)) > 1}
+    *memory, party = O.memory()
+    bought = memory.pop(5)
+    # a line whose shop TMs hold_bought may keep: only there does a later use count
+    keeps = {line for line, mvs in O.KNOWN.items()
+             if any(O.sold(mv, stage) and O.LAST_USE.get((line, mv), 0) > stage for mv in mvs)}
     return pickle.dumps(_canon((
-        a, roster and (roster.last, roster.kept, roster.along, roster.raised), O.memory(),
+        a, roster and (roster.last, roster.kept, roster.along, roster.raised), memory, party,
         {k: v for k, v in HM_HELD.items() if v},
-        O.STORE is not None and {k: n for k, v in O.STORE.items()
-                                 if (n := sum(st <= stage for st in v))},
-        {k for k, st in O.LAST_USE.items() if st > stage},
+        O.STORE is not None and {k for k, v in O.STORE.items()
+                                 if sum(st <= stage for st in v) > bought.get(k, 0)},
+        {k for k, st in O.LAST_USE.items() if st > stage and k[0] in keeps},
         levelling and levelling.key())))
 
 def _canon(x):
@@ -4276,6 +4323,7 @@ def reset_solve_caches():
     shared-process solve (single worker / a serial run) identically correct."""
     _profile_cache.clear()
     _threat_cache.clear()
+    _AIMS.clear()
     _STOCK.clear()
     _PC_DETOURS.clear()
     LAST_SOLVE.clear()
@@ -4424,8 +4472,12 @@ def _core_drop(opt):
     if opt["summary"]["unanswered"] or opt["summary"]["clearRate"] < K.LEAGUE_RATE: return WIPES
     return IDLE if K.league_idle(opt["team"], _league_log(opt["result"])) else None
 
-def _solve_cores(args2, offered, finish):
-    """Solve each run's offered sixes in rank order, only as far down the list as the
+def _solve_runs(args2, offered, finish):
+    """Pass 2's runs and the core sixes, in one pool: neither needs the other, and six
+    maximalist solves alone left most of the machine idle for ten minutes. -> pass 2's
+    results, in input order.
+
+    Each run's offered sixes are solved in rank order, only as far down the list as the
     guide needs: core.CORE_OPTIONS that can be offered (_core_drop), and every hand-picked
     one. The spares below them were all solved in full and mostly thrown away, which was
     most of the build's solve time. A six's solve is its own forked worker with its caches
@@ -4435,13 +4487,15 @@ def _solve_cores(args2, offered, finish):
     import concurrent.futures as cf, multiprocessing as mp, core as K
     workers = int(os.environ.get("LGMAX_WORKERS", os.cpu_count() or 1)) or 1
     with cf.ProcessPoolExecutor(max_workers=max(1, workers), mp_context=mp.get_context("fork")) as ex:
+        # the maximalist runs first: they are the longest
+        full = [ex.submit(_worker_pass2, a) for a in args2]
         flying, runs = {}, {}
         def top_up(key):
             run = runs[key]
             while run["queue"] and run["kept"] + run["flying"] < K.CORE_OPTIONS:
                 flying[ex.submit(_worker_core_solve, run["queue"].pop(0))] = key
                 run["flying"] += 1
-        for a in args2:
+        for a in args2 if offered else ():
             key = (a[1], a[0])
             mine = K.picked_sixes(a[0], a[1])
             ranked = [a + (i, team) for i, team in enumerate(offered[key])]
@@ -4457,6 +4511,7 @@ def _solve_cores(args2, offered, finish):
                 runs[key]["flying"] -= 1
                 runs[key]["kept"] += not _core_drop(opt)
                 top_up(key)
+        return [f.result() for f in full]
 
 def _calibrate_levels(args2):
     """Forward sweep for the recommended-level curve now that grass wilds are out of
@@ -4516,6 +4571,12 @@ def _calibrate_levels(args2):
 # ------------------------------------------------------------------ run
 if __name__ == "__main__":
     import time
+    import solved
+    inputs = solved.key()
+    if solved.restore(inputs):
+        print("sections: nothing the solver reads has changed, so its last result stands "
+              "(LGMAX_FORCE_SOLVE=1 solves anyway)")
+        sys.exit(0)
     graph = json.load(open(f"{OUT}/encounters.json"))
     sections = build_sections(graph)
     # the evolution-timing plan (evo_timing.py): held-back evolutions move when
@@ -4544,6 +4605,7 @@ if __name__ == "__main__":
 
     if os.path.exists(f"{OUT}/commitments.json"):
         os.remove(f"{OUT}/commitments.json")
+    C.set_commitments({})      # optimize.py took up the last build's when it was imported
     t0 = time.time()
 
     all_sections, all_choices, all_plans, all_commits = {}, {}, {}, {}
@@ -4607,8 +4669,45 @@ if __name__ == "__main__":
         _calibrate_levels(args2)
         sys.exit(0)
 
-    # ---- pass 2 (both modes at once): re-solve with commitments + TM plans ----
-    res2 = _run_starters(_worker_pass2, args2)
+    # ---- pass 3's candidates (core approach): a few League-viable sixes per run ----
+    core_options = {m: {} for m, _ in MODES}
+    with_core = "core" in os.environ.get("LGMAX_APPROACHES", "max core").split()
+    offered = ({(tr, st): teams for tr, st, teams in _run_starters(_worker_core_pick, args2)}
+               if with_core else {})
+    # results arrive as they finish: the runs keep their order in the file regardless
+    for a in args2 if with_core else (): core_options[mode_of[a[1]]][a[0]] = []
+    def finish(tr, st, idx, opt):
+        mode, result = mode_of[tr], opt["result"]
+        keep_lists(result, avail)
+        price_dex_evos(result, avail, {C.line_root(t) for t in opt["team"]})
+        for sec in result.values():
+            if not sec: continue
+            for log in sec["log"]:
+                for step in log["steps"]:
+                    for k in ("_moveConst", "_by", "_oppIdx"): step.pop(k, None)
+        live = [sec for sec in result.values() if sec]
+        opt["summary"] = {
+            "lines": len({C.line_root(t["species"]) for sec in live for t in sec["team"]}),
+            "training": round(sum(b["turns"] for sec in live for b in sec.get("training", []))),
+            "battle": round(sum(sec["turns"] for sec in live)),
+            "faints": sum(sec["faints"] for sec in live),
+            "unanswered": sum(sec["unanswered"] for sec in live),
+            "leagueLevel": max((sec["level"] for sec in live), default=0),
+            "clearRate": (result.get(TAC.LEAGUE_STAGE) or {}).get("clearRate", 0.0),
+            # sections where an HM rides on someone outside the six
+            "hmHelped": sum(1 for sec in live
+                            if any(h.get("species") and C.line_root(h["species"])
+                                   not in {C.line_root(t) for t in opt["team"]}
+                                   for h in sec.get("hms", [])))}
+        core_options[mode][st].append((idx, opt))
+        print(f"  [{mode}] {st} #{idx}: {[E.SPECIES[t]['name'] for t in opt['team']]} "
+              f"{opt['summary']} ({time.time()-t0:.0f}s)", flush=True)
+        return opt
+
+    # ---- pass 2 (both modes at once): re-solve with commitments + TM plans, and pass 3,
+    # each offered six solved ----
+    print("\n=== passes 2 and 3: every run, and the core sixes", flush=True)
+    res2 = _solve_runs(args2, offered, finish)
     p2 = {m: {} for m, _ in MODES}
     tm_plans_by_mode = {m: {} for m, _ in MODES}
     for tr, st, result, plan in res2:
@@ -4634,41 +4733,7 @@ if __name__ == "__main__":
         if mode == "no":
             with open(f"{OUT}/commitments.json", "w") as f:
                 json.dump({"picks": picks_by_mode["no"], "labels": all_commits["no"]}, f)
-    # ---- pass 3 (core approach): a few League-viable sixes per run, each solved ----
-    core_options = {m: {} for m, _ in MODES}
-    if "core" in os.environ.get("LGMAX_APPROACHES", "max core").split():
-        print("\n=== pass 3: core approach, both trade modes, all starters", flush=True)
-        offered = {(tr, st): teams for tr, st, teams in _run_starters(_worker_core_pick, args2)}
-        # results arrive as they finish: the runs keep their order in the file regardless
-        for a in args2: core_options[mode_of[a[1]]][a[0]] = []
-        def finish(tr, st, idx, opt):
-            mode, result = mode_of[tr], opt["result"]
-            keep_lists(result, avail)
-            price_dex_evos(result, avail, {C.line_root(t) for t in opt["team"]})
-            for sec in result.values():
-                if not sec: continue
-                for log in sec["log"]:
-                    for step in log["steps"]:
-                        for k in ("_moveConst", "_by", "_oppIdx"): step.pop(k, None)
-            live = [sec for sec in result.values() if sec]
-            opt["summary"] = {
-                "lines": len({C.line_root(t["species"]) for sec in live for t in sec["team"]}),
-                "training": round(sum(b["turns"] for sec in live for b in sec.get("training", []))),
-                "battle": round(sum(sec["turns"] for sec in live)),
-                "faints": sum(sec["faints"] for sec in live),
-                "unanswered": sum(sec["unanswered"] for sec in live),
-                "leagueLevel": max((sec["level"] for sec in live), default=0),
-                "clearRate": (result.get(TAC.LEAGUE_STAGE) or {}).get("clearRate", 0.0),
-                # sections where an HM rides on someone outside the six
-                "hmHelped": sum(1 for sec in live
-                                if any(h.get("species") and C.line_root(h["species"])
-                                       not in {C.line_root(t) for t in opt["team"]}
-                                       for h in sec.get("hms", [])))}
-            core_options[mode][st].append((idx, opt))
-            print(f"  [{mode}] {st} #{idx}: {[E.SPECIES[t]['name'] for t in opt['team']]} "
-                  f"{opt['summary']} ({time.time()-t0:.0f}s)", flush=True)
-            return opt
-        _solve_cores(args2, offered, finish)
+    if with_core:
         # a six that can't be offered is dropped, and the next spare is offered instead
         import core as K
         for mode in core_options:
@@ -4697,6 +4762,7 @@ if __name__ == "__main__":
                    "tmSupply": {k: v for k, v in supply.items() if v["obtainable"]},
                    "commitments": all_commits["no"]},
                   f, separators=(",", ":"))
+    solved.keep(inputs)
     print(f"sections.json: {os.path.getsize(f'{OUT}/sections.json')/1e6:.2f} MB "
           f"in {time.time()-t0:.0f}s")
 

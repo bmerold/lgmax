@@ -218,10 +218,12 @@ def _rescue(solve, label, starter, six, unbudgeted, result, p, left_out, uses):
             EC.FIRST.clear()
         if got is None: continue
         other = got[0]
-        q = _priced(other, starter, six, label)
         n = sum(_losses(other).values())
-        if q[3] or n >= base or _league(other) > _league(result): continue
-        if best is None or (n, S.run_cost(other)) < best[0]: best = (n, S.run_cost(other)), other, q
+        w = n, S.run_cost(other)
+        # (its price last: that is a whole ball plan, half a minute's work)
+        if n >= base or _league(other) > _league(result) or best and w >= best[0]: continue
+        q = _priced(other, starter, six, label)
+        if not q[3]: best = w, other, q
     O.set_store(None)
     return (best[1], best[2], tries) if best else (result, p, tries)
 
@@ -265,9 +267,10 @@ def _settle(solve, label, starter, six):
         for line, mv, st in back: store[line, mv].append(st)
         O.set_store(store, uses)
         other = solve()
-        p, w = _priced(other, starter, six, label), worth(other)
-        if p[3] or w[0] > base[0] or w[1] > base[1]: continue          # over budget or worse
-        if best is None or w < best[0]: best = w, other, p
+        w = worth(other)
+        if w[0] > base[0] or w[1] > base[1] or best and w >= best[0]: continue     # no better
+        p = _priced(other, starter, six, label)       # (last: it takes a whole ball plan)
+        if not p[3]: best = w, other, p                # and paid for
     if best: result, (run, stones, tms) = best[1], best[2][:3]
     O.set_store(None)
     result, (run, stones, tms, _u, _r), rescues = _rescue(

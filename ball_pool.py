@@ -16,6 +16,9 @@ import balls, engine as E
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = f"{HERE}/data"
 KEPT = f"{OUT}/.ball_plans_{E.VERSION}.pkl"
+# LGMAX_ variables that change how a build runs, never what comes out
+NO_SETTING = ("LGMAX_WORKERS", "LGMAX_RESUME", "LGMAX_VERSIONS", "LGMAX_REUSE_ROUTE", "LGMAX_TRAINING",
+              "LGMAX_LEAGUE", "LGMAX_FORCE_LEAGUE", "LGMAX_FORCE_SOLVE", "LGMAX_CHECK_SOLVED")
 # What the solve and the extraction hand to a plan; the rest of what it reads is the
 # decompilation (its commit and any edits are hashed), the code (every module is) and the
 # LGMAX_ settings (progression.py's LGMAX_MAX_STAGE).
@@ -26,11 +29,17 @@ INPUTS = ("sections.json", "route.json", "encounters.json", "wild.json", "specie
 
 
 def _key(labels):
+    return key_of(labels, sorted(glob.glob(f"{HERE}/*.py")), INPUTS)
+
+
+def key_of(labels, modules, inputs):
+    """A hash of `modules` (paths), `inputs` (names in data/), the decompilation as it
+    stands, the version and the LGMAX_ settings: what a result kept on disk was made from."""
     decomp = [subprocess.run(["git", "-C", E.REPO, *ask], capture_output=True, text=True).stdout
               for ask in (("rev-parse", "HEAD"), ("diff", "HEAD"))]
-    settings = sorted((k, v) for k, v in os.environ.items() if k.startswith("LGMAX_") and k != "LGMAX_WORKERS")
+    settings = sorted((k, v) for k, v in os.environ.items() if k.startswith("LGMAX_") and k not in NO_SETTING)
     h = hashlib.sha256(repr((E.VERSION, E.REPO, decomp, settings, labels)).encode())
-    for p in sorted(glob.glob(f"{HERE}/*.py")) + [f"{OUT}/{n}" for n in INPUTS]:
+    for p in modules + [f"{OUT}/{n}" for n in inputs]:
         h.update(os.path.basename(p).encode())
         if os.path.exists(p): h.update(open(p, "rb").read())
     return h.hexdigest()
