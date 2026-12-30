@@ -39,20 +39,31 @@ def key():
 
 
 def restore(want):
-    """Put back what a solve of these very inputs (`want`, key()) wrote. False if none is kept."""
-    if os.environ.get("LGMAX_FORCE_SOLVE") or not os.path.exists(f"{KEPT}/key.json"): return False
-    if json.load(open(f"{KEPT}/key.json")) != want: return False
-    for name in WRITES: shutil.copyfile(f"{KEPT}/{name}", f"{E.DATA}/{name}")
+    """Put back what a solve of these very inputs (`want`, key()) wrote. False if none is kept,
+    or a solve is asked for (LGMAX_CHECK_SOLVED has nothing to check without one)."""
+    if want is None or os.environ.get("LGMAX_FORCE_SOLVE") or os.environ.get("LGMAX_CHECK_SOLVED"): return False
+    try:
+        with open(f"{KEPT}/key.json") as f:
+            if json.load(f) != want: return False
+        for name in WRITES: shutil.copyfile(f"{KEPT}/{name}", f"{E.DATA}/{name}")
+    except (OSError, ValueError):          # none kept, or not all of it: solve
+        return False
     return True
 
 
 def keep(want):
     """Keep what the solve that started from `want` has just written, unless an input was
-    edited while it ran. The key goes last: a copy cut short is never taken for a whole one."""
-    if key() != want:
-        print("the solver's inputs changed while it ran: this result isn't kept", file=sys.stderr)
-        return
-    os.makedirs(KEPT, exist_ok=True)
-    if os.path.exists(f"{KEPT}/key.json"): os.remove(f"{KEPT}/key.json")
-    for name in WRITES: shutil.copyfile(f"{E.DATA}/{name}", f"{KEPT}/{name}")
-    with open(f"{KEPT}/key.json", "w") as f: json.dump(want, f)
+    edited while it ran. The solve is done and written by now, so a failure here only means
+    the next build solves again."""
+    try:
+        # an unpinned hash seed can't be had again, so neither can its result
+        if want is None or os.environ.get("PYTHONHASHSEED", "random") == "random": return
+        if key() != want: raise ValueError("its inputs changed while it ran")
+        os.makedirs(KEPT, exist_ok=True)
+        # the key goes last, and whole: a copy cut short is never taken for a finished one
+        if os.path.exists(f"{KEPT}/key.json"): os.remove(f"{KEPT}/key.json")
+        for name in WRITES: shutil.copyfile(f"{E.DATA}/{name}", f"{KEPT}/{name}")
+        with open(f"{KEPT}/key.part", "w") as f: json.dump(want, f)
+        os.replace(f"{KEPT}/key.part", f"{KEPT}/key.json")
+    except (OSError, ValueError, SyntaxError) as why:      # (SyntaxError: a module half edited)
+        print(f"this solve isn't kept for the next build: {why}", file=sys.stderr)

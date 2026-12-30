@@ -146,6 +146,21 @@ JSON in `data/`. `tour.py` runs before `sections.py`, so `sections.py` may read 
   `LGMAX_GRIND_ENGINE=1` forces the engine). Engine changes rebuild the wild tables (input hash).
   `best_grind` visits areas by an exact floor (1 turn per fight, no heal trips) and stops
   when none can win; keep that bound true if the time model changes.
+- **An unchanged solve is not solved again** (`solved.py`). `sections.py` keeps what it wrote in
+  `data/.solved/<v>` under a hash of every module it imports, the data files it reads, the
+  decompilation and the `LGMAX_` settings, and puts it back when they are all the same, so a change to
+  the page, `compact.py` or a guard skips the longest step. A data file the solver newly reads goes in
+  `ball_pool.INPUTS`; a setting that can't change a result goes in `ball_pool.NO_SETTING`.
+  `LGMAX_FORCE_SOLVE=1` solves anyway.
+- **What a run's solves share** (all exact: a result must come out byte for byte the same).
+  `budget.settle` solves a run several times, so `sections.SOLVED` remembers each section under
+  `_section_key`: whatever a section solve newly reads that can differ between two solves of one run
+  must be in that key. `LGMAX_CHECK_SOLVED=1` solves each remembered section again and stops on a
+  difference; run it after changing what a section reads. `sections._REPLAYED` holds each seeded League
+  game once for `league_replays`, `league_holds` and `league_throws`, and `_AIMS` the best move against
+  each foe; `reset_solve_caches()` clears both. A ball plan is the dearest part of a budget round, so
+  `budget.py` prices a try only once it would be kept. Pass 2 and the core sixes run in one pool
+  (`_solve_runs`).
 - **The build checkpoints per step** (`data/.ckpt/<v>.<n>.<step>`). `./build.sh --resume`
   continues after the last finished step; a plain `./build.sh` starts fresh. Resume
   only when no code a finished step depends on has changed since.
