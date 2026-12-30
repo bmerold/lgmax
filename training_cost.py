@@ -247,6 +247,11 @@ def _level_value(table, species, lv):
     pre-evolution) gaining level lv -> lv+1, else the median species' value at
     that level -- for the rare level a species' itinerary skips."""
     sp = species
+    # The itineraries are made before the route, with a wild Dragonair to fight from its catch
+    # level down; one the route raises instead is still a Dratini there, and gains as one.
+    while sp in P.RAISED and lv < min((P.evolve_level(_pre_evo(sp), sp, ev["param"]) for ev in E.EVOS[_pre_evo(sp)]
+                                       if ev["to"] == sp), default=0):
+        sp = _pre_evo(sp)
     while sp:
         v = table.get(E.SPECIES[sp]["name"], {}).get(lv)
         if v is not None: return v
@@ -313,6 +318,10 @@ class Roster:
             return 0.0, level, False
         frm = self._have(species, avail)
         return join_cost(species, level, frm, avail), frm, root in self.last
+
+    def held(self, species, avail):
+        """The level the run's own one of this line really has."""
+        return self._have(species, avail)
 
     def resting(self, species, avail):
         """The level `species` has where it fights nobody. An evolved form is at least at

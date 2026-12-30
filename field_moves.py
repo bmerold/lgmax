@@ -13,6 +13,7 @@ import constraints as C
 import engine as E
 import hms as HM
 import standin
+import stones
 import world as WD
 
 PARTY_SIZE = standin.PARTY_SIZE
@@ -88,6 +89,19 @@ def held_as(got, steps, names, picks=None):
     return name_at
 
 
+def grown_as(evos, name, since, stage):
+    """What one that went by `name` in section `since` is called as `stage` starts: the
+    Pokédex rows of the sections after (`evos`: {stage: rows}, as the page places them:
+    stones.dex_rows) evolve it wherever it is, in the PC too, and a section makes its own as
+    it starts. A Krabby caught for its Surf in one section was still a "Krabby" to be put in
+    the PC two after a row had made it a Kingler."""
+    for s in sorted(s for s in evos if since < s <= stage):
+        rows = list(evos[s])
+        while row := next((r for r in rows if r["from"] == name), None):
+            rows.remove(row); name = row["to"]
+    return name
+
+
 def plan(result, route, avail, names, pc_on_walk):
     """({stage: {move: {by, now, ours, species, how, at, maps, caught, joins, take, back,
     keep, boxed, listed}}}, carried): who does
@@ -122,10 +136,13 @@ def plan(result, route, avail, names, pc_on_walk):
     it a little longer; then the commonest wild catch so far that can learn it."""
     got = standin.handed_over(route, avail, names)
     run = {int(s): sec for s, sec in result.items() if sec}
+    by_str = {str(s): sec for s, sec in run.items()}
+    evos = stones.dex_rows(by_str, *stones.plan(by_str, route), route)
     pcs = _pcs(route, pc_on_walk)
     name_at = held_as(got, {st["stage"]: st["steps"] for st in route["stages"]}, names)
     def held(sp, at): return got.get(C.line_root(sp), (-1, 0)) < at
     out, shown = {}, {}             # shown: line root -> how the run last fielded it
+    seen_in = {}                    # line root -> the section that did
     came_with = set()               # line roots the section before fielded or kept a seat for
     for st in route["stages"]:
         stage, sec = st["stage"], run.get(st["stage"])
@@ -166,7 +183,8 @@ def plan(result, route, avail, names, pc_on_walk):
                 # a member is called what this section calls it
                 root = C.line_root(able[0]["species"])
                 who = team.get(root, able[0])
-                rec = {"by": who["name"], "species": who["species"], "caught": None, "joins": 0,
+                name = who["name"] if root in team else grown_as(evos, who["name"], seen_in[root], stage)
+                rec = {"by": name, "species": names[name], "caught": None, "joins": 0,
                        "how": "kept" if root not in team else "known" if knows(who) else "holds"}
             else:
                 wild = [(-share, s2["stage"], i, n) for s2 in route["stages"] for i, step in enumerate(s2["steps"])
@@ -175,6 +193,7 @@ def plan(result, route, avail, names, pc_on_walk):
                         if share and HM.can_learn(names[n], mv)]
                 if not wild or len(seated) >= PARTY_SIZE: continue
                 _, caught, i, n = min(wild)
+                n = grown_as(evos, n, caught, stage)
                 rec = {"by": n, "species": names[n], "caught": caught, "how": "caught",
                        "joins": i if caught == stage else 0}
             out.setdefault(stage, {})[mv] = {
@@ -189,6 +208,7 @@ def plan(result, route, avail, names, pc_on_walk):
         for m in sec["team"]:
             shown.pop(C.line_root(m["species"]), None)      # the latest goes last
             shown[C.line_root(m["species"])] = m
+            seen_in[C.line_root(m["species"])] = stage
         came_with = {C.line_root(m["species"]) for m in [*sec["team"], *sec.get("partyPlan", [])]}
     def along(stage):
         """Line roots in the player's party as the section starts, helpers included, and the
@@ -225,8 +245,9 @@ def plan(result, route, avail, names, pc_on_walk):
             # it is still in the party when each later section up to that one starts, so
             # each says so (one with no PC on the way carries it through)
             for s in (s for s in order if stage < s <= then):
+                name = grown_as(evos, x["now"] or x["by"], stage, s)
                 carried.setdefault(s, []).append({
-                    "by": x["now"] or x["by"], "species": x["species"], "move": mv_of[id(x)],
+                    "by": name, "species": names[name], "move": mv_of[id(x)],
                     "from": stage, "back": x["back"], "boxed": x["boxed"] if s == then else None,
                     "joins": 0})
     return out, carried

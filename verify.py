@@ -907,7 +907,10 @@ def _play_party(run):
         shown = plan and plan["start"] is not None
         if not shown:
             # the section shows its own party: nobody may still be in the PC for the bird
-            if party is not None and {r for r in team if held(r, (s, -1))} - party:
+            # (one the section before didn't field waited there anyway: this one's own party change
+            # takes it out, and playthrough.py plays that)
+            _before = {C.line_root(t["species"]) for t in run[max(p for p in run if p < s)]["team"]}
+            if party is not None and {r for r in team & _before if held(r, (s, -1))} - party:
                 bad.append((s, "left in the PC", sorted(team - party)))
             party = None
         else:
@@ -1265,6 +1268,13 @@ if os.path.exists(_lsp):
 import route_order as RO
 tiles = RO.trainer_tiles()
 _routej = json.load(open(f"{OUT}/route.json"))
+# name -> (section, map) of the catch stop that first lists it
+_route_got = {}
+for _st in _routej["stages"]:
+    for _x in _st["steps"]:
+        if _x["kind"] == "catch":
+            for _n in _x.get("species") or []:
+                _route_got.setdefault(str(_n).split(" (")[0], (_st["stage"], _x["map"]))
 _rt_keys = {}
 for st in _routej["stages"]:
     _rt_keys[st["stage"]] = [RO.battle_key((s.get("enc") or "").split(":")[-1])
@@ -2267,7 +2277,9 @@ check("every move shown is one the Pokemon can have at its own level by then",
 # top of a wild range, as the guide bills it: training_cost.obtained_level).
 _too_early = [(run, st, t["name"], t["level"], _TC.first_level_as(t["species"], av))
               for run, per in secs.items() for st in sorted(int(k) for k, sec in per.items() if sec)
-              for t in per[str(st)]["team"] if not _TC.evolved_by(t["species"], t["level"], av)]
+              for t in per[str(st)]["team"] if not _TC.evolved_by(t["species"], t["level"], av)
+              # (one the route has caught as it is by then, at that level or below, is another matter)
+              and not ((_got := _SEC.later_catches(av).get(t["species"])) and _got[0] < st and t["level"] >= _got[1])]
 check("nobody is shown evolved before the one caught can have levelled into that form",
       not _too_early, f"{len(_too_early)}: {_too_early[:6]}")
 # ...nor asked to keep one in the PC as such a form (sections.held_form, at the section's level)
@@ -2751,7 +2763,11 @@ for run, per_stage in secs.items():
             if _h and _until not in (_forms_at(C.line_root(_h["species"]), stg) or {_h["by"]}):
                 _misnamed.append((run, stg, mv, "until", _until))
             _shown, _at = _pool[_x[1] if _x[8] == -1 else _x[8]], (stg, x["at"][0][0])
-            _ok = (_forms_at(_root, stg) or {_team.get(_root) or _fielded.get(_root)} - {None}
+            # one no section has fielded goes by what the Pokédex rows since its catch made of it
+            _grown = {_shown} if _root not in _team and _root not in _fielded and any(
+                _FM.grown_as({int(k): [{"from": _pool[d[0]], "to": _pool[d[1]]} for d in x["de"]] for k, x in _packed.items()}, n, g[0], stg) == _shown for n, g in _caught_as.items()
+                if g[0] < stg and C.line_root(_names[n]) == _root) else set()
+            _ok = (_forms_at(_root, stg) or {_team.get(_root) or _fielded.get(_root)} - {None} or _grown
                    or ({_shown} if _caught_as.get(_shown, _at) < _at else set()))
             if _shown not in _ok: _misnamed.append((run, stg, mv, _shown, sorted(_ok)))
             if _x[6] and _x[6][2] != -1 and not _boxed_ok(per_stage, _x[6]):
@@ -3584,10 +3600,12 @@ for _k, _plan in _ball_plans.items():
     if _c["species"] != "Moltres": _mix_bad.append((_k, _c["species"], "is not Moltres"))
     _have = _mix_bag[_k]
     if abs(_have.get("Poke", 0) - _c["used"].get("Poke", 0) - _x["left"]) > 1e-6: _mix_bad.append((_k, "Poké Balls left", _x["left"]))
-    _nu, _np = round(_have.get("Ultra", 0)), math.floor(_have.get("Poke", 0) + 1e-6)
-    # the Poké Balls it can have: what the catches after it do not throw, up to the next buy
-    _then_buy = min(((b["stage"], b["step"]) for b in _plan["buys"] if b["ball"] == "Poke" and (b["stage"], b["step"]) > _pt), default=(10 ** 6, 0))
-    _np = math.floor(_np - sum(c["used"].get("Poke", 0) for c in _plan["catches"] if _pt < (c["stage"], c["step"]) <= _then_buy) + 1e-6)
+    _nu, _np = round(_have.get("Ultra", 0)), _have.get("Poke", 0)     # whole balls once the later catches' are out
+    # the Poké Balls it can have: what the catches after it do not throw, up to the next shop
+    _then_buy = next((p for p in _order if p > _pt for m in _BALLS.marts()
+                      if {m, _shop_town(m)} & ({q[0] for q in _stops[p]["path"]} | {_stops[p]["map"]})
+                      and "Poke" in _sold_at(m, [_stops[q]["what"] for q in _order if q < p])), (10 ** 6, 0))
+    _np = math.floor(_np - sum(c["used"].get("Poke", 0) for c in _plan["catches"] if _pt < (c["stage"], c["step"]) < _then_buy) + 1e-6)
     _mixes[_k] = (_nu, _np, sum(b["count"] for b in _ultra_buys))
     if _nu != _x["ultras"] or _np < _x["backup"]: _mix_bad.append((_k, "the bag holds", _nu, _np, "for", _x))
     # the last stop up to it whose walk passes a shop with Ultra Balls, by the scripts
@@ -3718,6 +3736,69 @@ for _k, _run in _packed.items():
                 _seat_bad.append((_k, _st, sorted(_shown)))
 check("a stone evolution's row is where its stone is bought, or after the pickup it names",
       set(_packed) == set(secs) and not _row_bad, str(_row_bad[:4]))
+# Grind it or catch it (issue #235). A Fearow is 48 minutes of battles for a Spearow caught
+# at 3, and a quarter of Mt. Ember's grass. Priced here from the encounter tables directly
+# (src/data/wild_encounters.json): the battles it takes to meet one, each found, run from in
+# a turn, and a minute for the catch. No run may be sent to grind for longer than the quickest
+# of those the route could stand at afterwards, and what a run leaves for later has to be
+# caught where it says. Rock Smash is left out: a map has a handful of rocks a visit.
+import walking as _WKD, training as _TRD
+_hunts = collections.defaultdict(list)
+_walked = {(_x["map"], _st["stage"]) for _st in _routej["stages"] for _x in _st["steps"]}
+_first_at = {}
+for _m, _s in sorted(_walked, key=lambda x: x[1]): _first_at.setdefault(_m, _s)
+for _enc in E.WILD["encounters"]:
+    _m = WORLD._const_to_folder().get(_enc["map"])
+    if _enc["version"] == E.EXCLUDE_VERSION or _m not in _first_at: continue
+    for _kind, _tbl in (_enc["tables"] or {}).items():
+        if not _tbl or not _tbl.get("slots") or _kind == "rock_smash_mons": continue
+        for _how, _slots in ([(r, [x for x in _tbl["slots"] if x["slot"] in ix])
+                              for r, ix in E.WILD["fishingGroups"].items()]
+                             if _kind == "fishing_mons" else [(_kind, _tbl["slots"])]):
+            _open = max(_first_at[_m], P.ROD_STAGE.get(_how, 0), P.METHOD_GATE.get(_how, 0))
+            _find = (_TRD._fish_seconds(_how.replace("_", " ")) if _kind == "fishing_mons" else
+                     (_WKD.steps_per_encounter(_tbl["encounterRate"]) or 0) * _TRD.SEC_PER_STEP)
+            _all = sum(x["rate"] for x in _slots)
+            for _sp in {x["species"] for x in _slots}:
+                _p = sum(x["rate"] for x in _slots if x["species"] == _sp) / _all
+                _hunts[E.SPECIES[_sp]["name"]].append(
+                    ((_find + _TRD.SEC_PER_FIGHT + _TRD.SEC_PER_TURN) / _p + 60, _open, _m))
+# what a detour off the walk may add before the grind counts as the slower of the two
+_DETOUR = 120
+_slow, _lost, _early, _wait_rows = [], [], [], 0
+for _k, _run in secs.items():
+    _per = {int(st): sec for st, sec in _run.items() if sec}
+    _rows = {r["to"]: (st, r) for st, sec in _per.items() for r in sec.get("dexEvos", [])}
+    for _to, (_st, _r) in _rows.items():
+        _best = min((h for h in _hunts.get(_to, []) if h[1] <= P.ROUTE_MAX_STAGE), default=None)
+        # (one a party has along before then can't wait for it)
+        if _best and any(int(st) <= _best[1] for st, sec in _per.items() for t in sec["team"]
+                         if t["species"] == NAME_TO_SPECIES[_to] or C.evolves_into(NAME_TO_SPECIES[_to], t["species"])): continue
+        if _best and (_r.get("sec") or 0) > _best[0] + _DETOUR: _slow.append((_k, _st, _to, _r["sec"], _best))
+    _waits = [(st, w) for st, sec in _per.items() for w in sec.get("dexWaits", [])]
+    for _st, _w in _waits:
+        _wait_rows += 1
+        if _route_got.get(_w["to"]) != (_w["stage"], _w["map"]) or _w["stage"] < _st or _w["to"] in _rows:
+            _lost.append((_k, _st, _w["to"]))
+        _sp = NAME_TO_SPECIES[_w["to"]]
+        _early += [(_k, st, _w["to"]) for st, sec in _per.items() if st < _w["stage"]
+                   for t in sec["team"] if t["species"] == _sp or C.evolves_into(_sp, t["species"])]
+    # every form a level brings is made, waited for or already caught by the route
+    for _st, _rs in _SEC.dex_evolutions(av).items():
+        for _r in _rs if _st <= P.ROUTE_MAX_STAGE else ():
+            if _r["to"] not in _rows and _r["to"] not in _route_got: _lost.append((_k, _st, _r["to"], "nowhere"))
+# nothing evolves from a form a later row makes: a core's Dratini -> Dragonair row moves on to
+# where the six has one, and the Dragonite row must not stay behind
+_ahead = []
+for _k, _rows_by in _packed.items():
+    _made = {_pool[d[1]]: int(st) for st, r in _rows_by.items() for d in r["de"]}
+    _ahead += [(_k, st, _pool[d[0]], _pool[d[1]]) for st, r in _rows_by.items() for d in r["de"]
+               if _made.get(_pool[d[0]], 0) > int(st)]
+check("no Pokédex evolution is listed before the one that makes the form it starts from", not _ahead, f"{len(_ahead)}: {_ahead[:4]}")
+check("no run grinds for an evolved form that is quicker to catch",
+      not _slow, f"{len(_slow)}: {_slow[:4]}")
+check("a form left for a later catch is caught where the row says, and no party has it before",
+      _wait_rows and not _lost and not _early, f"{len(_lost)}: {_lost[:4]} {len(_early)}: {_early[:4]}")
 # The grind plan of a level-up evolution row (evo_grind.py, the packed "gp" rows; issue
 # #190). A wild Kakuna or Metapod knows Harden alone (src/data/pokemon/level_up_learnsets.h,
 # GiveBoxMonInitialMoveset in src/pokemon.c), so "level it to 10" was no plan: the row now
@@ -3918,6 +3999,12 @@ def _party_lines(row, k, pc, done):
     if done: out |= {_line_of(p[0]) for p in row["pp"] if len(p) > 6 and p[6] and p[6][0] == k}
     for b in row.get("bx", []):
         if b[0] == k and (done or pc): out |= {_line_of(n) for n in b[2]} | {_line_of(x[0]) for x in b[3]}
+    # one put away for an in-game trade (a `bx` line's seventh field) and not taken out since:
+    # its seat goes to a bird's catcher at the visit it would have come back at
+    lent = {}
+    for b in row.get("bx", []):
+        if b[0] < k: lent.update({_line_of(n): 1 for n in (b[6:] and b[6])}); [lent.pop(_line_of(x[0]), 0) for x in b[3]]
+    if any(w[0] == k for w in row.get("bw", [])): out |= {_line_of(w[2]) for w in row["bw"] if w[0] == k} & set(lent)
     for stop, how, _, ins, outs, *_ in (row.get("si") or [0] * 12)[11] or []:
         if stop == k and (done or (pc and not how)): out |= {_line_of(x[0]) for x in ins} | {_line_of(n) for n in outs}
     return out
@@ -3934,6 +4021,9 @@ for run, per_stage in secs.items():
         sec, row = per_stage[str(stg)], _rows_of[str(stg)]
         _at, _last = _stops_of(stg, row), sum(len(L["rt"]) for L in row["legs"])
         for _de in row["de"]: _forms[C.line_root(_names[_pool[_de[1]]])].add(_pool[_de[1]])
+        # an evolved form the route has caught since is one the player has too
+        for _n, (_s, _) in _route_got.items():
+            if _s < stg: _forms[C.line_root(_names[_n])].add(_n)
         _used = _STRIP.uses(sec, _steps_of[stg], _names, _SEC.R.battle_key, wild=True)
         _from = {}                                  # the section's own form -> the stop it is that from
         for t in sec["team"]:
@@ -4055,7 +4145,8 @@ def _renamed_in_pc(rows):
                 # a row made an `n` before this one went in, so this one is another of the line and
                 # that `n` was caught into the PC, where no line put it: the Nidoran♂ of Route 3
                 # was a Nidoking by section 8, and the Nidorino boxed in 13 came in a trade
-                if n not in names and n not in put[3]: bad.append((s, k, n, "went in as", sorted(put[1]), put[0]))
+                # and one the route itself has caught as an `n` by then is in the PC as that
+                if n not in names and n not in put[3] and _route_got.get(n, (999,))[0] >= int(s): bad.append((s, k, n, "went in as", sorted(put[1]), put[0]))
             for n in (_pool[x] for x in outs):
                 # two of a line in the PC: which of them comes out is another check's
                 had = box.get(root(n), [None, set(), [], frozenset()])
@@ -4277,7 +4368,7 @@ def _mart_ticks(stops):
     return [k for k, n in keys.items() if n > 1], len(keys) - len({k[:5] for k in keys})
 # The cases a version's own runs are known to hold: there the guard must meet them, and the
 # made-up pair beside it is not enough. A version without one is held to the made-up case.
-_REAL_CASES = {"lg": {"the same buy twice at a door", "a stone still waited for", "a status user that hits"},
+_REAL_CASES = {"lg": {"the same buy twice at a door"},
                "fr": set()}[E.VERSION]
 _mart_twice, _mart_again = [], 0
 for run, rows in _packed.items():
@@ -5463,7 +5554,9 @@ for run, rows in _replays_shared_out(_packed.items()):
                 if len(_need) >= 6: _fetch_bad.append((run, stg, _c["species"], _n, "no seat: six are needed"))
                 if _f["leave"]:
                     _lr = C.line_root(_names[_f["leave"]])
-                    if _lr in _need or not (_lr in _held[_p][0] or _lr in _held[_p][1]):
+                    # (or a trade's visit earlier in the section put it away, and it stays there)
+                    _lent = {_line_of(n) for b in row.get("bx", []) if b[0] < _at[_p] for n in (b[6:] and b[6])}
+                    if _lr in _need or not (_lr in _held[_p][0] or _lr in _held[_p][1] or _lr in _lent):
                         _fetch_bad.append((run, stg, _c["species"], _n, "leaves behind", _f["leave"]))
                 # a core run's levels count each trainer's XP for its six: with a trainer between
                 # the PCs, the six it has and whoever else is needed leave a seat, and none is named to
@@ -5540,8 +5633,8 @@ for run, rows in _replays_shared_out(_packed.items()):
                     _cb_bad.append((run, stg, _c["species"], _pool[_mv], "does not inflict", _pool[_status]))
                 if _status is None:
                     _until = _untils[len(_hit_by)] if len(_hit_by) < len(_untils) else -1
-                    # (the level its typical rolls are made at: a fetched one's lowest)
-                    _hit_by.append((_sp, _f["level"] if _f and _pool[_who] == _f["name"] else 6 if _pool[_who] not in _team and _pool[_who] != _bird.get("name") else _top, _moves, _move, _until, _pool[_who]))
+                    # (the level its typical rolls are made at: a fetched one's lowest, and the Fly stand-in's)
+                    _hit_by.append((_sp, _f["level"] if _f and _pool[_who] == _f["name"] else _top if _pool[_who] in _team else _lv[0] if _pool[_who] == _bird.get("name") else 6, _moves, _move, _until, _pool[_who]))
                     # nor is it a move the wild one's type shrugs off, a set-amount one
                     # included (their scripts run `typecalc` like any other)
                     if any((E.MOVES[_move]["type"], t) in _NO_EFFECT for t in E.SPECIES[_names[_c["species"]]]["types"]):
@@ -5926,7 +6019,9 @@ for run, rows in _packed.items():
             _bench_swaps.append((run, stg, _n))
             for _k, _x, _y in ((_p, _w, _c), (_q, _c, _w)):
                 _pc = _SEC.pc_on_walk(_steps[_k])
-                if not _pc or not any(b[0] == _at[_k] and b[1] == _pc[0] and _x in b[2] and _y in [i[0] for i in b[3]]
+                # (one a trade's visit put away before it is in the PC already, and stays there)
+                _there = _k == _p and _r not in _held_by[run][int(stg)][_p][0]
+                if not _pc or not any(b[0] == _at[_k] and b[1] == _pc[0] and (_there or _x in b[2]) and _y in [i[0] for i in b[3]]
                                       for b in row.get("bx", [])):
                     _bench_bad.append((run, stg, _n, "no line at the PC of step", _k))
             _h = _held_by[run][int(stg)]
@@ -6640,6 +6735,15 @@ def _line_climb(sp):
     possible level, 0 where it was handed over like that."""
     return TC.first_level_as(sp, av)
 _tr_objective, _tr_kept_billed, _tr_wrong, _tr_idle, _tr_shown = [], [], [], [], []
+# evolved form -> (section, the top level the wild tables have it at) where the route catches it
+# though a Pokemon it had before could be raised to it
+import weaken as _WKN
+_later_lv = {}
+for _st in _routej["stages"]:
+    for _x in _st["steps"]:
+        for _n in (str(n).split(" (")[0] for n in _x.get("species") or []) if _x["kind"] == "catch" else ():
+            if (av.get(NAME_TO_SPECIES.get(_n)) or {}).get("kind") == "evolution":
+                _later_lv.setdefault(_n, (_st["stage"], _WKN.wild_levels(_x, _n)[-1][0]))
 for sk, per_stage in secs.items():
     # The core approach (core.py) bills its six against the XP ledger, not the
     # roster: a core member owes the levels between where its own experience had
@@ -6683,7 +6787,9 @@ for sk, per_stage in secs.items():
             frm = max(has_level[root] if back else TC.obtained_level(t["species"], av),
                       dex_ground.get(root, 0))
             if root not in fights:
-                real = min(sec["level"], max(frm, _line_climb(t["species"])))
+                # one the route has caught in that form needed no levels to be it
+                _wild = _later_lv.get(t["name"], (999, 0))
+                real = min(sec["level"], max(frm, _wild[1] if _wild[0] < int(st) else _line_climb(t["species"])))
                 if t["level"] != real: _tr_shown.append((sk, st, t["name"], t["level"], real))
                 has_level[root] = real
                 continue
@@ -6722,6 +6828,7 @@ for sk, per_stage in secs.items():
             need = t["species"]         # the last level-up step into this form
             while need and not any(e["to"] == need and e["method"] == "LEVEL" for evs in E.EVOS.values() for e in evs):
                 need = TC._pre_evo(need)
+            if _route_got.get(t["name"], (999,))[0] < int(st): continue      # caught as it is
             if need and _line_climb(t["species"]) and E.SPECIES[need]["name"] not in ground:
                 _unmade.append((sk, st, t["name"], t["level"]))
 check("an evolved form only taken along is one a Pokédex row before it was billed the grind for",
@@ -6873,7 +6980,9 @@ check("no grind plan farms with a move that faints its user",
 # without them: its Dewgong is a wild one, not the Seel the route hands over grown up. Those
 # rows must still hold from the level the run's own one is had at, the only ones it is sent to.
 import optimize as _O
-_held = dict(P.EVO_DELAYS); P.use_evo_timing({}); _av0 = P.full_availability()
+_held = dict(P.EVO_DELAYS); P.use_evo_timing({})
+_raised = set(P.RAISED); _waits0 = dict(P.TRADE_WAITS); P.RAISED.clear(); P.TRADE_WAITS.clear()
+_av0 = P.full_availability()
 _first0 = dict(TC._FIRST)
 _spn = {E.SPECIES[k]["name"]: k for k in E.SPECIES}
 import build_graph as _BG
@@ -6899,7 +7008,14 @@ _no_move = _grind_bad(lambda sp: TC.obtained_level(sp, _av0))
 TC._FIRST.clear()
 try: _no_move += _grind_bad(lambda sp: 0)
 finally: TC._FIRST.update(_first0)
-P.use_evo_timing(_held)
+P.RAISED.update(_raised); P.TRADE_WAITS.update(_waits0); P.use_evo_timing(_held)
+# A form the route raises instead of catching (progression.RAISED) has rows from levels it is
+# still the earlier form at: its bill there is that form's, a Dratini's and not a wild Dragonair's.
+_early_bill = [(sp, lv) for sp in _raised for frm, evs in E.EVOS.items() for ev in evs if ev["to"] == sp
+               for lv in range(TC.obtained_level(frm, av), P.evolve_level(frm, sp, ev["param"]))
+               if abs(TC.grind_turns(sp, lv, lv + 1) - TC.grind_turns(frm, lv, lv + 1)) > 1e-9]
+check("a form the route raises is billed as the one it is raised from until it evolves",
+      _raised and not _early_bill, f"{len(_raised)} forms, {len(_early_bill)}: {_early_bill[:4]}")
 check("every grind uses a move the Pokemon has at that level",
       not _no_move, f"{len(_no_move)}: {_no_move[:4]}")
 _it_missing = [E.SPECIES[_sp]["name"] for _sp in av
