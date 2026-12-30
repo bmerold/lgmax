@@ -4207,8 +4207,9 @@ for run, rows in _packed.items():
     # (a door, not a counter: Celadon's Dept. Store sells X items three floors above its Potions)
     _visit = lambda b: (b["stage"], b["step"], _BALLS.door(b["mart"])[0])
     for _b in _bp_run["buys"] + _bp_run["heals"]: _want[_visit(_b)].append(_b)
-    _seen = set()
-    for stg, row in rows.items():
+    _seen, _rt, _before = set(), [], []      # _before: the stops of the sections before
+    for stg, row in sorted(rows.items(), key=lambda q: int(q[0])):
+        _before = _before + _rt
         _rt = [x for L in row["legs"] for x in L["rt"]]
         _at = _stops_of(int(stg), row)
         for j, x in enumerate(_rt):
@@ -4248,7 +4249,7 @@ for run, rows in _packed.items():
             _hl = next((y for y in reversed(_rt[:j]) if not (y[18] or y[19])), None)
             _hl = _hl[2:5] if _hl and _pool[_hl[0]] == "heal" and _hl[7] and (not _i or _rt[_at[_i - 1]] is not _hl) else None
             _mart_walks[json.dumps([[[y[7], y[5], y[2:5]] for y in _rt[j:_at[_i] + 1]], int(stg), _i, _hl,
-                                      next(([y[7][-1][0], *y[7][-1][1][-2:]] for y in reversed(_rt[:j]) if y[7]), None)])].append(run)
+                                      next(([y[7][-1][0], *y[7][-1][1][-2:]] for y in reversed(_before + _rt[:j]) if y[7]), None)])].append(run)
     _mart_bad += [(run, *k, "not a stop") for k in _want if k not in _seen]
 # A Mart stop's tick is its kind, name, door and section (the page's `stopKey`, read here
 # from app_template.html so that the rule checked is the one the page ticks by): no two
@@ -4296,10 +4297,16 @@ check("every Poké Ball and healing item is bought at a Mart stop of the walk, a
 # at the door, begin and end where the route step's own does, take only moves the game allows
 # (world.neighbours), and cross no water, cut tree, boulder, body or sight line of their own.
 import mart_paths as _MP
+def _steps_before(stage, i):
+    return [s for st in _routej["stages"] if st["stage"] <= stage
+            for s in (st["steps"] if st["stage"] < stage else st["steps"][:i])]
 def _ground(stage, i):
     """What a walk to the section's route step `i` may cross beside its own tiles (mart_paths.settled)."""
-    return _MP.settled([s for st in _routej["stages"] if st["stage"] <= stage
-                        for s in (st["steps"] if st["stage"] < stage else st["steps"][:i])])
+    return _MP.settled(_steps_before(stage, i))
+def _beaten_ground(stage, i):
+    """...and the tiles the trainers beaten by then stood on, free where they walked up to the
+    player (the guard on those, below, fails a walk through one who did not)."""
+    return _ground(stage, i)[0] | {(s["map"], *s["at"]) for s in _steps_before(stage, i) if s["kind"] == "trainer"}
 def _from_heal(step, stage, i, spot, towns):
     """The route step as walked from a leg-end heal at `spot` (mart_paths.resume)."""
     path, more = _MP.resume(tuple(spot), step["path"], stage, _ground(stage, i), towns)
@@ -4344,7 +4351,7 @@ for _w, _runs in _mart_walks.items():
     _rows, _sg, _i, _hl, _came = json.loads(_w)
     _step = _steps_of[_sg][_i]
     if _hl: _step = _from_heal(_step, _sg, _i, _hl, sorted({y[2][0] for y in _rows[:-1]}))
-    _walk_bad += [(_runs[0], _sg, _rows[0][2][0], x) for x in _shop_walk_faults(_rows, _step, _sg, _came and tuple(_came), _ground(_sg, _i)[0])]
+    _walk_bad += [(_runs[0], _sg, _rows[0][2][0], x) for x in _shop_walk_faults(_rows, _step, _sg, _came and tuple(_came), _beaten_ground(_sg, _i))]
 check("the walk to every Poké Ball buy ends at the shop's door, and the next stop's sets off from there",
       _mart_walks and not _walk_bad, f"{len(_mart_walks)} walks, {len(_walk_bad)}: {_walk_bad[:4]}")
 # The page draws one line: every stop's walk sets off where the last one ended. After eight heals
@@ -4458,14 +4465,14 @@ def _bad_move(a, b, stage, slide):
     return (None if ok else "no such move"), on
 def _walk_faults(stops):
     """Play one run's stops, [(kind, map, path, trainer or None, the route's own path, hop, waits,
-    stage)] -> ([(stop, fault)], {stop: (x, y, last stop the trainer is still there at)})."""
+    stage, where the route's step ends)] -> ([(stop, fault)], {stop: (x, y, last stop the trainer is still there at)})."""
     bad, ups = [], {}
     pos, was, beaten, stand, since = None, None, set(), {}, {}
     def load(j):
         for w, at in since.items():
             if at in ups and len(ups[at]) == 2: ups[at] += (j,)
         stand.clear(); since.clear()
-    for j, (kind, mp, path, foe, own, hop, waits, stage) in enumerate(stops):
+    for j, (kind, mp, path, foe, own, hop, waits, stage, ends) in enumerate(stops):
         if not path: continue
         way = _paces(path)
         here = way[0][:3]
@@ -4497,7 +4504,7 @@ def _walk_faults(stops):
                 if name == m and (x, y) in tiles and _t2c.get((m, *home)) not in beaten | {foe, None}:
                     bad.append((j, "in the line of a trainer not yet due", _t2c[(m, *home)], at))
         pos = way[-1][:3]
-        was = tuple(own[-1]) if own else pos
+        was = ends or pos      # (after a heal or a shop on the way too, where `own` is None)
         if foe:
             beaten.add(foe)
             for w in _WALKERS.get(pos[0], []):
@@ -4531,7 +4538,8 @@ def _as_walked(rows):
             # after a heal or a shop on the way the walk is only the rest of the route's
             own = step["path"] if step and not prev else None
             if not x[18]: prev = not step and bool(x[7])
-            stops.append((_pool[x[0]], x[2], path, foe, own, hop, "looks around" in (_pool[x[12]] if x[12] != -1 else ""), int(stg)))
+            stops.append((_pool[x[0]], x[2], path, foe, own, hop, "looks around" in (_pool[x[12]] if x[12] != -1 else ""), int(stg),
+                          tuple(step["path"][-1]) if step and step["path"] else None))
             if own and path:
                 if ([p[0] for p in _paces(own) if p[3]] != [p[0] for p in _paces(path) if p[3]] or not foe and tuple(own[-1]) != path[-1]):
                     odd.append((stg, _pool[x[1]], "ends elsewhere"))
@@ -4556,7 +4564,8 @@ check("a walk drawn round a trainer passes the same maps, ends where the route's
       not _up_odd, f"{len(_up_odd)}: {sorted(_up_odd, key=str)[:5]}")
 # The rule on its own: the route's own walks, which know of nobody walking up, must fail it.
 _old = [(s["kind"], s["map"], [tuple(p) for p in s["path"]], (s.get("enc") or "").split(":")[-1] if s["kind"] == "trainer" else None,
-         s["path"], any(isinstance(s.get(k), str) for k in ("fly", "teleport", "dig")), False, st["stage"]) for st in _routej["stages"] for s in st["steps"]]
+         s["path"], any(isinstance(s.get(k), str) for k in ("fly", "teleport", "dig")), False, st["stage"],
+         tuple(s["path"][-1]) if s["path"] else None) for st in _routej["stages"] for s in st["steps"]]
 _caught = collections.Counter(x[1] for x in _walk_faults(_old)[0])
 check("the replay sees a walk that goes on past a trainer's line, and one through a trainer",
       _caught["walks on after being seen"] and any("trainer who walked up" in k or "in their place" in k for k in _caught), str(dict(_caught)))
