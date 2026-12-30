@@ -15,6 +15,10 @@ This module:
   * CoreLedger    -- the core's levels come from the XP it actually earns (not
                      the maximalist curve), topped up by grinding only where a
                      section can't be cleared at the level the ledger reached;
+  * dex_grinds    -- the Pokedex evolution grinds each section asks for (evo_grind.py),
+                     made as the walk comes to them: whoever of the six is the partner
+                     earns half of every fight there. So do the walk's wild battles pay
+                     whoever leads them (wild_xp);
   * FightLevels   -- the ledger carried through a section fight by fight: each
                      trainer's XP is in before the next one, and a grind is asked
                      for at the fight that needs it, not at the section's start;
@@ -337,7 +341,9 @@ class CoreLedger:
     sent in against a foe (Gen 3 splits a KO between participants), then pooled
     across the core and spread to the lowest-levelled first -- a player who leads
     with the laggard, or hands it the Exp. Share, moves XP exactly this way, and
-    the pool is conserved. A line joins at its obtain level."""
+    the pool is conserved. Experience the guide has one of them earn by name, as the
+    partner of an evolution grind or leading the wild battles of a walk, is that one's
+    alone (`earn`). A line joins at its obtain level."""
     def __init__(self, targets):
         self.targets = list(targets)
         self.exp = {}            # target -> total experience
@@ -364,6 +370,10 @@ class CoreLedger:
         """Grinding (billed by the roster) brings a line up to `level`."""
         need = _exp().exp_at_level(self.growth(t), level)
         if self.exp.get(t, 0) < need: self.exp[t] = float(need)
+
+    def earn(self, t, xp):
+        """Experience one line earns by itself."""
+        self.exp[t] += xp
 
     def credit(self, xp, among=None):
         """Pool `xp` and spread it, lowest level first. `among` keeps it to those
@@ -420,6 +430,18 @@ def battle_xp(steps, kind, core_species, avail):
             by = []
     return total
 
+def wild_xp(plan, avail):
+    """{lead's name: the experience the wild battles of one map pay it} from a section's
+    `wildPlan` row: the battles the walk meets, over the map's own slots, less the ones the
+    lead has no answer to. The guide's walk leads with it, so it is sent out alone
+    (Cmd_getexp, src/battle_script_commands.c). None in the Safari Zone, where nothing is
+    fought."""
+    if S._catch_only_map(plan["map"]): return {}
+    lead = _species_by_name(plan["lead"])
+    each = sum(r["share"] * _exp().exp_on_ko(E.SPECIES[r["species"]]["expYield"], r["level"])
+               for r in plan["rows"] if not r["walled"])
+    return {plan["lead"]: plan["battles"] * each * TC.exp_factor(lead, avail)}
+
 def earned_xp(res, core_species, avail):
     """Trainer XP the core members of a solved section gained (battle_xp, summed)."""
     return sum(battle_xp(log.get("steps", []), log.get("kind"), core_species, avail)
@@ -435,8 +457,8 @@ class FightLevels:
     when the first four hand most of it over.
 
     `lines` maps each fielded core form to its ledger line. `raise_at` = (battle
-    id, floor) grinds whoever is below `floor` up to it just before that fight:
-    the one the six couldn't win on experience alone. The form and the moves stay
+    id, floor, lines or None for all) grinds whoever of them is below `floor` up to it
+    just before that fight: the one the six couldn't win on experience alone. The form and the moves stay
     the section's (a level gained here is stats only), so no fight is planned
     with more than the player has."""
     def __init__(self, ledger, lines, avail, stage, raise_at=None):
@@ -514,7 +536,7 @@ class _Walk:
             floor = p.raise_at[1]
             for m, t in here:
                 frm = self.ledger.level(t)
-                if frm >= floor: continue
+                if frm >= floor or not (p.raise_at[2] is None or t in p.raise_at[2]): continue
                 self.ledger.raise_to(t, floor)
                 row = S.training_row(m.species, m.name, frm, floor,
                                      TC.join_cost(m.species, floor, frm, p.avail), True, p.avail)
@@ -532,6 +554,43 @@ class _Walk:
         xp = battle_xp(entries, enc["kind"], self.plan.lines, self.plan.avail)
         if xp: self.ledger.credit(xp, {t for _m, t in self._here(have)})
         return levels
+
+# ------------------------------------------------------------------ the evolution grinds
+def dex_grinds(stage, starter, result, ledger, roster, raiser, targets, avail):
+    """The section's Pokedex evolution grinds that no fight of the run has made by now
+    (sections.grows_free), planned with the party as it comes in: [plan] (evo_grind.Raiser).
+    Left out: the six's own lines, which get there on their own experience, and the ones
+    this run has nobody of (another starter, the fossil it didn't take). The partner
+    is one of the six that the last section had along, at the level its experience has
+    reached, with the moves it was shown with. It is made at the start of the section, so
+    its experience is in the ledger before the first fight."""
+    import evo_grind as EG
+    six = {C.line_root(t): t for t in targets}
+    was = next((result[s] for s in sorted(result, reverse=True) if result[s].get("team")), None)
+    party = []
+    for m in was["team"] if was else ():
+        t = six.get(C.line_root(m["species"]))
+        lv = t and ledger.level(t)
+        form = t and core_form(t, stage, lv, avail)
+        if form: party.append((E.SPECIES[form]["name"], form, lv,
+                               tuple(S._MOVE_CONST[x["name"]] for x in m["moves"])))
+    rows = []
+    for r in S.dex_evolutions(avail).get(stage, []):
+        to = _species_by_name(r["to"])
+        lv = EG.target_level(to, avail)
+        if (lv and C.line_root(to) not in six and C.starter_of(to) in (None, starter)
+                and C.allowed(to) and not S.grows_free(to, stage, result, six)):
+            rows.append((C.line_root(to), lv, to, r["to"]))
+    out = []
+    for root, lv, to, name in sorted(rows):
+        own = EG._fielded(result, stage, set(EG._line_below(to)))
+        plan = raiser.plan(stage, to, name, lv, own, tuple(party))
+        roster.raised[root] = max(lv, roster.raised.get(root, 0))
+        if not plan: continue        # nobody in hand can make it: the page plans it after the training
+        out.append(plan)
+        for who, xp in EG.partner_xp(plan, avail).items():
+            ledger.earn(six[C.line_root(_species_by_name(who))], xp)
+    return out
 
 # ------------------------------------------------------------------ the run
 RAISE_STEP = 3   # between the laggard and the leader, raises are tried this coarsely
@@ -595,17 +654,28 @@ def solve_core_run(starter, targets, avail, tm_value=None):
     roster, ledger = TC.Roster(), CoreLedger(targets)
     helpers = []     # line roots brought in to carry an HM, earliest first
     roots = {C.line_root(t) for t in targets}
+    import evo_grind as EG
+    raiser = EG.Raiser({"stages": S._route_stages()}, avail)
+    # The same six without the experience of the evolution grinds, which the player may
+    # leave out: the same fights, grinds and wild battles, on their own ledger. A section
+    # the six clear only with that experience is marked (`approach.needsGrinds`), and the
+    # page says so; from there on the player is taken to have made the difference up.
+    lean = ledger
 
     for stage in stages:
         encs = S._SECTIONS_GRAPH.get(stage, [])
-        # the levels the ledger had BEFORE this section: a line that joins here
+        if lean is ledger: lean = ledger.copy()
+        grinds = dex_grinds(stage, starter, result, ledger, roster, raiser, targets, avail)
+        # the levels the ledger had BEFORE this section's fights: a line that joins here
         # has none (it joins at its obtain level)
         prior = {t: ledger.level(t) for t in targets if ledger.level(t) is not None}
         for t in targets:
             if t in prior: continue
             # the form you catch it in: level evolutions not yet taken
             f = core_form(t, stage, 1, avail) or core_form(t, stage, 100, avail)
-            if f: ledger.join(t, TC.obtained_level(f, avail))
+            if f:
+                ledger.join(t, TC.obtained_level(f, avail))
+                lean.join(t, TC.obtained_level(f, avail))
         # Each held line fights at the level its OWN experience reached. One
         # shared level forced a grind on someone every section: the leader's level
         # billed the other five a catch-up (the six levelled as fast as one mon
@@ -613,23 +683,27 @@ def solve_core_run(starter, targets, avail, tm_value=None):
         # newcomer (Snorlax met at L30, an Omastar revived at L5) up to the team
         # before it could fight. A player leads with the newcomer and lets the
         # pooled XP catch it up; trainer XP split six ways is ~L45 at the League.
-        own = {t: ledger.level(t) for t in targets
-               if ledger.level(t) is not None and core_form(t, stage, ledger.level(t), avail)}
+        def levels_in(led):
+            return {t: led.level(t) for t in targets
+                    if led.level(t) is not None and core_form(t, stage, led.level(t), avail)}
+        own = levels_in(ledger)
         base = max(own.values()) if own else P.STAGE_BY_ID[0]["level"]
         snap_hm = {k: set(v) for k, v in S.HM_HELD.items()}
 
-        def levels_at(floor):
+        def levels_at(floor, who=None, own=own):
             """Every held line at its own level, the ones below `floor` ground up
-            to it (a raise lifts the laggards first -- the cheapest levels)."""
-            return {t: max(lv, floor) for t, lv in own.items()}
+            to it (a raise lifts the laggards first -- the cheapest levels). `who`
+            keeps the raise to those lines."""
+            return {t: max(lv, floor) if who is None or t in who else lv for t, lv in own.items()}
 
         def attempt(floor, specialists, replay_seed=None, idle_share=S.LEAGUE_THROW_SHARE,
-                    at=None):
+                    at=None, who=None, start=ledger):
             """One solve of the section. `at` (a battle id) makes the raise to
             `floor` just before that fight, the levels up to it the ledger's own;
-            without it the raise is made before the section starts."""
+            without it the raise is made before the section starts. `who`: the lines
+            the raise is for, None for all. `start`: the ledger to go in with."""
             S.HM_HELD.clear(); S.HM_HELD.update({k: set(v) for k, v in snap_hm.items()})
-            lv_of = levels_at(0 if at else floor)
+            lv_of = levels_at(0 if at else floor, who, levels_in(start))
             forms = {t: core_form(t, stage, lv, avail) for t, lv in lv_of.items()}
             forms = {t: f for t, f in forms.items() if f}
             # an in-game-trade member over the badge obedience cap sits this
@@ -647,10 +721,10 @@ def solve_core_run(starter, targets, avail, tm_value=None):
             # The levels rise fight by fight on the route. Not at the League: its
             # level is set by real-roll replays of one party (league_replays), and
             # a level entered at is the level the player can check at the door.
-            led = ledger.copy()
+            led = start.copy()
             for t, lv in lv_of.items(): led.raise_to(t, lv)
             levelling = (FightLevels(led, {f: t for t, f in forms.items()}, avail,
-                                     stage, (at, floor) if at else None)
+                                     stage, (at, floor, who) if at else None)
                          if stage != TAC.LEAGUE_STAGE else None)
             res = S.solve_section(
                 stage, encs, starter, avail, tm_value,
@@ -664,7 +738,25 @@ def solve_core_run(starter, targets, avail, tm_value=None):
             cost = res["turns"] + sum(b["turns"] for b in res.get("training", []))
             held = {k: set(v) for k, v in S.HM_HELD.items()}
             return ((res["unanswered"], round(cost, 1)), res, held, lv_of, specialists,
-                    res.pop("_walk", None), led)
+                    res.pop("_walk", None), led, (floor, specialists, at, who))
+
+        def spared(t):
+            """The attempt `t` again without the grinds of the lines it then never sends
+            into a fight: a raise is asked of all six, but one that sits the section out
+            has its grind wait for the first fight that needs it. A line left at its own
+            level can only take less of the experience and the fights, so whoever is
+            raised is asked again until everyone raised fights."""
+            floor, specialists, at, _who = t[7]
+            while True:
+                res, lv_of, walk = t[1], t[3], t[5]
+                line = {f: x for x, lv in lv_of.items() for f in chain(x)}
+                late = next((i for i, l in enumerate(res["log"]) if l["id"] == at), 0) if at else 0
+                fights = {line.get(e.get("bySpecies") or _species_by_name(e.get("by")))
+                          for l in res["log"][late:] for e in l["steps"]}
+                up = ({line[b["species"]] for b in walk.bills} if at
+                      else {x for x, lv in lv_of.items() if lv > own[x]})
+                if up <= fights: return t
+                t = attempt(floor, specialists, at=at, who=up & fights)
 
         def league_tries():
             """The League's attempts, ending at the level the replays accept
@@ -702,6 +794,14 @@ def solve_core_run(starter, targets, avail, tm_value=None):
 
         # the measuring run (tm_value) only prices TMs: the typical outcome will do
         by_replay = stage == TAC.LEAGUE_STAGE and tm_value is None
+        kept = []       # raises that clear the section only with a line that never fights raised too
+        def lean_raise(t):
+            """A clearing raise without its idle grinds, or, where the section is then lost,
+            that; the clearing one is kept for when nothing else clears."""
+            if t[0][0] or tm_value is not None: return t
+            s = spared(t)
+            if s[0][0]: kept.append(t)
+            return s
         tries = league_tries() if by_replay else [attempt(0, False)]
         if tries[0][0][0] and not by_replay:
             tries.append(attempt(0, True))
@@ -712,17 +812,34 @@ def solve_core_run(starter, targets, avail, tm_value=None):
             there = next((l.get("levels") for l in tries[0][1]["log"] if l["id"] == stuck), None)
             if there and stuck != next(l["id"] for l in tries[0][1]["log"] if "levels" in l):
                 for floor in raise_floors(there, max(there.values())):
-                    t = attempt(floor, False, at=stuck)
+                    t = lean_raise(attempt(floor, False, at=stuck))
                     tries.append(t)
                     if not t[0][0]: break
             # ...or before the section, which also fields the form and the moves
             # the higher level brings (the raise on the way keeps the section's)
             for floor in raise_floors(own, base):
-                t = attempt(floor, False)
+                t = lean_raise(attempt(floor, False))
                 tries.append(t)
                 if not t[0][0]: break
-        key, res, held, lv_of, spec, walk, led = min(tries, key=lambda x: x[0])
+        best = min(tries, key=lambda x: x[0])
+        if best[0][0] and kept: best = min(kept, key=lambda x: x[0])
+        if best[0][0] and not by_replay and tm_value is None: best = spared(best)
+        key, res, held, lv_of, spec, walk, led, how = best
         level = max(lv_of.values()) if lv_of else base
+        # ...and how the same section goes for a player who made none of the grinds
+        without = needs = None
+        if tm_value is None and lean.exp != ledger.exp:
+            below = {t: lv for t, lv in levels_in(lean).items() if lv < own[t]}
+            if by_replay:
+                needs = bool(below)       # its level is the replays' own: be at it
+            else:
+                floor, specialists, at, who = how
+                without = attempt(floor, specialists, at=at, who=who, start=lean)
+                needs = without[0][0] > key[0]
+                # nobody starts a level lower, but one levels up too late on the way
+                if needs and not below:
+                    below = {t: lv for t, lv in levels_in(lean).items() if lean.exp[t] < ledger.exp[t]}
+                needs = needs and bool(below)
         S.HM_HELD.clear(); S.HM_HELD.update(held)
         res["approach"] = {"level": level, "ledgerLevel": base,
                            # traded lines benched here for disobedience (verify.py)
@@ -735,6 +852,10 @@ def solve_core_run(starter, targets, avail, tm_value=None):
                            "specialists": [m["species"] for m in res["team"]
                                            if C.line_root(m["species"]) not in roots],
                            "options": len(tries),
+                           # line root -> the level it goes in at without the evolution
+                           # grinds' experience, where the section can't be cleared so
+                           **({"needsGrinds": {C.line_root(t): lv for t, lv in below.items()}}
+                              if needs else {}),
                            # the core alone at its ledger level: what had to be fixed
                            "coreAlone": tries[0][0][0],
                            # line root -> experience as the section starts, raise
@@ -745,6 +866,7 @@ def solve_core_run(starter, targets, avail, tm_value=None):
                            # line root -> the ledger's level going in (verify.py
                            # re-derives the core's training bill from it)
                            "ledger": {C.line_root(t): lv for t, lv in prior.items()}}
+        if grinds: res["evoGrinds"] = grinds
         result[stage] = res
         S.remember_party(res)
         for h in res.get("hms", []):
@@ -755,13 +877,23 @@ def solve_core_run(starter, targets, avail, tm_value=None):
         carry = res.get("carryOut") or carry
         team = [m["species"] for m in res["team"]]
         moon.update(sp for sp in team if sp in S.MOON_EVOS)
-        roster.field(team, level)
+        S.field_party(roster, res)
         core_sp = {m["species"] for m in res["team"] if C.line_root(m["species"]) in roots}
         if walk:
             ledger = walk.ledger      # fight by fight: raises and XP are already in
         else:
             ledger = led
             ledger.credit(earned_xp(res, core_sp, avail))
+        if without is None or needs: lean = ledger
+        else: lean = without[5].ledger if without[5] else without[6]
+        # The wild battles of the walk: where in the section each comes isn't known, so
+        # they count from the next one on
+        for w in res.get("wildPlan", []):
+            for name, xp in wild_xp(w, avail).items():
+                t = next((t for t in targets if C.line_root(t) == C.line_root(_species_by_name(name))), None)
+                if t not in ledger.exp: continue
+                ledger.earn(t, xp)
+                if lean is not ledger: lean.earn(t, xp)
         res["approach"]["levelAfter"] = max(ledger.level(t) for t in targets
                                             if ledger.level(t) is not None)
         for t in targets:

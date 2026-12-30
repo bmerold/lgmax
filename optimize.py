@@ -175,7 +175,11 @@ def levelup_known(species, level, av, evolved=(), fielded=()):
     chain, cur = [], species
     while True:
         r2, hop = av.get(cur), _TO_HOP.get(cur)
-        if not r2 or not str(r2.get("source", "")).startswith("Evolve") or not hop:
+        # a form the wild also has is still the run's own one grown up where the route hands
+        # over an earlier one first (training_cost.use_route_handover): LeafGreen's super rod
+        # brings up a Poliwhirl too, but the party's was a Poliwag at 25, past its Bubble
+        grown = str((r2 or {}).get("source", "")).startswith("Evolve") or TC.first_form(cur) != cur
+        if not r2 or not grown or not hop:
             chain.append((cur, 0, False)); break
         frm, meth, param = hop
         # in_battle: the pre-evolution reaches `join` and learns that level's

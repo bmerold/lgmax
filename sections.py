@@ -912,12 +912,13 @@ def choose_moveset(pm, pool, opponents, badges, keep=()):
 class Member:
     __slots__ = ("species", "name", "mon", "moves", "pp", "hp", "maxhp", "types",
                  "level", "used", "minHpPct", "fainted", "refills", "pool", "obey",
-                 "legBase", "legMinHpPct", "legFaints", "boosts", "stint", "base", "learnt")
+                 "legBase", "legMinHpPct", "legFaints", "boosts", "stint", "base", "learnt", "sits")
     def __init__(self, mon, moves, pool=None, obey=1.0):
         # the Pokemon the section starts with: a core member gains levels on the
         # way through (relevel), and every walk starts again from this one
         self.base = (mon, obey)
         self.learnt = {}      # move learnt on the way through -> where from ("Lv 13")
+        self.sits = False     # along for a field move alone, never sent in (rest_carriers)
         # >1 for a traded Pokemon above the badge obedience cap: every turn it
         # spends loafing is a turn, but it is not a use of the move, so the
         # penalty lands on the clock and not on the PP bar.
@@ -1008,6 +1009,16 @@ class Member:
         Restore bring HP back (and a fainted mon back up), but nothing in the bag
         short of an Elixir refills PP, so PP keeps draining across the run."""
         self.hp = float(self.maxhp)
+    def settle(self, mon, moves, pool, obey):
+        """Show it as the Pokemon it really is: one that fought nobody has not been
+        ground to the section's level (training_cost.Roster.resting)."""
+        share = self.hp / self.maxhp
+        self.mon, self.obey, self.base = mon, obey, (mon, obey)
+        self.maxhp, self.level = mon["stats"]["hp"], mon["level"]
+        self.hp, self.pool = share * self.maxhp, list(pool)
+        self.moves = []
+        self.pp, self.used = {}, {}
+        for mv in moves: self.teach(mv)
     def leg_mark(self):
         """Start a new leg: the stretch between two full heals. Everything
         since the last mark is what THIS leg cost."""
@@ -1493,22 +1504,27 @@ def _late_evolution(tgt, avail):
     first = TC.first_level_as(tgt, avail)
     return first if first > P.evolve_level(frm, tgt, param) else 0
 
-def seat_late_evos(result, avail):
+def seat_late_evos(result, avail, six=()):
     """Move a late catch's Pokedex evolution up to the section of this run that first
     fields the evolved form. dex_evolutions places the row by the shared curve, but a
     core levels by its own experience and may show its Weezing sections before that:
-    the row is where the page tells the player the Koffing has become one."""
+    the row is where the page tells the player the Koffing has become one. The same goes
+    for a form first fielded without a fight, unless it is one of a core `six`, which has its
+    own experience: only the row's grind has made it that."""
     by_name = {v["name"]: k for k, v in E.SPECIES.items()}
     first = {}                      # form -> the section that first fields it, or a later form
+    resting = set()                 # the forms whose first section has them fight nobody
     for st in sorted(result, key=int):
         for t in (result[st] or {}).get("team", []):
             sp = t["species"]
             while sp:
+                if sp not in first and t.get("idle") and C.line_root(sp) not in six: resting.add(sp)
                 first.setdefault(sp, st); sp = TC._pre_evo(sp)
     for st in sorted(result, key=int):
         for r in list((result[st] or {}).get("dexEvos", [])):
             to = first.get(by_name.get(r["to"]))
-            if to is None or int(to) >= int(st) or not _late_evolution(by_name[r["to"]], avail):
+            if to is None or int(to) >= int(st) or not (
+                    by_name[r["to"]] in resting or _late_evolution(by_name[r["to"]], avail)):
                 continue
             # new lists: the rows of dex_evolutions are shared by every run
             result[st]["dexEvos"] = [x for x in result[st]["dexEvos"] if x is not r]
@@ -1620,22 +1636,37 @@ def dex_evolutions(avail):
     _DEX_EVOS = dict(out)
     return _DEX_EVOS
 
-def price_dex_evos(result, avail):
+def fielded_before(run, root, stage=None):
+    """[(species, level, fought)] of each section before `stage` (all without one) that
+    fields this line, in order."""
+    return [(t["species"], t["level"], not t.get("idle"))
+            for st in sorted(run, key=int) if stage is None or int(st) < int(stage)
+            for t in (run[st] or {}).get("team", []) if C.line_root(t["species"]) == root]
+
+def grows_free(to, stage, run, six=()):
+    """Whether the run's own fights bring a line to the form `to`, so that its Pokedex
+    row at `stage` costs no grind. For a maximalist run, or a line of the core `six`: a
+    party fights with that form, or a later one, before any party only takes it along.
+    For any other line of a core run it has to have fought as that already. The walk
+    comes to the row first, and the six's experience is counted from the grinds made by
+    then (core.dex_grinds): one it might be spared by a later section is still made."""
+    root = C.line_root(to)
+    causal = six and root not in six
+    grown = [fought for sp, _lv, fought in fielded_before(run, root, stage if causal else None)
+             if sp == to or C.evolves_into(to, sp)]
+    return any(grown) if causal else bool(grown) and (grown[0] or root in six)
+
+def price_dex_evos(result, avail, six=()):
     """Put a grind time on each level-up Pokédex evolution of one solved run (the
     rows dex_evolutions shows per section), for the guide's playtime estimate.
-    An evolution the run's own parties reach is free -- the line levelled there
-    fighting. Otherwise the player raises the pre-evolution from where it's caught
-    to the evolution level; a line with several such entries (Caterpie ->
-    Metapod -> Butterfree) is one mon raised up its chain, so each row pays only
-    the levels past the previous one. Stones, trades and friendship cost no XP,
-    unless the timing plan holds one until a move's level."""
-    seat_late_evos(result, avail)
+    An evolution the run's own parties fight their way to is free (grows_free).
+    Otherwise the player raises the pre-evolution from where it's caught, or from the
+    level a party left it at, to the evolution level; a line with several such entries
+    (Caterpie -> Metapod -> Butterfree) is one mon raised up its chain, so each row pays
+    only the levels past the previous one. Stones, trades and friendship cost no XP,
+    unless the timing plan holds one until a move's level. `six`: a core run's line roots."""
+    seat_late_evos(result, avail, six)
     by_name = {v["name"]: k for k, v in E.SPECIES.items()}
-    fielded = {t["species"] for sec in result.values() if sec for t in sec.get("team", [])}
-    reached = set()
-    for sp in fielded:              # a fielded form has passed every form below it
-        while sp:
-            reached.add(sp); sp = TC._pre_evo(sp)
     rows = []
     for st, sec in result.items():
         if not sec: continue
@@ -1655,12 +1686,13 @@ def price_dex_evos(result, avail):
                     lv = max(lv, TC.first_level_as(tgt, avail))
             else:
                 lv = None
-            if tgt in reached or not frm or not isinstance(lv, int):
+            if not frm or not isinstance(lv, int) or grows_free(tgt, st, result, six):
                 continue
-            rows.append((C.line_root(tgt), lv, frm, r))
+            rows.append((C.line_root(tgt), lv, frm, st, r))
     done = {}                       # line root -> level its grind already reached
-    for root, lv, frm, r in sorted(rows, key=lambda x: (x[0], x[1])):
-        start = max(TC.obtained_level(frm, avail), done.get(root, 0))
+    for root, lv, frm, st, r in sorted(rows, key=lambda x: (x[0], x[1])):
+        start = max([TC.obtained_level(frm, avail), done.get(root, 0)]
+                    + [was for _sp, was, _f in fielded_before(result, root, st)])
         if lv > start:
             r["sec"] = round(TC.grind_seconds(frm, start, lv, avail))
         done[root] = max(lv, done.get(root, 0))
@@ -2416,9 +2448,9 @@ def run_section(team, battles, badges, heal_after_idx, tm_value=None,
         # its catch stop (Abra's grass is past Nugget Bridge, so its line sits
         # out the bridge). JOIN_AT holds the trainer ordinal each newly-caught
         # species becomes usable at, in this section's route order.
-        have = ([m for m in team if JOIN_AT.get(m.species, 0) <= trainers_seen
-                 and has_room(m, team, trainers_seen)]
-                if JOIN_AT or CROWD else team)
+        have = [m for m in team if not m.sits
+                and (not (JOIN_AT or CROWD) or JOIN_AT.get(m.species, 0) <= trainers_seen
+                     and has_room(m, team, trainers_seen))]
         if MOVE_JOIN:
             MOVE_LOCKED.clear()
             MOVE_LOCKED.update(mv for mv, j in MOVE_JOIN.items() if j > trainers_seen)
@@ -2448,7 +2480,7 @@ def run_section(team, battles, badges, heal_after_idx, tm_value=None,
             # between fights, not inside them: the levels the last fights' experience
             # reached are the ones this fight is planned and fought at
             if walk is not None: walk.enter(enc, have, failed)
-        entries = []
+        entries, failed_before = [], failed
         league = kit is not None and enc["kind"] in LEAGUE_KINDS
         for m in team: m.unboost()          # stat stages never outlive a battle
         # The trainer's bag (src/data/trainers.h .items): only trainers use items
@@ -2613,6 +2645,17 @@ def run_section(team, battles, badges, heal_after_idx, tm_value=None,
                         rem = 0
                     if not done or rem <= 0:
                         break          # re-plan the remainder with who is left
+        # The last foe can go down with the last member: a Self-Destruct that empties both
+        # sides is a draw, and the game handles a draw as a loss (sEndTurnFuncsTable's
+        # B_OUTCOME_DREW is HandleEndTurn_BattleLost, src/battle_main.c). Only who is along
+        # counts: one not caught yet, or in the PC, saves nobody. Every foe was
+        # answered, and the player blacks out all the same. Not applied in the League yet
+        # (`kit`), where the same draw still counts as a win in the replays: it is a loss
+        # there too, and moves clear levels (LeafGreen's Blastoise, Lapras, Magneton,
+        # Ninetales, Snorlax, Weezing from L53 to L55), so it needs league_sets.py rerun.
+        if kit is None and entries and failed == failed_before and not any(
+                m.hp > 0 and JOIN_AT.get(m.species, 0) <= trainers_seen and has_room(m, team, trainers_seen) for m in team):
+            failed += 1
         log.append({"enc": enc["name"], "id": enc["id"], "kind": enc["kind"],
                     "location": enc["location"], "steps": entries,
                     "group": enc.get("group"), "bag": len(slots)})
@@ -2641,6 +2684,8 @@ def run_section(team, battles, badges, heal_after_idx, tm_value=None,
 
             "faints": faints, "failed": failed, "log": log, "legMarks": marks,
             "itemUses": item_uses, "walk": walk,
+            # who was sent into a fight: only they owe a level (training_cost.Roster)
+            "fought": {e["bySpecies"] for l in log for e in l["steps"] if e.get("bySpecies")},
             "leagueKit": kit.ledger() if kit else None,
             "ppLeft": min([min(m.pp.values()) / max(1, max(E.MOVES[x]["pp"] for x in m.moves))
                            for m in team], default=1.0),
@@ -2649,11 +2694,11 @@ def run_section(team, battles, badges, heal_after_idx, tm_value=None,
 
 # ------------------------------------------------------------------ objective
 # What a party is optimized for. "turns" (the default) is the original: clear the
-# section with the fewest faints, then the fewest turns. "training" adds each
-# member's grind bill (training_cost.join_cost, in turns) for the levels it is
-# BEHIND the section: a Pokemon fielded last section is caught up by the fights
-# it took part in and pays nothing; a newcomer pays from its obtain level, and one
-# returning from the bench pays from the level it was last fielded at.
+# section with the fewest faints, then the fewest turns. "training" adds the grind
+# bill (training_cost.join_cost, in turns) of each member the section sends into a
+# fight, for the levels it is BEHIND: a Pokemon that fought last section is caught up
+# by those fights and pays nothing; a newcomer pays from its obtain level, and one
+# that has sat out or only come along pays from the level it really has.
 OBJECTIVE = os.environ.get("LGMAX_OBJECTIVE", "training")
 OBJECTIVES = ("turns", "training")
 # Look-ahead solves of the whole run under the training objective: each re-solve
@@ -2672,7 +2717,8 @@ LOOKAHEAD_PASSES = 3
 class Objective:
     """How parties are ranked: fewest unanswered, then fewest faints, then fewest
     turns. Inactive (roster=None) that is the original rule bit for bit; active it
-    adds each member's training bill (training_cost.Roster.owed) to the turns.
+    adds the training bill (training_cost.Roster.owed) of the members the simulated
+    section sends into a fight to the turns.
 
     `plan` (look-ahead) maps a line root to the stages the previous solve of the
     run fielded it in. A member's bill is spread over the sections from here on
@@ -2701,16 +2747,19 @@ class Objective:
             self._memo[sp] = self.weight * raw / max(1, serves)
         return self._memo[sp]
 
-    def bill(self, team):
-        return sum(self.member(m.species) for m in team)
+    def bill(self, res, team):
+        # The League's typical run doesn't send in every body its rolls can call for, so
+        # there nobody rides free (_solve_section asks the replays who is never sent in)
+        return sum(self.member(m.species) for m in team
+                   if self.stage == TAC.LEAGUE_STAGE or m.species in res["fought"])
 
     def stored(self, team):
         """The party's line roots that are in the PC as the section starts: handed over
         in an earlier section (one caught on the way is simply in the party) and not
-        in the party the last section fielded (Roster.kept, as the training bill)."""
+        in the party the last section fielded (Roster.along)."""
         handed = handed_stops(self.avail)
         return {r for r in (C.line_root(m.species) for m in team)
-                if r not in self.roster.kept and r in handed and handed[r][0] < self.stage}
+                if r not in self.roster.along and r in handed and handed[r][0] < self.stage}
 
     def walk(self, res, team, hm_plan=None):
         """Turns of walking back to a PC this party owes (pc_walk.owed): its fights
@@ -2719,12 +2768,12 @@ class Objective:
         if not self.detour: return 0.0
         carriers = {p["move"]: C.line_root(p["species"]) for p in hm_plan or () if p.get("species")}
         return PW.owed(self.detour, self.stored(team), res["log"], R.battle_key, C.line_root,
-                       carriers, seats=max(0, PARTY_SIZE - len(self.roster.kept)))
+                       carriers, seats=max(0, PARTY_SIZE - len(self.roster.along)))
 
     def total(self, res, team, hm_plan=None):
         # the walk is this section's own cost, so no look-ahead spreads it; `weight` 0
         # (the wipe fallback) drops it from the ranking with the bill, still reported
-        return res["turns"] + self.bill(team) + min(1.0, self.weight) * self.walk(res, team, hm_plan)
+        return res["turns"] + self.bill(res, team) + min(1.0, self.weight) * self.walk(res, team, hm_plan)
 
     def score(self, res, team, hm_plan=None):
         return (res["failed"], res["faints"], round(self.total(res, team, hm_plan), 2))
@@ -2808,18 +2857,45 @@ def swap_pass(team, chosen, members, battles, badges, heal_idx, carry, stage, mo
     return team, chosen, history
 
 
+def rest_carriers(team, extra, sc, battles, badges, heal_idx, carry, stage, obj, plan):
+    """Keep a field-move carrier out of the fights where sending it in costs more than it
+    saves: the walk simulator sends in whoever is quickest, and a Raticate along for Cut
+    would take one easy fight for the price of its whole grind. Returns the party's score."""
+    if stage == TAC.LEAGUE_STAGE: return sc
+    for m in extra:
+        if not obj.member(m.species): continue
+        m.sits = True
+        alone = score(run_section(team, battles, badges, heal_idx, carry=carry), obj, team, plan)
+        if alone < sc: sc = alone
+        else: m.sits = False
+    return sc
+
+def settle_idle(team, idle, stage, level, badges, avail, roster):
+    """Put each member that fights nobody back at the level it really has, with the moves
+    it can know there and the field moves it is along for."""
+    for m in team:
+        if m.species not in idle: continue
+        real = min(m.level, roster.resting(m.species, avail))
+        if real == m.level: continue
+        pool = O.move_pool(m.species, real, stage)
+        moves = [mv for mv in m.moves
+                 if mv in pool or mv == TELE_MOVE or mv in HM.HM_MOVE.values()]
+        m.settle(O.player_mon(m.species, real), moves, pool,
+                 obey_factor(m.species, real, badges, avail))
+
 def training_row(species, name, frm, to, turns, returning, avail):
     """One line of a section's training bill."""
     return {"species": species, "name": name, "from": frm, "to": to,
             "turns": round(turns, 1), "returning": returning,
             "sec": round(TC.grind_seconds(species, frm, to, avail))}
 
-def training_bill(team, level, avail, roster, levels=None):
-    """The per-member grind the chosen party needs, for the guide."""
+def training_bill(team, level, avail, roster, levels=None, idle=()):
+    """The per-member grind the chosen party needs, for the guide. The `idle` need none."""
     if roster is None:
         return []
     out = []
     for m in team:
+        if m.species in idle: continue
         to = (levels or {}).get(m.species, level)
         t, frm, back = roster.owed(m.species, to, avail)
         if t > 0:
@@ -2835,7 +2911,9 @@ def pc_walk_bill(obj, res, team, hm_plan):
 def pick_key(res, sp, obj=TURNS_ONLY, team=()):
     """Ordering for 'which Pokemon should join the party next' (obj.score, then
     the HP and familiarity tie-breaks)."""
-    return obj.score(res, team) + (
+    # where nobody fights (the Safari Zone), whoever is along already costs no PC visit
+    stranger = obj.active and not res["fought"] and C.line_root(sp) not in obj.roster.along
+    return obj.score(res, team) + (stranger,
             round(res.get("hpLost", 0.0), 3), -USAGE.get(sp, 0),
             E.SPECIES[sp]["name"])
 
@@ -3465,6 +3543,7 @@ def _solve_section(stage, encs, starter, avail, tm_value=None, carry=None, moon_
         for m in extra:
             t.append(m); ch.append(m.species)
         sc = score(run_section(t, battles, badges, heal_idx, carry=carry), obj, t, plan)
+        sc = rest_carriers(t, extra, sc, battles, badges, heal_idx, carry, stage, obj, plan)
         return t, ch, roots, groups, plan, sc, {k: set(v) for k, v in HM_HELD.items()}
 
     # The swap pass scores battles only, so it can trade away the one member that
@@ -3496,6 +3575,13 @@ def _solve_section(stage, encs, starter, avail, tm_value=None, carry=None, moon_
                       battles=battles, badges=badges,
                       heal_idx=heal_idx, carry=carry, stage=stage)
     league_use = {}
+    idle = {m.species for m in team} - final["fought"] if train_roster is not None else set()
+    if stage == TAC.LEAGUE_STAGE and idle:
+        # A core six's League is asked of the replays themselves (core.league_tries), and
+        # every line of it fights (core.league_idle). Elsewhere, only one that no replay
+        # ever sends in is idle.
+        idle = set() if core else idle - {sp for (sp, _mv), v in league_throws().items() if v > 0}
+    if idle: settle_idle(final["team"], idle - set(core), stage, level, badges, avail, train_roster)
     if O.TM_OWNER:      # the measuring passes keep no memory of the moves, and price every TM
         if idle_share is not None:
             if stage == TAC.LEAGUE_STAGE: league_use = league_throws()
@@ -3544,6 +3630,8 @@ def _solve_section(stage, encs, starter, avail, tm_value=None, carry=None, moon_
             "hp": m.maxhp, "hpLeft": round(m.minHpPct), "fainted": m.fainted,
             "obtainedAt": rec["stage"], "obtainedVia": rec["source"],
             "newHere": rec["stage"] == stage,
+            # fights nobody here, so it owes no grind and stays at the level it had
+            **({"idle": True} if m.species in idle else {}),
             "moves": [{"name": E.MOVES[mv]["name"],
                        "tm": (None if specimen_origin(m, mv, stage)
                               .split()[0] in ("start", "Lv")
@@ -3576,7 +3664,7 @@ def _solve_section(stage, encs, starter, avail, tm_value=None, carry=None, moon_
         "badges": badges["count"],
         "objective": "training" if train_roster is not None else "turns",
         # ...and what a core member is ground up partway, at the fight that needs it
-        "training": (training_bill(final["team"], level, avail, train_roster, own)
+        "training": (training_bill(final["team"], level, avail, train_roster, own, idle)
                      + (final["walk"].bills if final["walk"] else [])),
         **({"_walk": final["walk"]} if final["walk"] else {}),
         # the walk back to a PC the chosen party was billed (pc_walk.py), or None
@@ -3661,6 +3749,9 @@ def keep_lists(per_stage, avail):
         for p in sec.get("hms", []):
             if p.get("species"): hm_by[p["species"]].append(p["name"])
         for t in sec["team"]:
+            # one along for a field move alone goes in at the level it has: a Raticate
+            # wanted for Cut needs no levelling before
+            if t.get("idle"): continue
             roles = []
             if t["species"] in hm_by:
                 roles.append("carries " + "/".join(sorted(hm_by[t["species"]])))
@@ -3947,6 +4038,11 @@ def _set_solve_inputs(sections, avail):
         root = C.line_root(sp)
         O.HANDED_STAGE[root] = max(O.HANDED_STAGE.get(root, 0), st)
 
+def field_party(roster, res):
+    """Record a solved section's party in the roster (training_cost.Roster.field)."""
+    roster.field([t["species"] for t in res["team"] if not t.get("idle")], res["level"],
+                 {t["species"]: t["level"] for t in res["team"] if t.get("idle")})
+
 def _solve_run(starter, tm_value, roster=None, plan=None):
     """Every stage for one starter, threading carry-over, the Moon-Stone budget
     and (least-training objective) the Roster of who is trained to what level.
@@ -3972,7 +4068,8 @@ def _solve_run(starter, tm_value, roster=None, plan=None):
     def restore(sn):
         state["carry"], state["moon"] = sn[0], set(sn[1])
         if roster is not None:
-            roster.last, roster.kept = dict(sn[2].last), set(sn[2].kept)
+            was = sn[2].copy()
+            roster.last, roster.kept, roster.along = was.last, was.kept, was.along
         HM_HELD.clear(); HM_HELD.update({k: set(v) for k, v in sn[3].items()})
         O.set_memory(*sn[4])
 
@@ -3986,7 +4083,7 @@ def _solve_run(starter, tm_value, roster=None, plan=None):
         state["moon"].update(sp for sp in team if sp in MOON_EVOS)
         remember_party(res)
         if roster is not None and res:
-            roster.field(team, res["level"])
+            field_party(roster, res)
         return res
 
     def unans(*rs):
@@ -4021,10 +4118,12 @@ def _solve_run(starter, tm_value, roster=None, plan=None):
     return result
 
 def run_plan(result):
-    """line root -> the stages a solved run fields it in (the look-ahead input)."""
+    """line root -> the stages a solved run sends it into a fight in (the look-ahead
+    input: only those are billed)."""
     plan = defaultdict(list)
     for stage, sec in result.items():
         for t in (sec or {}).get("team", []):
+            if t.get("idle"): continue
             plan[C.line_root(t["species"])].append(stage)
     return dict(plan)
 
@@ -4446,7 +4545,7 @@ if __name__ == "__main__":
         def finish(tr, st, idx, opt):
             mode, result = mode_of[tr], opt["result"]
             keep_lists(result, avail)
-            price_dex_evos(result, avail)
+            price_dex_evos(result, avail, {C.line_root(t) for t in opt["team"]})
             for sec in result.values():
                 if not sec: continue
                 for log in sec["log"]:

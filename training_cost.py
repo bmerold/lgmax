@@ -284,30 +284,50 @@ class Roster:
     what a party member owes (the solver's objective, the guide's bill and the
     verify guard all ask it).
 
-    A line fielded in the previous section that had a party has kept pace by
-    fighting, so it owes nothing. A line that sat out owes the levels since it
-    was last fielded; one never fielded owes them from its obtain level."""
+    Only a member that is sent into a fight owes a level: a Raticate along to Cut a tree
+    needs none (Cut works at any level). A line that fought in the previous section has
+    kept pace by fighting, so it owes nothing. Any other owes the levels between where it
+    really is and the section: a newcomer from its obtain level, one that sat out, or was
+    along without fighting, from the level it last had."""
     def __init__(self):
-        self.last = {}        # line root -> level it was last fielded at
-        self.kept = set()     # roots in the previous section's party
+        self.last = {}        # line root -> the level it really has
+        self.kept = set()     # roots that fought in the last section with a fight
+        self.along = set()    # roots in the previous section's party, fighting or not
+        self.raised = {}      # line root -> level its Pokedex evolution was ground to (core runs)
 
     def copy(self):
         r = Roster(); r.last = dict(self.last); r.kept = set(self.kept)
+        r.along = set(self.along); r.raised = dict(self.raised)
         return r
 
+    def _have(self, species, avail):
+        root = C.line_root(species)
+        have = self.last.get(root)
+        return max(obtained_level(species, avail) if have is None else have,
+                   self.raised.get(root, 0))
+
     def owed(self, species, level, avail):
-        """(grind turns, from level, returning?) to field `species` at `level`."""
+        """(grind turns, from level, returning?) to send `species` into a fight at `level`."""
         root = C.line_root(species)
         if root in self.kept:
             return 0.0, level, False
-        have = self.last.get(root)
-        frm = have if have is not None else obtained_level(species, avail)
-        return join_cost(species, level, frm, avail), frm, have is not None
+        frm = self._have(species, avail)
+        return join_cost(species, level, frm, avail), frm, root in self.last
 
-    def field(self, species_list, level):
-        """Record a section's party (skip sections without one: a party that
-        crossed no battles neither kept pace nor fell behind)."""
-        if not species_list: return
-        self.kept = {C.line_root(sp) for sp in species_list}
+    def resting(self, species, avail):
+        """The level `species` has where it fights nobody. An evolved form is at least at
+        the level it evolved at: its Pokedex row makes that grind (sections.price_dex_evos),
+        whether or not a party wants it."""
+        return max(self._have(species, avail), first_level_as(species, avail))
+
+    def field(self, fought, level, idle=()):
+        """Record a section's party: `fought` at the section's level, and `idle`
+        ({species: the level it stays at}). A section nobody fights in (the Safari Zone)
+        changes who is along, but whoever kept pace so far still has."""
+        if not fought and not idle: return
+        self.along = {C.line_root(sp) for sp in [*fought, *idle]}
+        for sp in idle: self.last[C.line_root(sp)] = idle[sp]
+        if not fought: return
+        self.kept = {C.line_root(sp) for sp in fought}
         for root in self.kept:
             self.last[root] = level

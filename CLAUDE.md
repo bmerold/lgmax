@@ -90,8 +90,11 @@ JSON in `data/`. `tour.py` runs before `sections.py`, so `sections.py` may read 
 - **Parties are chosen for least training** (`sections.OBJECTIVE`, default `"training"`;
   `LGMAX_OBJECTIVE=turns` restores fewest-turns). Each member is billed the grind turns
   (`training_cost.py`: obtain level from the map scripts, turns/level from the cached
-  `data/training_<v>.json`) for the levels it is behind; a member fielded last section pays
-  nothing. Pass 2 re-solves each run `LOOKAHEAD_PASSES` times, spreading a line's bill over the
+  `data/training_<v>.json`) for the levels it is behind; a member that fought in the last
+  section with a fight pays nothing, and neither does one this section sends into no fight (an HM
+  carrier, a core member sitting out: `run_section`'s `fought`, `Member.sits`, team `idle`): it is
+  shown at its real level, with moves it can know there, and a later bill starts from that level.
+  In the League the replays count too (`replayUse`). Pass 2 re-solves each run `LOOKAHEAD_PASSES` times, spreading a line's bill over the
   sections the previous solve used it in, and keeps the cheapest run. Who owes what lives in one
   place, `training_cost.Roster` (solver, guide and the verify guard's rule all match it). Faints
   stay a veto (pricing them in turns caused wipes); a stage that wipes is re-solved ranking by
@@ -109,7 +112,9 @@ JSON in `data/`. `tour.py` runs before `sections.py`, so `sections.py` may read 
   its own Eevee/fossil/Dojo choice (`core_commitments`) and is solved in full, and the player
   picks one (app `approach` = `"max"` or `"core:"` plus the six's names, never its position; synced as an opaque string). A core is seated in every section once held (`solve_section(core=…)` — never pruned,
   swapped, or evicted for an HM carrier; it gives up a move instead). Its levels come from
-  `core.CoreLedger` (trainer XP actually earned, pooled to the laggard), not the curve; a
+  `core.CoreLedger` (XP actually earned: trainers, pooled to the laggard; the walk's wild battles,
+  to their lead, `core.wild_xp`; and the partner's half of each lead-and-switch evolution grind,
+  `core.dex_grinds`), not the curve; a
   section the six can't clear at that level gets the cheaper of a specialist or a grind, and
   nothing else. On the route the levels rise fight by fight (`core.FightLevels`, set as
   `sections.LEVELLING` for one solve): each trainer's XP is in before the next fight, a level-up
@@ -120,6 +125,9 @@ JSON in `data/`. `tour.py` runs before `sections.py`, so `sections.py` may read 
   before that `standin.py` names a bird the route has caught to make the flights (annotation only,
   after the solve: it never fights, so it must not change a party, level or battle). The user approved
   "one curve per approach"; the maximalist curve stays shared across all its combinations.
+  The evolution grinds are the player's to skip, so a second ledger without
+  them runs alongside: a section only clearable with their XP carries `approach.needsGrinds` (each
+  one's level without it), and the page says so.
   The core's League level is set by real-roll replays (`core.league_replays`: the lowest level
   winning `LEAGUE_RATE` of 200 and holding above it), not the typical run; where that run isn't a
   win the guide shows a winning replay. `core.PICKED_SIXES` adds sixes the player chose from the
@@ -191,12 +199,14 @@ JSON in `data/`. `tour.py` runs before `sections.py`, so `sections.py` may read 
   labelled and billed as the TM). The Move Maniac isn't used: the route finds one mushroom. All are
   per-run state: `reset_hm_held` clears them and `_solve_run`'s snapshots restore them. Pass 1 and the core's
   measuring run have no owner plan, so they record nothing.
-- **Evolution grind plans are an annotation.** `evo_grind.py` (called by `compact.py`, about a
+- **Evolution grind plans are an annotation in the maximalist run, part of the solve in a core run.** `evo_grind.py` (called by `compact.py`, about a
   minute a version) gives every level-up row of `de` a plan in the section's `gp` rows: which form
   to raise (a wild Kakuna or Metapod knows Harden alone), where, alone or leading and switching to a
   partner of that section's party (experience split per `Cmd_getexp`), the heal spot and the time
-  with the walk. It reads the solve and changes none of it: the solver's bills and `de[4]` stay
-  `training_cost`'s. `evo_grind.pack` has the field map; the page reads it in `evoPlanHtml`.
+  with the walk. For the maximalist run it reads the solve and changes none of it: the solver's bills and `de[4]`
+  stay `training_cost`'s. A core solve makes the same plans on its way through `evo_grind.Raiser`
+  (`core.dex_grinds`, section field `evoGrinds`), credits the partner and hands them on as made, so
+  the page shows the grinds the levels count on. So `evo_grind.py` now moves core levels. `evo_grind.pack` has the field map; the page reads it in `evoPlanHtml`.
 - **Nothing fights before the route hands it over.** An in-game trade waits for the Pokémon it asks
   for (`progression.trade_availability`), and `sections.line_joins` gives the trainer ordinal of the
   first stop (catch, gift, trade, fossil lab) that hands a line over, read from `data/route.json`.
@@ -230,7 +240,7 @@ JSON in `data/`. `tour.py` runs before `sections.py`, so `sections.py` may read 
   weakening and the ball are chosen together, per ball. The buys take the money in hand at the marts
   the walk passes, and `balls.held_for` (the plan's own buys) comes out of `economy.earned`, so
   `budget.py` plans the TMs on what is left. A catch is short only where the run had not the price
-  of a ball at the last shop, over `balls.POCKET_YEN` (kept for Potions and Antidotes) where the
+  of a ball at the last shop, over the price of that stop's healing items (`healing.py`) where the
   catch can be made any day; one whose Pokémon a later catch fetches (`feeds`) takes everything. A
   trade's or such a catch's balls are kept back only from the last shop before it, so the first
   catches of the game are not left short. A catcher evolved for the Pokédex is in the form the page's rows give
@@ -268,6 +278,16 @@ JSON in `data/`. `tour.py` runs before `sections.py`, so `sections.py` may read 
   level again by the next section; otherwise the bird is caught without the catcher. Packed as
   `bw` (the seat, `strip.benched` and the page's `benchSeats`), two `bx` lines (the PC visits) and the
   log rows' levels.
+- **Healing items are bought with the balls, one list a shop visit** (`healing.py`, an annotation too:
+  no party, level or battle changes). It plays the run's own fights, wild battles and shorter catches
+  `TRIALS` times with real rolls between the route's heals, uses the bag as a player would (pickups
+  first), and at each section's first shop of a kind buys what is enough up to the next in `SURE` of
+  the plays; the League's own bag (`leagueKit`) is bought at the last shop with each thing, or one as
+  good (the Plateau's Max Potions, when no TM needs the money), less what is left over. Whose money comes first is in `balls._plan_run`: catches that can't be had again or
+  that another catch or a trade needs, healing items, other catches, then TMs and stones (both plans' buys are in
+  `held_for`), then Moltres's Ultra Balls. A buy the money cut makes the plan again with what was
+  bought (`balls.plan_run`). Everything bought at one door on one walk is one Mart stop: slot 19's rows
+  are the balls, then the items, then the League's. verify.py walks the bag again with dice of its own.
 - **Ball plans are made side by side, before they are asked for** (`ball_pool.py`). A run's plan takes
   about 50 seconds and depends on no other run, so `economy.py`, `compact.py` and `verify.py` each call
   `prepare` with every run first, and `balls.ready` holds the results by the identity of the route and the
@@ -277,6 +297,16 @@ JSON in `data/`. `tour.py` runs before `sections.py`, so `sections.py` may read 
   `ball_pool.INPUTS` (every `.py` is hashed already). `verify.py` also plays its catch battles in forked helpers
   (`_replays_shared_out`), which only fill the replays' memos: the loop itself still runs over every run, so a
   new replay it calls needs a seed, a memo keyed by all it depends on, and a place in that list.
+- **Trainers who walk up are in the drawn walks only** (`spotted.py`, the last thing `compact.py` does
+  to a run). A trainer who sees the player comes to the tile beside them and is a wall there until the
+  map is loaded again (`src/trainer_see.c`; `LoadObjEventTemplatesFromHeader`, `src/overworld.c`), so a
+  walk to a fight ends where the player is seen, the next one sets off there and goes round whoever
+  moved. Being seen from another tile is taken where that makes the two walks shorter. Who looks around
+  is taken to see the player on the first tile of a line (they turn to a running player), or, where that
+  leaves no way on, the stop says to wait. It is a correction to the payload (stop slots 5 and 7, the
+  leg's `st` and `mp`, and `up` = `[stop, x, y, last stop they still stand there]`, which `standsAt`
+  in the page reads): the route, the order of stops, the parties and the wild-battle counts stay. A new
+  kind of drawn walk goes in before `spotted.redraw`. verify.py replays every run with its own code.
 - **Game Corner TMs are a store** (`tms.GAME_CORNER_STORE`): the prize room sets no flag, so
   Thunderbolt, Ice Beam, Flamethrower, Shadow Ball and Iron Tail are unlimited from Celadon;
   `economy.py` prices each copy. A section buys one only if it uses it (`drop_idle_buys`): the freed

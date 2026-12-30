@@ -41,8 +41,9 @@ to the counter a section, not one a stop. A one-chance catch (`setting`'s `once`
 scripted battle, gone for good if it is won, and Snorlax's if it is run from) of LONG throws or more has
 its balls kept in the bag for it, never fewer than its average (`stock`). A Snorlax gets a
 reserve over that: the average runs out more than one time in three. A bird is there again
-after a run, so it gets about the average (BIRDS_SURE). The balls come first: a buy may take all the
-money in hand, and what the plan spends is held back from the run's TMs and stones
+after a run, so it gets about the average (BIRDS_SURE). The healing items are bought at the same
+counters out of the same purse (healing.py; whose money comes first is said above
+ULTRAS_FOR), and what the plan spends is held back from the run's TMs and stones
 (`held_for`, economy.earned), which the solve plans on the rest. A buy the money in hand
 did not reach is listed (`broke`). A catch reached with the bag short is a shortfall: no
 mart was passed since, or the run had not the price of a ball at the last pass.
@@ -54,8 +55,10 @@ each catch's line, verify.py checks the bag and replays the purse.
 import json, math, os, re, functools
 import engine as E
 import capture as CAP
+import healing
 import inhand
 import pc_walk
+import tactics as TAC
 import weaken
 
 REPO = E.REPO
@@ -94,15 +97,15 @@ LONG, SURE = 20, 0.85
 # money goes to TMs. `stock` never holds less than the average, and 0.63 is about how often the
 # average is enough: 1 - 1/e, for many throws at a small chance each.
 BIRDS_SURE = 0.63
-# What a pass leaves in the purse where the balls are for catches that can be made any
-# day: two Potions and four Antidotes (src/data/items.h: 300 and 100 each), the least a
-# walk through Viridian Forest or Mt. Moon wants. The Poké Balls of a catch that can't
-# be had again, or whose Pokémon another catch's plan uses, may still take everything.
-POCKET_YEN = 2 * E.ITEMS["ITEM_POTION"]["price"] + 4 * E.ITEMS["ITEM_ANTIDOTE"]["price"]
+# Whose money comes first at a counter, balls or healing items (healing.py): a catch that
+# can't be had again, or whose Pokémon another catch's plan or a trade uses, takes what it
+# wants, and the bag gets what is left (it runs short of a Potion once in a while; the catch
+# never comes back, and the trade waits for its Pokémon). Then the healing items, then the balls of the catches that can be made any day:
+# those wait, and the fights on the way do not. The TMs and stones come after them all.
 # The owner's rule for the last bird: Moltres is thrown at with Ultra Balls first, as many
 # as the money that is left over buys, and with Poké Balls after them. It is no price of
 # time (TURN_YEN, by which Poké Balls win): the money has nothing better to do by then.
-# "Left over" is after every TM, stone and other ball the run buys and the pocket money
+# "Left over" is after every TM, stone, healing item and other ball the run buys
 # (with_ultras), so it takes nothing from them. Articuno and Zapdos keep Poké Balls.
 ULTRAS_FOR = "Moltres"
 RESERVED = "Mewtwo"          # the one Master Ball is kept for it (Cerulean Cave, after the League)
@@ -144,25 +147,43 @@ def marts():
     return out
 
 
+@functools.lru_cache(maxsize=1)
+def drugstores():
+    """{shop map: its town} of every shop that sells something for the bag of healing items
+    (healing.py) or an X item, the League's kit: the ball shops and Celadon's 5F."""
+    out = {}
+    for m in sorted(os.listdir(f"{REPO}/data/maps")):
+        sp = f"{REPO}/data/maps/{m}/scripts.inc"
+        if not os.path.exists(sp) or "pokemart " not in open(sp).read(): continue
+        if any(i in healing.HP or i in healing.CURES or i in healing.REVIVES or i in healing.X_ITEMS
+               for i in healing.shelf(m)): out[m] = _town(m)
+    return out
+
+
 OUTDOOR = ("MAP_TYPE_TOWN", "MAP_TYPE_CITY", "MAP_TYPE_ROUTE", "MAP_TYPE_OCEAN_ROUTE")
 
 def _map_json(m):
     return json.load(open(f"{REPO}/data/maps/{m}/map.json"))
 
-def _town(m, depth=4):
-    """The outdoor map a shop's doors lead out to (Two Island's stalls are outdoors
-    already; Celadon's Dept. Store goes through its 1F)."""
-    seen, frontier = {m}, [m]
+@functools.lru_cache(maxsize=None)
+def _way_out(m, depth=6):
+    """(the outdoor map a shop's doors lead out to, the map its street door opens on): Two
+    Island's stalls are outdoors already, and Celadon's Dept. Store goes down floor by
+    floor to its 1F, its 5F being five warps from the street."""
+    seen, frontier = {m}, [(m, m)]
     for _ in range(depth):
         nxt = []
-        for x in frontier:
-            if _map_json(x).get("map_type") in OUTDOOR: return x
+        for x, inside in frontier:
+            if _map_json(x).get("map_type") in OUTDOOR: return x, inside
             for w in _map_json(x).get("warp_events", []):
                 d = _folder(w["dest_map"])
                 if d not in seen and os.path.exists(f"{REPO}/data/maps/{d}/map.json"):
-                    seen.add(d); nxt.append(d)
+                    seen.add(d); nxt.append((d, x))
         frontier = nxt
-    return m
+    return m, m
+
+
+def _town(m): return _way_out(m)[0]
 
 
 @functools.lru_cache(maxsize=1)
@@ -181,6 +202,7 @@ def _folder(map_const):
 
 # shops that aren't a town's Poké Mart, by their own map
 SHOP_NAMES = {"CeladonCity_DepartmentStore_2F": "Celadon Dept. Store (2F)",
+              "CeladonCity_DepartmentStore_5F": "Celadon Dept. Store (5F)",
               "TwoIsland": "Two Island market stalls",
               "IndigoPlateau_PokemonCenter_1F": "Indigo Plateau Pokémon Center shop",
               "TrainerTower_Lobby": "Trainer Tower shop"}
@@ -188,7 +210,10 @@ SHOP_NAMES = {"CeladonCity_DepartmentStore_2F": "Celadon Dept. Store (2F)",
 def shop_name(mart):
     """What the guide calls a shop: a town's Poké Mart, or the shop's own name."""
     import build_graph as G
-    return SHOP_NAMES.get(mart) or f"{G.pretty_location(marts()[mart][0])} Poké Mart"
+    if not isinstance(mart, str):          # several floors on one visit: Celadon's Dept. Store
+        floors = sorted(re.search(r"\dF$", m)[0] for m in mart if re.search(r"_\dF$", m))
+        return shop_name(next(iter(mart))) if len(mart) == 1 else f"Celadon Dept. Store ({' and '.join(floors)})"
+    return SHOP_NAMES.get(mart) or f"{G.pretty_location(_town(mart))} Poké Mart"
 
 
 MART = "mart"                # the kind of a Mart stop (compact.py makes one per buy)
@@ -199,24 +224,32 @@ def door(mart):
     warp (data/maps/<town>/map.json warp_events) that leads to the shop's map, or to
     the building it is a floor of (Celadon's Dept. Store). A shop that stands outdoors
     (Two Island's stalls) is where its clerk is."""
-    town = marts()[mart][0]
+    town = _town(mart)
     if town == mart:
         # TwoIsland_EventScript_Clerk branches to one pokemart list per shop state, so
         # the clerk is found by its graphic: the map has one
         o = next((o for o in _map_json(mart).get("object_events", [])
                   if o.get("graphics_id") == "OBJ_EVENT_GFX_CLERK"), None)
         return town, [o["x"], o["y"]] if o else [0, 0]
-    def leads(m, depth=2):
-        return m == mart or (depth and _map_json(m).get("map_type") not in OUTDOOR and any(
-            leads(_folder(w["dest_map"]), depth - 1) for w in _map_json(m).get("warp_events", [])
-            if os.path.exists(f"{REPO}/data/maps/{_folder(w['dest_map'])}/map.json")))
-    w = next((w for w in _map_json(town).get("warp_events", []) if leads(_folder(w["dest_map"]))), None)
+    w = next((w for w in _map_json(town).get("warp_events", []) if _folder(w["dest_map"]) == _way_out(mart)[1]), None)
     return town, [w["x"], w["y"]] if w else [0, 0]
 
 
-def what(buys):
-    """A Mart stop's name: with where it stands, its tick's identity on the page."""
-    return "Buy " + " and ".join(f"{b['count']} {NAME[b['ball']]}{'s' if b['count'] > 1 else ''}" for b in buys)
+def basket(buys, heals):
+    """[[name, count, yen], ...] of what one visit buys: the balls, then the bag's items,
+    one row each."""
+    out = {}
+    for nm, b in [(NAME[b["ball"]], b) for b in buys] + [(healing.name(h["item"]), h) for h in heals]:
+        row = out.setdefault(nm, [nm, 0, 0])
+        row[1] += b["count"]; row[2] += b["yen"]
+    return list(out.values())
+
+
+def what(rows):
+    """A Mart stop's name, from its `basket`: with where it stands, its tick's identity on
+    the page. "Buy 10 Poké Balls, 2 Potions and 4 Antidotes"."""
+    said = [f"{n} {nm}{'s' if n > 1 else ''}" for nm, n, _ in rows]
+    return "Buy " + " and ".join(filter(None, [", ".join(said[:-1]), said[-1]]))
 
 
 def _passes(step):
@@ -370,7 +403,7 @@ def planned(route, run):
     """(the `setting`, {"plan", "ultras"}) of a run whose plan has been asked for, to hand
     to `ready` in another process. The route's steps stay behind: they are its own."""
     _route, _run, made, plans = _setting_of(route, run)
-    return {**made, "stops": None}, plans
+    return {**made, "stops": None, "script": None}, plans
 
 
 def ready(route, run, made, plans):
@@ -399,12 +432,14 @@ def plan(route, run, cash):
 
 
 def held_for(route, run, cash):
-    """[(stage, step, yen)]: the money the run's Poké Balls take, at each shop pass that
-    buys them. The balls come first: every planned catch is funded before any TM or
-    stone, so economy.earned takes these out and the solve plans its TMs around them
-    (budget.py, economy.place_purchases). It is the ball plan's own buys, no estimate."""
+    """[(stage, step, yen)]: the money the run's Poké Balls and healing items take, at each
+    shop pass that buys them. They come first: every planned catch, and what the fights
+    may take out of the bag, is funded before any TM or stone, so economy.earned takes
+    these out and the solve plans its TMs around them
+    (budget.py, economy.place_purchases). It is the plan's own buys, no estimate."""
     out = {}
-    for x in plan(route, run, cash)["buys"]:
+    got = plan(route, run, cash)
+    for x in got["buys"] + got["heals"]:
         out[(x["stage"], x["step"])] = out.get((x["stage"], x["step"]), 0) + x["yen"]
     return [(st, i, yen) for (st, i), yen in sorted(out.items())]
 
@@ -662,7 +697,16 @@ def setting(route, hand):
         opened.update(m for m, w in SHOP_AFTER.items() if w == s["what"])
         done.add(s["what"])
         return out
-    passes = [open_marts(k) for k in range(len(stops))]
+    # what the same shops, and the ones without balls, sell for the bag (healing.py): Two
+    # Island's stalls go from their first list to their second when Lostelle is home, and
+    # the later ones wait for the League (VAR_MAP_SCENE_TWO_ISLAND, TwoIsland scripts.inc)
+    def open_shelves(k):
+        s, here = stops[k][2], _passes(stops[k][2])
+        return {m: healing.shelf(m, (STOCK_UNTIL[m][0] in done) + 0 if m in STOCK_UNTIL else None)
+                for m, town in drugstores().items() if {m, town} & here and (m not in SHOP_AFTER or m in opened)}
+    passes, shelves = [], []
+    for k in range(len(stops)):
+        shelves.append(open_shelves(k)); passes.append(open_marts(k))
     found = [FOUND[s["what"]] if s["kind"] in ("item", "hidden") and s["what"] in FOUND else None
              for _, _, s in stops]
     # the balls a catch could be: sold by an open shop passed by then, or picked up
@@ -689,19 +733,43 @@ def setting(route, hand):
             # (of a line the run raises the first one is raised: the second is the catcher, Hand.fetch)
             feeds |= set(at[hand.is_raised(name):][:1])
     return {"stops": stops, "thrown": thrown, "states": states, "passes": passes, "found": found, "reach": reach,
-            "once": once, "feeds": feeds}
+            "once": once, "feeds": feeds, "shelves": shelves, "script": healing.script(route, hand.run, hand, states),
+            "kit": ((hand.run.get(TAC.LEAGUE_STAGE) or {}).get("leagueKit") or {}).get("items") or {},
+            "leagueAt": next(((stage, i) for stage, i, s in stops if stage == TAC.LEAGUE_STAGE and s["kind"] == "trainer"),
+                             (10 ** 6, 0))}
 
 
-def plan_run(setting, cash, mix=None):
-    """{"buys": [...], "catches": [...], "short": [...], "broke": [...]} for one run of
+def plan_run(setting, cash):
+    """One run's shopping (`_plan_run`): its balls and its healing items out of one purse.
+    healing.plan reckons what the bag is to hold without the money; where the money did not
+    reach one of its buys the plan is made again with only what it bought there, since the
+    next shop then finds less in the bag."""
+    caps, best = {}, None
+    # (each round settles the first cut that was still wrong: what a shop sells is paid with
+    # what the shops before it left)
+    for _ in range(12):
+        wants = healing.plan(setting, caps)
+        best = {**_plan_run(setting, cash, wants), "wants": wants}
+        cut = {(x["stop"], x["mart"], x["item"]): x["count"] for x in best["healCut"] if not x.get("league")}
+        if cut == caps: break
+        caps = cut
+    return best
+
+
+def _plan_run(setting, cash, wants=(), mix=None):
+    """{"buys": [...], "catches": [...], "short": [...], "broke": [...], "heals": [...],
+    "healCut": [...]} for one run of
     one version's route, over its `setting`. `cash`: [(stage, step, yen)] the run is
     paid. The balls come first, and the TMs and stones are planned on what is left
     (held_for): a buy for a catch that can't be had again, or whose Pokémon a later
-    catch's plan takes out of the PC, may take all the money in hand; any other leaves
-    POCKET_YEN of it.
+    catch's plan takes out of the PC or a trade asks for, may take all the money in hand; any other leaves
+    the price of the healing items bought at that stop (`wants`: healing.plan), which come
+    next. heals: those buys, as `wants` has them; healCut: the same rows where the money did
+    not reach them all, with `count` what it did and `missing` the rest.
     buys: {stage, step, mart, ball, count, yen(, sure: the one-chance catch whose reserve
     it holds, `stock`)}, made on the walk to that step; broke:
-    {stage, step, mart, ball, missing, pocket: the yen it left in the purse}, the balls
+    {stage, step, mart, ball, missing, pocket: the yen left in the purse after the balls,
+    which the stop's healing items take}, the balls
     a pass wanted and the money in hand did not reach (it may have bought none);
     catches: {stage, step, species, ball: the one thrown, want: the one the plan chose
     (the bag may hold none of it and go on to a better one a pickup put there), throws,
@@ -717,7 +785,7 @@ def plan_run(setting, cash, mix=None):
     for an in-game trade)(, once: 1 on a one-chance catch, 2 where it is there again
     after running from it: BIRDS)}; short:
     {stage, step, species, ball, want, missing(, must: 1 on a one-chance catch or one
-    that hands over a catcher)}, catches the bag can't cover.
+    that hands over a catcher or what a trade asks for)}, catches the bag can't cover.
     mix (with_ultras): the catch thrown at with Ultra Balls first and Poké Balls after:
     {"key": (stop, catch), "state": its plan, "pass": the stop whose walk passes the shop,
     "mart", "count": Ultra Balls bought there, "ultras": those and the found ones,
@@ -742,6 +810,9 @@ def plan_run(setting, cash, mix=None):
     # where a ball's need stops being counted: the next pass, in a later section, that sells it
     sells = {b: [k for k in range(len(stops)) if any(b in sold for sold in passes[k].values())] for b in BALLS}
 
+    here = {}
+    for w in wants: here.setdefault(w["stop"], []).append(w)
+
     def walk(chosen):
         """The bag along the route with one ball per catch -> (the plan, what it costs:
         the buys, a turn a throw, and SHORT_YEN for each throw the bag can't cover)."""
@@ -755,9 +826,8 @@ def plan_run(setting, cash, mix=None):
             # it, unless it is only bought at a later one (`bought_by`)
             past = sum(odds[(k, j, ball)] for k, j in kept_back - setting["once"]
                        if k >= end and bought_by[k, j] < end and chosen.get((k, j), "Poke") == ball)
-            # What must be had: the one-chance catches with their reserve, and the ones whose
-            # Pokémon another catch's plan uses. A trade's has first call on the bag
-            # (kept_back), so it needs no more than the ordinary money.
+            # What must be had: the one-chance catches with their reserve, the ones whose
+            # Pokémon another catch's plan uses, and the ones an in-game trade asks for
             must = sum(odds[x] for x in mine if x[:2] in must_have) \
                 + sum(odds[(k, j, ball)] for k, j in (kept_back - setting["once"]) & must_have
                       if k >= end and bought_by[k, j] < end and chosen.get((k, j), "Poke") == ball) \
@@ -766,19 +836,21 @@ def plan_run(setting, cash, mix=None):
             return sum(odds[x] for x in mine) + past + (extra[long] if long else 0), sure, must
         bag = {b: 0.0 for b in (*BALLS, "Master")}
         buys, catches, short, broke, spent, thrown_n, lacking = [], [], [], [], 0, 0.0, 0.0
+        heals, heal_cut, healed = [], [], 0
         for k, (stage, i, s) in enumerate(stops):
             if s["what"] == OAK_STOP: bag["Poke"] += OAK_BALLS
             # the President's Master Ball stays in the bag: it is Mewtwo's (RESERVED)
             if s["what"] == MASTER_STOP: bag["Master"] += 1
             if found[k]: bag[found[k]] += 1
+            pocket = sum(w["yen"] for w in here.get(k, ()))
             for mart, sold in passes[k].items():
                 for ball in sorted(sold):
                     wanted, sure, must = need(ball, k)
                     want = math.ceil(wanted - bag[ball] - 1e-9)
-                    money = max(0, purse[k] - spent)
-                    # everything for what must be had, and the rest down to the pocket
+                    money = max(0, purse[k] - spent - healed)
+                    # everything for what must be had, and the rest down to the healing items'
                     n = min(want, max(min(math.ceil(must - bag[ball] - 1e-9), money // price(ball)),
-                                      max(0, money - POCKET_YEN) // price(ball)))
+                                      max(0, money - pocket) // price(ball)))
                     if n > 0:
                         bag[ball] += n; spent += n * price(ball)
                         buys.append({"stage": stage, "step": i, "mart": mart, "ball": ball,
@@ -786,7 +858,12 @@ def plan_run(setting, cash, mix=None):
                                      **({"backup": 1} if mix and sure == ULTRAS_FOR else {})})
                     if want > n:
                         broke.append({"stage": stage, "step": i, "mart": mart, "ball": ball, "missing": want - n,
-                                      "pocket": purse[k] - spent})
+                                      "pocket": purse[k] - spent - healed})
+            for w in here.get(k, ()):
+                n = min(w["count"], max(0, purse[k] - spent - healed) // healing.price(w["item"]))
+                healed += n * healing.price(w["item"])
+                if n: heals.append({**w, "count": n, "yen": n * healing.price(w["item"])})
+                if n < w["count"]: heal_cut.append({**w, "count": n, "missing": w["count"] - n})
             if mix and k == mix["pass"] and mix["count"]:
                 bag["Ultra"] += mix["count"]; spent += mix["count"] * price("Ultra")
                 buys.append({"stage": stage, "step": i, "mart": mix["mart"], "ball": "Ultra", "count": mix["count"],
@@ -816,7 +893,7 @@ def plan_run(setting, cash, mix=None):
                     use = min(t, max(0.0, have(b))); bag[b] -= use; t -= use
                     if use > 0: used[b] = use
                     if t <= 1e-9: break
-                # (`must`: a catch the pocket money is not kept from, POCKET_YEN)
+                # (`must`: a catch the healing items' money is not kept from)
                 if t > 1e-9: short.append({"stage": stage, "step": i, "species": name, "ball": held,
                                            "want": ball, "missing": round(t, 2),
                                            **({"must": 1} if (k, j) in must_have else {})})
@@ -842,7 +919,7 @@ def plan_run(setting, cash, mix=None):
                                 **({"trade": 1} if trade else {}),
                                 **({"feeds": 1} if (k, j) in setting["feeds"] else {}),
                                 **({"once": 2 if name in BIRDS else 1} if (k, j) in setting["once"] else {})})
-        return ({"buys": buys, "catches": catches, "short": short, "broke": broke},
+        return ({"buys": buys, "catches": catches, "short": short, "broke": broke, "heals": heals, "healCut": heal_cut},
                 spent + TURN_YEN * thrown_n + SHORT_YEN * lacking)
 
     # A one-chance catch and a catch for an in-game trade come before the Pokédex's. The balls
@@ -851,7 +928,7 @@ def plan_run(setting, cash, mix=None):
     # planned again (its Pokémon is needed; a Pokédex catch can wait). They are kept from
     # the last shop before it that sells Poké Balls, like a one-chance catch's, so that the
     # first catches of the game are not left without for one three towns on.
-    must_have = setting["once"] | setting["feeds"]
+    must_have = setting["once"] | setting["feeds"] | {(k, j) for k, xs in enumerate(setting["thrown"]) for j, (_, trade) in enumerate(xs) if trade}
     kept_back = set(setting["once"])
     def last_shop(k): return next((x for x in range(k, -1, -1) if any("Poke" in sold for sold in passes[x].values())), 0)
     bought_by = {(k, j): last_shop(k) for k, j in setting["once"]}
@@ -937,9 +1014,8 @@ def with_ultras(route, run, cash, spends):
     with what is left over at the last shop before it that sells them. `spends`: [(stage,
     step, yen)] of every TM and stone the run buys (economy.bills), which were placed with
     `plan`'s own buys taken out (held_for). So the purse is walked with everything the run
-    buys from that shop on: after each of them it holds the pocket money (POCKET_YEN), or
-    where `plan` left less, no less than that. Nothing here goes back into held_for: the
-    TMs come first, and the solve never sees these balls."""
+    buys from that shop on, the healing items too, and never comes to less than nothing.
+    Nothing here goes back into held_for: the TMs come first, and the solve never sees these balls."""
     hit = _setting_of(route, run)
     if "ultras" in hit[3]: return hit[3]["ultras"]
     base = hit[3]["ultras"] = plan(route, run, cash)
@@ -955,19 +1031,20 @@ def with_ultras(route, run, cash, spends):
         points = {(st, i) for st, i, _ in out} | {at(shop[0])}
         return {p: sum(y for st, i, y in cash if (st, i) < p) - sum(y for st, i, y in out if (st, i) <= p)
                 for p in points if p >= at(shop[0])}
-    was, lack = purse(base["buys"]), sum(c["missing"] for c in base["catches"])
+    lack = sum(c["missing"] for c in base["catches"])
     first = s["states"][key[0]][key[1]][1]
     def tried(state, count):
         """(the plan with `count` Ultra Balls bought, does the money reach, are the Poké Balls
         behind them ones the bag has anyway, left over from the birds before)."""
         ultra, left, backup = mixed(state, count + found)
-        got = plan_run(s, cash, {"key": key, "state": state, "pass": shop[0], "mart": shop[1], "count": count,
+        got = _plan_run(s, cash, base["wants"], {"key": key, "state": state, "pass": shop[0], "mart": shop[1], "count": count,
                                  "ultras": count + found, "ultra": ultra, "left": left, "backup": backup})
-        low, c = purse(got["buys"]), next(c for c in got["catches"] if c.get("mix"))
+        low, c = purse(got["buys"] + got["heals"]), next(c for c in got["catches"] if c.get("mix"))
         # (the bag has the whole backup, not only what it is expected to throw of it)
         ok = sum(c["missing"] for c in got["catches"]) <= lack + 1e-6 \
             and c["mix"]["left"] + c["used"].get("Poke", 0.0) >= backup - 1e-6 \
-            and all(y >= min(POCKET_YEN, was.get(p, POCKET_YEN)) for p, y in low.items())
+            and all(y >= 0 for y in low.values()) \
+            and got["heals"] == base["heals"]      # a buy cut for want of money leaves the purse at nothing, not below
         return got, ok, not any(b.get("backup") for b in got["buys"])
     def least(yes, lo, hi):
         """The smallest count from lo to hi that `yes` holds for (it does for hi)."""
@@ -1026,6 +1103,6 @@ if __name__ == "__main__":
     for mode, by in json.load(open(os.path.join(here, "sections.json")))["sections"].items():
         for starter, run in by.items():
             p = economy.ball_plan(graph, route, starter, run)
-            print(mode, starter, len(p["catches"]), "catches;", sum(b["yen"] for b in p["buys"]),
+            print(mode, starter, sum(h["yen"] for h in p["heals"]), "yen on healing items;", len(p["catches"]), "catches;", sum(b["yen"] for b in p["buys"]),
                   "yen on", sum(b["count"] for b in p["buys"]), "balls in", len(p["buys"]), "buys;",
                   len(p["short"]), "short")
