@@ -6857,9 +6857,12 @@ check("no grind plan farms with a move that faints its user",
       not _ko_grind, f"{len(_ko_grind)}: {_ko_grind[:4]}")
 # A grind uses only moves the Pokemon has at that level (optimize.levelup_known, as
 # training.build_pool offers them: no Move Maniac), an HM, or a TM where its policy
-# allows one. The grind runs before the evolution plan, so it is checked without it.
+# allows one. The grind runs before the evolution plan and the route exist, so it is checked
+# without them: its Dewgong is a wild one, not the Seel the route hands over grown up. Those
+# rows must still hold from the level the run's own one is had at, the only ones it is sent to.
 import optimize as _O
 _held = dict(P.EVO_DELAYS); P.use_evo_timing({}); _av0 = P.full_availability()
+_first0 = dict(TC._FIRST)
 _spn = {E.SPECIES[k]["name"]: k for k in E.SPECIES}
 import build_graph as _BG
 _MV_BY_NAME = {m["name"]: k for k, m in E.MOVES.items()}
@@ -6869,7 +6872,9 @@ def _grind_ok(sp, lv, mv, tg):
         if _BG.TMHM_MOVE.get("ITEM_" + tag.split("_")[0]) == mv:
             return tag.startswith("HM") or tg != "none"
     return False
-_no_move = sorted({(_nm, _mode, _tg, _s["from"], _s["to"], _x)
+def _grind_bad(floor):
+    """The rows with a move the Pokemon can't have at one of their levels from `floor` on."""
+    return sorted({(_nm, _mode, _tg, _s["from"], _s["to"], _x)
                    for _nm, _modes in json.load(open(f"{OUT}/training_{E.VERSION}.json"))["itineraries"].items()
                    if _spn.get(_nm) in _av0
                    for _mode, _tgs in _modes.items() for _tg, _segs in _tgs.items() for _s in _segs
@@ -6877,7 +6882,11 @@ _no_move = sorted({(_nm, _mode, _tg, _s["from"], _s["to"], _x)
                    # the fights at the top level (training._segments)
                    for _x, _lvs in [(_s["move"], range(_s["from"], _s["to"] + 1)),
                                     *((_m[3], [_s["to"]]) for _m in _s["mons"])]
-                   if _x and not all(_grind_ok(_spn[_nm], _lv, _MV_BY_NAME[_x], _tg) for _lv in _lvs)})
+                   if _x and not all(_grind_ok(_spn[_nm], _lv, _MV_BY_NAME[_x], _tg) for _lv in _lvs if _lv >= floor(_spn[_nm]))})
+_no_move = _grind_bad(lambda sp: TC.obtained_level(sp, _av0))
+TC._FIRST.clear()
+try: _no_move += _grind_bad(lambda sp: 0)
+finally: TC._FIRST.update(_first0)
 P.use_evo_timing(_held)
 check("every grind uses a move the Pokemon has at that level",
       not _no_move, f"{len(_no_move)}: {_no_move[:4]}")
