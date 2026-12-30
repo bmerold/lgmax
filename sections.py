@@ -18,7 +18,7 @@ The only mid-dungeon healing spots in FRLG, per the game's scripts
     Seven Island house — post-game
 Notably Rocket Hideout has none, so its whole basement is one continuous run.
 """
-import json, os, random, sys, math, re, collections, copy
+import inspect, json, os, pickle, random, sys, math, re, collections, copy, types
 from collections import defaultdict
 import engine as E
 import progression as P
@@ -3252,24 +3252,42 @@ def league_throws():
     by these same replays (core.league_replays), so a move only they use is not idle."""
     import core
     z, n = LAST_SOLVE, collections.Counter()
-    key = replay_key(z)
-    if key not in _THROWS:
-        for seed in range(core.LEAGUE_TRIALS):
-            run_section(z["team"], z["battles"], z["badges"], z["heal_idx"],
-                        carry=z["carry"], stage=z["stage"], rng=random.Random(seed))
-            n.update((m.species, mv) for m in z["team"] for mv, u in m.used.items() if u > 0)
-        _THROWS[key] = {k: v / core.LEAGUE_TRIALS for k, v in n.items()}
-    return dict(_THROWS[key])
+    played = replays(z)
+    for seed in range(core.LEAGUE_TRIALS): n.update(played(seed)["thrown"])
+    return {k: v / core.LEAGUE_TRIALS for k, v in n.items()}
 
 LAST_SOLVE = {}
 
 # A six is solved several times over (its measuring run, then budget.settle's rounds), and
 # most of those solves bring the same party to the League at the same levels. A batch of
-# seeded replays is decided by what it is played with, so each batch is remembered under
-# that (replay_key) and not played again: the replays were nine tenths of a core solve.
-# Per-solve state like the profile caches: reset_solve_caches() clears both.
-_THROWS = {}        # replay_key -> league_throws()' answer
-REPLAY_RATES = {}   # (replay_key, need) -> core.league_replays()' answer
+# seeded replays is decided by what it is played with, so each game is remembered under
+# that (replay_key) and its seed, and not played again: the replays were nine tenths of a
+# core solve. One game answers everybody: how often the party wins (core.league_replays,
+# whatever rate it is asked for) and what it throws (league_throws).
+# Per-solve state like the profile caches: reset_solve_caches() clears it.
+_REPLAYED = {}      # replay_key -> {seed: what replays() keeps of that game}
+
+def league_hitters(log):
+    """The line roots that land a KO, or a share of one, in a battle log's League fights
+    (not by trading themselves away with it)."""
+    return {C.line_root(s["bySpecies"]) for e in log if e.get("kind") in LEAGUE_KINDS
+            for s in e.get("steps", []) if s.get("landed") and not s.get("selfKO")}
+
+def replays(z):
+    """seed -> that seeded replay of the solve in `z` (LAST_SOLVE), played the first time
+    it is asked for: {won, faints, hitters: league_hitters, thrown: [(species, move)] used
+    at all}."""
+    games = _REPLAYED.setdefault(replay_key(z), {})
+    def played(seed):
+        if seed not in games:
+            r = run_section(z["team"], z["battles"], z["badges"], z["heal_idx"],
+                            carry=z["carry"], stage=z["stage"], rng=random.Random(seed))
+            games[seed] = {
+                "won": not r["failed"], "faints": r["faints"],
+                "hitters": league_hitters(r["log"]),
+                "thrown": [(m.species, mv) for m in z["team"] for mv, u in m.used.items() if u > 0]}
+        return games[seed]
+    return played
 
 def replay_key(z):
     """Everything a seeded replay of the solve in `z` (LAST_SOLVE) reads: each member's
@@ -3292,10 +3310,92 @@ def replay_key(z):
         "stage": z["stage"], "join": JOIN_AT, "crowd": CROWD, "moveJoin": MOVE_JOIN,
         "carried": CARRIED if any(c[3] for c in CROWD.values()) else None})
 
+# What budget.settle's rounds have solved so far, or None (off). A run is solved again
+# from its first section every time the money changes a TM, and most of its sections come
+# out as before: a copy bought for section 18 changes nothing in section 5. So a section
+# is remembered under everything its solve reads (_section_key) and handed out again, as a
+# fresh copy. On only inside settle, where the commitments, the TM owners and the
+# candidate pool stay put; league_sets.py swaps the pool under its own solves.
+# LGMAX_CHECK_SOLVED=1 solves a remembered section again and stops the build on a difference.
+SOLVED = None
+CHECK_SOLVED = bool(os.environ.get("LGMAX_CHECK_SOLVED"))
+
+def remember_sections(on):
+    """Start a run's memory of its solved sections (`on`), or drop it."""
+    global SOLVED
+    SOLVED = {} if on else None
+
+def _section_key(args, kw, levelling):
+    """Everything a section solve reads that can differ between the solves of one run:
+    its arguments, the run's record (optimize.memory: forms, moves, the party carried in),
+    the HMs lines are stuck with, and the shop copies paid for BY this section and the
+    moves used AFTER it, all that optimize.tm_allowed and hold_bought ask of the budget."""
+    a = inspect.signature(_solve_section).bind(*args, **kw)
+    a.apply_defaults()
+    a = dict(a.arguments)
+    # the same tables for the whole run
+    stage = a["stage"]
+    del a["encs"], a["avail"]
+    roster, a["train_roster"] = a["train_roster"], None
+    if a["plan"]: a["plan"] = {r: [st for st in sts if st >= stage] for r, sts in a["plan"].items()}
+    return pickle.dumps(_canon((
+        a, roster and (roster.last, roster.kept, roster.along, roster.raised), O.memory(),
+        {k: v for k, v in HM_HELD.items() if v},
+        O.STORE is not None and {k: n for k, v in O.STORE.items()
+                                 if (n := sum(st <= stage for st in v))},
+        {k for k, st in O.LAST_USE.items() if st > stage},
+        levelling and levelling.key())))
+
+def _canon(x):
+    """`x` with its dicts and sets in one order, so equal inputs give equal keys."""
+    if isinstance(x, dict): return "d", *sorted(((repr(k), _canon(v)) for k, v in x.items()), key=lambda kv: kv[0])
+    if isinstance(x, (set, frozenset)): return "s", *sorted(map(repr, x))
+    if isinstance(x, (list, tuple)): return tuple(map(_canon, x))
+    return repr(x)
+
+def _party_of(z):
+    """A LAST_SOLVE with its members told as what they are made of, and back (_members)."""
+    return {**z, "team": [(m.mon, list(m.moves), list(m.pool), m.obey) for m in z["team"]]} if z else {}
+
+def _members(z):
+    return {**z, "team": [Member(mon, list(mvs), list(pool), obey) for mon, mvs, pool, obey in z["team"]]} if z else {}
+
 def solve_section(*args, levelling=None, **kw):
-    """One section's party (_solve_section). `levelling` (core.FightLevels) has the
-    core gain its levels fight by fight on every walk of this solve; the result
-    then carries the chosen walk as "_walk", for core.solve_core_run to take off."""
+    """One section's party (_solve_section), or the one this run has already solved from
+    the same inputs (SOLVED)."""
+    if SOLVED is None: return _levelled(args, kw, levelling)
+    key = _section_key(args, kw, levelling)
+    hit = SOLVED.get(key)
+    if hit is None or CHECK_SOLVED:
+        before = dict(LAST_SOLVE)
+        LAST_SOLVE.clear()
+        res = _levelled(args, kw, levelling)
+        made = pickle.dumps(_told(res)), {k: set(v) for k, v in HM_HELD.items() if v}, _party_of(LAST_SOLVE)
+        if not LAST_SOLVE: LAST_SOLVE.update(before)      # nothing fought: the last party stands
+        if hit and (_canon(pickle.loads(hit[0])) != _canon(pickle.loads(made[0])) or hit[1] != made[1]
+                    or replay_key(_members(hit[2]) or before) != replay_key(LAST_SOLVE)):
+            raise SystemExit(f"section {args[0]}: a remembered solve differs from a fresh one (_section_key misses an input)")
+        SOLVED[key] = made
+        return res
+    blob, held, z = hit
+    HM_HELD.clear(); HM_HELD.update({k: set(v) for k, v in held.items()})
+    LAST_SOLVE.update(_members(z))
+    # who is along when is the section's own (replay_key reads it, and a replay obeys it)
+    set_join_at(kw["stage"] if "stage" in kw else args[0], _AVAIL_TABLE)
+    res = pickle.loads(blob)
+    if "_walk" in res: res["_walk"] = types.SimpleNamespace(**res["_walk"])
+    return res
+
+def _told(res):
+    """A solve's result with its walk (core._Walk) as what core.py reads off it: the walk
+    itself holds the whole availability table."""
+    w = res.get("_walk")
+    return {**res, "_walk": {"ledger": w.ledger, "bills": w.bills, "failed_at": w.failed_at}} if w else res
+
+def _levelled(args, kw, levelling):
+    """_solve_section. `levelling` (core.FightLevels) has the core gain its levels fight by
+    fight on every walk of this solve; the result then carries the chosen walk as "_walk",
+    for core.solve_core_run to take off."""
     global LEVELLING
     LEVELLING = levelling
     try:
@@ -4179,8 +4279,7 @@ def reset_solve_caches():
     _STOCK.clear()
     _PC_DETOURS.clear()
     LAST_SOLVE.clear()
-    _THROWS.clear()
-    REPLAY_RATES.clear()
+    _REPLAYED.clear()
     O.reset_caches()
 
 def _worker_pass1(args):

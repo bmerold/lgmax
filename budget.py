@@ -227,7 +227,14 @@ def _rescue(solve, label, starter, six, unbudgeted, result, p, left_out, uses):
 
 
 def settle(solve, label, starter, six=()):
-    """The run `solve()` gives once every shop TM in it is paid for."""
+    """The run `solve()` gives once every shop TM in it is paid for. Its solves share what
+    they have in common (sections.SOLVED)."""
+    S.remember_sections(True)
+    try: return _settle(solve, label, starter, six)
+    finally: S.remember_sections(False)
+
+
+def _settle(solve, label, starter, six):
     _IN["six"] = six
     O.set_store(None)
     # A run's ball plan is asked for on every budget round (economy.earned). What it

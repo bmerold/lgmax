@@ -31,7 +31,6 @@ member can carry it; until then a stand-in flies (standin.py).
 """
 import itertools
 import math
-import random
 import engine as E
 import progression as P
 import optimize as O
@@ -201,8 +200,10 @@ def league_idle(team, log):
     away with Explosion / Self-Destruct) is a passenger: it still takes a sixth of
     the pooled XP and is billed every grind, and a line that fights would earn it.
     `log` is a section's battle log (sections.simulate_team)."""
-    hit = {C.line_root(s["bySpecies"]) for e in log if e.get("kind") in S.LEAGUE_KINDS
-           for s in e.get("steps", []) if s.get("landed") and not s.get("selfKO")}
+    return idle_lines(team, S.league_hitters(log))
+
+def idle_lines(team, hit):
+    """league_idle, from the line roots that do land one (sections.league_hitters)."""
     return sorted(C.line_root(sp) for sp in team if C.line_root(sp) not in hit)
 
 def _differs(team, chosen):
@@ -349,6 +350,9 @@ class CoreLedger:
         self.exp = {}            # target -> total experience
         self.pool = 0.0          # earned XP not yet absorbed by a level
         self._lv = {}            # target -> a level its experience has passed
+
+    def __repr__(self):      # what sections.CHECK_SOLVED compares
+        return f"CoreLedger({sorted(self.exp.items())}, {self.pool})"
 
     def growth(self, t):
         return E.SPECIES[t]["growthRate"]
@@ -620,28 +624,33 @@ def league_replays(team, need):
     -> (share won, seed of a typical win or None). Stops early, with no seed, once
     `need` is out of reach. The typical win is the one whose faints are nearest
     the mean among those where every line lands a KO: the guide shows it where
-    the median-outcome run isn't itself a win."""
-    z = S.LAST_SOLVE
-    key = (S.replay_key(z), tuple(team), need)
-    if key not in S.REPLAY_RATES:
-        S.REPLAY_RATES[key] = _league_replays(z, team, need)
-    return S.REPLAY_RATES[key]
-
-def _league_replays(z, team, need):
-    """league_replays, played out (it remembers each answer: sections.REPLAY_RATES)."""
+    the median-outcome run isn't itself a win. The games are remembered
+    (sections.replays), so another `need`, or another solve that brings the same party,
+    only plays what nobody has asked for yet."""
+    played = S.replays(S.LAST_SOLVE)
     allowed = LEAGUE_TRIALS - math.ceil(need * LEAGUE_TRIALS - 1e-9)
     won, lost = [], 0
     for seed in range(LEAGUE_TRIALS):
-        r = S.run_section(z["team"], z["battles"], z["badges"], z["heal_idx"],
-                          carry=z["carry"], stage=z["stage"], rng=random.Random(seed))
-        if r["failed"]:
+        r = played(seed)
+        if not r["won"]:
             lost += 1
             if lost > allowed: return len(won) / (seed + 1), None
         else:
-            won.append((r["faints"], seed, not league_idle(team, r["log"])))
+            won.append((r["faints"], seed, not idle_lines(team, r["hitters"])))
     mean = sum(f for f, _s, _b in won) / len(won)
     busy = [(abs(f - mean), seed) for f, seed, all_fight in won if all_fight]
     return len(won) / LEAGUE_TRIALS, (min(busy)[1] if busy else None)
+
+def league_holds(need):
+    """Does the League solve just made win `need` of its replays? league_replays' yes or
+    no alone: it stops as soon as the games left can't change the answer."""
+    played = S.replays(S.LAST_SOLVE)
+    enough = math.ceil(need * LEAGUE_TRIALS - 1e-9)
+    won = lost = 0
+    while won < enough and lost <= LEAGUE_TRIALS - enough:
+        if played(won + lost)["won"]: won += 1
+        else: lost += 1
+    return won >= enough
 
 def solve_core_run(starter, targets, avail, tm_value=None):
     """Every stage with the core seated. Returns {stage: section result} like
@@ -761,19 +770,19 @@ def solve_core_run(starter, targets, avail, tm_value=None):
         def league_tries():
             """The League's attempts, ending at the level the replays accept
             (LEAGUE_RATE); each counts as cleared only by its replays."""
-            memo, out = {}, []
-            def rated(floor, need):
-                if (floor, need) not in memo:
-                    S.LAST_SOLVE.clear()
-                    t = attempt(floor, False, idle_share=None)
-                    memo[floor, need] = t, league_replays(targets, need) if S.LAST_SOLVE else (0.0, None)
-                return memo[floor, need]
+            out = []
+            def tried(floor):
+                S.LAST_SOLVE.clear()
+                return attempt(floor, False, idle_share=None)
+            def holds(floor):
+                tried(floor)
+                return bool(S.LAST_SOLVE) and league_holds(LEAGUE_HOLD)
             for floor in [0] + raise_floors(own, base):
-                t, (rate, seed) = rated(floor, LEAGUE_RATE)
+                t = tried(floor)
+                rate, seed = league_replays(targets, LEAGUE_RATE) if S.LAST_SOLVE else (0.0, None)
                 top = max(floor, base)
                 good = (rate >= LEAGUE_RATE and seed is not None
-                        and all(rated(top + d, LEAGUE_HOLD)[1][0] >= LEAGUE_HOLD
-                                for d in LEAGUE_ABOVE))
+                        and all(holds(top + d) for d in LEAGUE_ABOVE))
                 if good:
                     show = t[0][0] or league_idle(targets, t[1]["log"])
                     expected = t[1]["foeItemUses"]
