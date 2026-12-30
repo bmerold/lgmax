@@ -16,6 +16,9 @@ import balls, engine as E
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = f"{HERE}/data"
 KEPT = f"{OUT}/.ball_plans_{E.VERSION}.pkl"
+# LGMAX_ variables that change how a build runs, never what comes out
+NO_SETTING = ("LGMAX_WORKERS", "LGMAX_RESUME", "LGMAX_VERSIONS", "LGMAX_REUSE_ROUTE", "LGMAX_TRAINING",
+              "LGMAX_LEAGUE", "LGMAX_FORCE_LEAGUE", "LGMAX_FORCE_SOLVE", "LGMAX_CHECK_SOLVED")
 # What the solve and the extraction hand to a plan; the rest of what it reads is the
 # decompilation (its commit and any edits are hashed), the code (every module is) and the
 # LGMAX_ settings (progression.py's LGMAX_MAX_STAGE).
@@ -26,11 +29,38 @@ INPUTS = ("sections.json", "route.json", "encounters.json", "wild.json", "specie
 
 
 def _key(labels):
-    decomp = [subprocess.run(["git", "-C", E.REPO, *ask], capture_output=True, text=True).stdout
-              for ask in (("rev-parse", "HEAD"), ("diff", "HEAD"))]
-    settings = sorted((k, v) for k, v in os.environ.items() if k.startswith("LGMAX_") and k != "LGMAX_WORKERS")
-    h = hashlib.sha256(repr((E.VERSION, E.REPO, decomp, settings, labels)).encode())
-    for p in sorted(glob.glob(f"{HERE}/*.py")) + [f"{OUT}/{n}" for n in INPUTS]:
+    return key_of(labels, sorted(glob.glob(f"{HERE}/*.py")), INPUTS)
+
+
+def _decomp():
+    """The decompilation's commit, its edits and its untracked files, or None."""
+    out = []
+    # (--show-prefix: empty only at the top of a checkout, not in a folder inside another)
+    for ask in (("rev-parse", "--show-prefix"), ("rev-parse", "HEAD"), ("diff", "HEAD"),
+                ("ls-files", "-z", "--others", "--exclude-standard")):
+        got = subprocess.run(["git", "-C", E.REPO, *ask], capture_output=True)
+        if got.returncode: return None
+        out.append(got.stdout)
+    if out[0].strip(): return None
+    for name in sorted(filter(None, out[-1].split(b"\0"))):
+        path = os.path.join(os.fsencode(E.REPO), name)
+        if os.path.isfile(path):
+            with open(path, "rb") as f: out.append(hashlib.sha256(f.read()).digest())
+    return out
+
+
+def key_of(labels, modules, inputs):
+    """A hash of `modules` (paths), `inputs` (names in data/), the decompilation as it
+    stands, the version, Python's hash seed and the LGMAX_ settings: what a result kept on
+    disk was made from. None where git can't say what the decompilation holds (an unpacked
+    zip of it): nothing is kept or reused then."""
+    decomp = _decomp()
+    if decomp is None: return None
+    # an unpinned seed may break the solver's ties another way
+    seed = os.environ.get("PYTHONHASHSEED")
+    settings = sorted((k, v) for k, v in os.environ.items() if k.startswith("LGMAX_") and k not in NO_SETTING)
+    h = hashlib.sha256(repr((E.VERSION, E.REPO, decomp, seed, settings, labels)).encode())
+    for p in modules + [f"{OUT}/{n}" for n in inputs]:
         h.update(os.path.basename(p).encode())
         if os.path.exists(p): h.update(open(p, "rb").read())
     return h.hexdigest()
@@ -72,7 +102,7 @@ def prepare(graph, route, runs, sixes, keep=False, reuse=False):
     objects the plans will be asked for) until its caches are reset. `keep`: leave them on
     disk for the next step; `reuse`: take the ones left there, if they are of these inputs."""
     made, key = None, _key(list(runs)) if keep or reuse else None
-    if reuse and os.path.exists(KEPT):
+    if reuse and key and os.path.exists(KEPT):
         with open(KEPT, "rb") as f:
             if pickle.load(f) == key: made = pickle.load(f)
     if made is None:
@@ -81,7 +111,7 @@ def prepare(graph, route, runs, sixes, keep=False, reuse=False):
             economy.ball_plan(graph, route, label.split("/")[-1], runs[label], sixes.get(label, ()))
             return balls.planned(route, runs[label])
         made = fan_out(one, runs)
-    if keep:
+    if keep and key:
         with open(f"{KEPT}.part", "wb") as f:
             pickle.dump(key, f); pickle.dump(made, f)
         os.replace(f"{KEPT}.part", KEPT)      # never half a file under the name that is read
