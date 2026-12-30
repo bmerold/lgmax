@@ -18,7 +18,7 @@ the working contract for changing the code.
    to lock in any bug a playthrough uncovers. Never
    weaken a guard to make it pass; fix the cause.
 3. **Change → rebuild → verify → then commit.** Most edits require the full pipeline. Run
-   `./build.sh` (10–15 min; runs the stages below and ends with `verify.py`). Commit and push only
+   `./build.sh` (on 7 workers a version takes about 35 min to solve and 20 for the rest; an unchanged solve is skipped; runs the stages below and ends with `verify.py`). Commit and push only
    when the user asks; deploy the live site with `./deploy.sh`.
 
 ## Pipeline order (build.sh)

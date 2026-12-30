@@ -2277,6 +2277,18 @@ _kept_early = [(run, st, k["name"], per[str(st)]["level"])
                if not _TC.evolved_by(k["species"], per[str(st)]["level"], av)]
 check("nobody is kept in the PC as a form the one caught can't be yet",
       not _kept_early, f"{len(_kept_early)}: {_kept_early[:6]}")
+# ...nor to keep the other side of a one-time choice: Bulbasaur's trade run was told to keep
+# a Jolteon that "becomes" the Flareon it had made of its one Eevee (the parent scored the
+# keep lists under the last build's commitments).
+_two_picks = []
+for _sk, _per in secs.items():
+    _sides = {}
+    for _sec in _per.values():
+        for _t in (_sec["team"] + _sec.get("keep", [])) if _sec else ():
+            _g, _side = C._SPECIES_COMMIT.get(_t["species"], (None, None))
+            if _g: _sides.setdefault(_g, set()).add(_side)
+    _two_picks += [(_sk, sorted(v)) for v in _sides.values() if len(v) > 1]
+check("no run fields or keeps both sides of a one-time choice (Eevee, fossil, Dojo)", not _two_picks, str(_two_picks[:3]))
 # ...nor to keep one levelled for a section that only takes it along for a field move: a
 # Raticate wanted for Cut fights nobody there and goes in at the level it has (sections.settle_idle).
 _kept_idle = [(run, st, k["name"], k["next"]) for run, per in secs.items() for st in per if per[st]

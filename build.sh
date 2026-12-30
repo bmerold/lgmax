@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Full pipeline: decomp -> analysis -> one page plus the data files it fetches.
-# A full solve takes most of an hour; one whose inputs are unchanged is not repeated (solved.py). Run it detached if your shell has a timeout.
+# The solve takes about 35 minutes a version on 7 workers; one whose inputs are unchanged is not repeated (solved.py). Run it detached if your shell has a timeout.
 #
 #   ./build.sh            fresh build (clears checkpoints, runs every step)
 #   ./build.sh --resume   pick up after the last step that finished (LGMAX_RESUME=1 too)
