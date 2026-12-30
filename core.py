@@ -475,7 +475,8 @@ class FightLevels:
     just before that fight: the one the six couldn't win on experience alone. The form and the moves stay
     the section's (a level gained here is stats only), so no fight is planned
     with more than the player has."""
-    def __init__(self, ledger, lines, avail, stage, raise_at=None):
+    def __init__(self, ledger, lines, avail, stage, raise_at=None, teaching=True):
+        self.teaching = teaching      # may a weaker member go out first for the experience?
         self.ledger, self.lines = ledger, dict(lines)
         self.avail, self.stage, self.raise_at = avail, stage, raise_at
         self.badges = O.badges_for(stage)
@@ -502,7 +503,7 @@ class FightLevels:
     def key(self):
         """What a solve under this reads, beyond the party (measure.py)."""
         return (sorted(self.ledger.exp.items()), self.ledger.pool,
-                sorted(self.lines.items()), self.raise_at)
+                sorted(self.lines.items()), self.raise_at, self.teaching)
 
 class _Walk:
     """One walk of the section under a FightLevels: its own copy of the ledger,
@@ -568,6 +569,7 @@ class _Walk:
         where the grinding that experience saves is longer than the turns it adds.
         `starting_with(m)` plans the foe with `m` on the field, the switch priced."""
         p, here = self.plan, self._here(have)
+        if not p.teaching: return None, plan
         base = E.SPECIES[opp["species"]]["expYield"]
         ko = _exp().exp_on_ko(base, opp["level"]) * TRAINER_BONUS
         fighters = {seg[0] for seg in plan}
@@ -636,6 +638,7 @@ def dex_grinds(stage, starter, result, ledger, roster, raiser, targets, avail):
     return out
 
 # ------------------------------------------------------------------ the run
+LEADERS_RAISED = 2   # how many of the strongest are tried for a raise of their own
 RAISE_STEP = 3   # between the laggard and the leader, raises are tried this coarsely
 
 def over_obey_cap(form, level, stage, avail):
@@ -745,7 +748,7 @@ def solve_core_run(starter, targets, avail, tm_value=None):
             return {t: max(lv, floor) if who is None or t in who else lv for t, lv in own.items()}
 
         def attempt(floor, specialists, replay_seed=None, idle_share=S.LEAGUE_THROW_SHARE,
-                    at=None, who=None, start=ledger):
+                    at=None, who=None, start=ledger, teaching=True):
             """One solve of the section. `at` (a battle id) makes the raise to
             `floor` just before that fight, the levels up to it the ledger's own;
             without it the raise is made before the section starts. `who`: the lines
@@ -772,7 +775,7 @@ def solve_core_run(starter, targets, avail, tm_value=None):
             led = start.copy()
             for t, lv in lv_of.items(): led.raise_to(t, lv)
             levelling = (FightLevels(led, {f: t for t, f in forms.items()}, avail,
-                                     stage, (at, floor, who) if at else None)
+                                     stage, (at, floor, who) if at else None, teaching)
                          if stage != TAC.LEAGUE_STAGE else None)
             res = S.solve_section(
                 stage, encs, starter, avail, tm_value,
@@ -786,7 +789,7 @@ def solve_core_run(starter, targets, avail, tm_value=None):
             cost = res["turns"] + sum(b["turns"] for b in res.get("training", []))
             held = {k: set(v) for k, v in S.HM_HELD.items()}
             return ((res["unanswered"], round(cost, 1)), res, held, lv_of, specialists,
-                    res.pop("_walk", None), led, (floor, specialists, at, who))
+                    res.pop("_walk", None), led, (floor, specialists, at, who, teaching))
 
         def spared(t):
             """The attempt `t` again without the grinds of the lines it then never sends
@@ -794,7 +797,7 @@ def solve_core_run(starter, targets, avail, tm_value=None):
             has its grind wait for the first fight that needs it. A line left at its own
             level can only take less of the experience and the fights, so whoever is
             raised is asked again until everyone raised fights."""
-            floor, specialists, at, _who = t[7]
+            floor, specialists, at, _who, teaching = t[7]
             while True:
                 res, lv_of, walk = t[1], t[3], t[5]
                 line = {f: x for x, lv in lv_of.items() for f in chain(x)}
@@ -804,7 +807,7 @@ def solve_core_run(starter, targets, avail, tm_value=None):
                 up = ({line[b["species"]] for b in walk.bills} if at
                       else {x for x, lv in lv_of.items() if lv > own[x]})
                 if up <= fights: return t
-                t = attempt(floor, specialists, at=at, who=up & fights)
+                t = attempt(floor, specialists, at=at, who=up & fights, teaching=teaching)
 
         def league_tries():
             """The League's attempts, ending at the level the replays accept
@@ -853,6 +856,17 @@ def solve_core_run(starter, targets, avail, tm_value=None):
         tries = league_tries() if by_replay else [attempt(0, False)]
         if tries[0][0][0] and not by_replay:
             tries.append(attempt(0, True))
+            # The hits the switches bring can be what loses it: the strong ones alone.
+            tries.append(attempt(0, False, teaching=False))
+            # A few levels on one that is already strong cost less than bringing the ones
+            # far behind up to it.
+            if tries[-1][0][0]:
+                for t in sorted(own, key=lambda t: (-own[t], targets.index(t)))[:LEADERS_RAISED]:
+                    for floor in range(own[t] + 1, own[t] + RAISE_MAX + 1):
+                        one = attempt(floor, False, who={t})
+                        if one[0][1] >= min((x[0][1] for x in tries if not x[0][0]), default=math.inf): break
+                        tries.append(one)
+                        if not one[0][0]: break
             # Grind at the fight the six first lose, from the levels they reach it
             # at: the fights before it were won without, and the XP they paid has
             # already covered part of the gap.
@@ -881,8 +895,8 @@ def solve_core_run(starter, targets, avail, tm_value=None):
             if by_replay:
                 needs = bool(below)       # its level is the replays' own: be at it
             else:
-                floor, specialists, at, who = how
-                without = attempt(floor, specialists, at=at, who=who, start=lean)
+                floor, specialists, at, who, teaching = how
+                without = attempt(floor, specialists, at=at, who=who, start=lean, teaching=teaching)
                 needs = without[0][0] > key[0]
                 # nobody starts a level lower, but one levels up too late on the way
                 if needs and not below:
