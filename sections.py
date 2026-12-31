@@ -2803,6 +2803,7 @@ def run_section(team, battles, badges, heal_after_idx, tm_value=None,
         if walk is not None and enc["kind"] != "wild":
             log[-1]["levels"] = walk.leave(enc, entries, have, failed)
             if walk.use.now: log[-1]["bagUse"] = walk.use.now
+            if walk.shared: log[-1]["expShare"] = walk.shared
         if enc["kind"] == "elite4" and bi not in heal_after_idx:
             # Between League members you may use the bag (Revives, Full Restores)
             # before walking into the next room, so every member is fought at full

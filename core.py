@@ -408,11 +408,12 @@ def _species_by_name(name):
         _NAME_TO_SP = {v["name"]: k for k, v in E.SPECIES.items()}
     return _NAME_TO_SP.get(name)
 
-def battle_shares(steps, kind, core_species, avail):
+def battle_shares(steps, kind, core_species, avail, holder=None):
     """{core species: the XP it gained} in one battle, from its log steps. A foe's steps
     run until its HP reaches 0; everyone sent in against it shares the KO (integer
     split, then the trainer and traded multipliers, as the battle script does:
-    Cmd_getexp, src/battle_script_commands.c). One that was not sent in gets none."""
+    Cmd_getexp, src/battle_script_commands.c). One that was not sent in gets none, but for
+    the Exp. Share's `holder`, who gets half of the KO and leaves the other half to them."""
     T = _exp()
     got = {}
     bonus = TRAINER_BONUS if kind not in ("wild", "scripted") else 1.0
@@ -431,12 +432,22 @@ def battle_shares(steps, kind, core_species, avail):
             if foe:
                 base = T.exp_on_ko(E.SPECIES[foe]["expYield"], st["lvl"])
                 who = [b for b in dict.fromkeys(by) if b]
-                share = base // max(1, len(who))
+                if holder: got[holder] = got.get(holder, 0.0) + max(1, base // 2) * bonus * TC.exp_factor(holder, avail)
+                share = (base // 2 if holder else base) // max(1, len(who))
                 for b in who:
                     if b in core_species:
                         got[b] = got.get(b, 0.0) + share * bonus * TC.exp_factor(b, avail)
             by = []
     return got
+
+_SHARE_STAGE = None
+def exp_share_stage():
+    """The section whose walk picks up the Exp. Share (tour.HELD_BACK); it is worn from the next on."""
+    global _SHARE_STAGE
+    if _SHARE_STAGE is None:
+        _SHARE_STAGE = next((st["stage"] for st in S._route_stages() for s in st["steps"]
+                             if "Exp. Share" in str(s.get("what"))), math.inf)
+    return _SHARE_STAGE
 
 def battle_xp(steps, kind, core_species, avail):
     """All the XP the core members gained in one battle (battle_shares, summed)."""
@@ -480,6 +491,7 @@ class FightLevels:
     def __init__(self, ledger, lines, avail, stage, raise_at=None, teaching=True, bag=None):
         self.teaching = teaching      # may a weaker member go out first for the experience?
         self.bag = bag or FB.Bag()    # what is in the bag as the section starts
+        self.has_share = stage > exp_share_stage()
         self.ledger, self.lines = ledger, dict(lines)
         self.avail, self.stage, self.raise_at = avail, stage, raise_at
         self.badges = O.badges_for(stage)
@@ -517,6 +529,7 @@ class _Walk:
         self.bills, self.failed_at, self._in = [], None, None
         self.learnt = {}     # species -> {move: (where from, PP used, PP left)}
         self.use = FB.Use(plan.bag, plan.stage)
+        self.holder = None   # who has the Exp. Share
 
     def _level_up(self, m, line, lv):
         """`m` reaches `lv`: the new level's stats, and a level-up move where a
@@ -565,6 +578,10 @@ class _Walk:
             lv = self.ledger.level(t)
             if lv > m.level: self._level_up(m, t, lv)
         self._in = ({m.name: m.level for m, _t in here}, failed)
+        # The Exp. Share stays on one Pokemon for the section, the one furthest behind,
+        # and moves only if that one is down: nobody with 0 HP earns (Cmd_getexp)
+        up = [(self.ledger.exp[t], m.species) for m, t in here if m.alive()]
+        if p.has_share and up and self.holder not in {sp for _x, sp in up}: self.holder = min(up)[1]
 
     def choose(self, have, opp, plan, entries, fresh, plan_for, active):
         """How one foe is taken: (who leads for the experience or None, the plan, turns spent
@@ -602,7 +619,7 @@ class _Walk:
         p, here = self.plan, self._here(have)
         if not p.teaching: return None, plan
         base = E.SPECIES[opp["species"]]["expYield"]
-        ko = _exp().exp_on_ko(base, opp["level"]) * TRAINER_BONUS
+        ko = _exp().exp_on_ko(base, opp["level"]) * TRAINER_BONUS / (2 if self.holder else 1)
         fighters = {seg[0] for seg in plan}
         lead = max((m.level for m in fighters), default=0)
         cost = sum(seg[3] for seg in plan)
@@ -627,7 +644,9 @@ class _Walk:
         -> the levels they went in at, for the log."""
         levels, was = self._in
         if failed > was and self.failed_at is None: self.failed_at = enc["id"]
-        for sp, xp in battle_shares(entries, enc["kind"], self.plan.lines, self.plan.avail).items():
+        holder = next((m.species for m in have if m.species == self.holder and m.alive()), None)
+        self.shared = holder
+        for sp, xp in battle_shares(entries, enc["kind"], self.plan.lines, self.plan.avail, holder).items():
             self.ledger.earn(self.plan.lines[sp], xp)
         return levels
 
@@ -837,7 +856,8 @@ def solve_core_run(starter, targets, avail, tm_value=None):
                 skip_hms=frozenset() if fly_ok else frozenset({"MOVE_FLY"}),
                 member_levels={f: lv_of[t] for t, f in forms.items()},
                 replay_seed=replay_seed, idle_share=idle_share, levelling=levelling)
-            cost = res["turns"] + sum(b["turns"] for b in res.get("training", []))
+            # a grind at its real time, as the experience that saves one is priced (catch_up)
+            cost = res["turns"] + sum(b["sec"] for b in res.get("training", [])) / _exp().SEC_PER_TURN
             walked = res.get("_walk")
             if walked:
                 # what it takes from the bag, whoever falls or fights on too low, and the
