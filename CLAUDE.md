@@ -113,9 +113,10 @@ JSON in `data/`. `tour.py` runs before `sections.py`, so `sections.py` may read 
   picks one (app `approach` = `"max"` or `"core:"` plus the six's names, never its position; synced as an opaque string). A core is seated in every section once held (`solve_section(core=…)` — never pruned,
   swapped, or evicted for an HM carrier; it gives up a move instead). Its levels come from
   `core.CoreLedger` (XP actually earned: a trainer's Pokémon pays whoever was sent out against it,
-  `core.battle_shares`, with half to the Exp. Share's holder; the walk's wild battles,
-  to their lead, `core.wild_xp`; and the partner's half of each lead-and-switch evolution grind,
-  `core.dex_grinds`), not the curve; a
+  `core.battle_shares`, with half to the Exp. Share's holder; and the partner's half of each lead-and-switch evolution
+  grind, `core.dex_grinds`), not the curve. The guide runs from every wild battle of a walk
+  (`flee.py`: who goes in front is who loses least running, `sections.flee_loss`), so none pays
+  experience: wild Pokémon are fought only in a grind the plan asks for, or where an ability holds the lead there. A
   section the six can't clear at that level gets the cheaper of a specialist or a grind, and
   nothing else. On the route the levels rise fight by fight (`core.FightLevels`, set as
   `sections.LEVELLING` for one solve): each trainer's XP is in before the next fight, a level-up

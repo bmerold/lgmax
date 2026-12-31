@@ -15,8 +15,10 @@ heal. This plays the run's own fights again TRIALS times with real rolls, in rou
     alone scores a move down only where it can't work, so each move that can is as likely;
     TRY_TO_FAINT also scores down every hit but the strongest (data/battle_ai_scripts.s);
   - the wild battles of the walk (the section's wildPlan: who leads, how many, what
-    against). A wild Pokémon picks any of its moves (OpponentHandleChooseMove,
-    src/battle_controller_opponent.c). The others met on a hunt are run from;
+    against), and the lead runs from each (flee.py): a wild Pokémon gets a turn for every try
+    that fails, with any of its moves (OpponentHandleChooseMove,
+    src/battle_controller_opponent.c), and one that holds the lead there is fought. The
+    others met on a hunt are run from;
   - the shorter catches, with the Pokémon the catch line keeps in front. The long ones
     (balls.LONG) have their own words on the page, and are not counted.
 
@@ -41,6 +43,7 @@ import collections, functools, math, os, random, re
 import abilities as A
 import constraints as C
 import engine as E
+import flee
 import trainer_items as TI
 
 TRIALS = 300
@@ -204,8 +207,11 @@ def _touch(move, foe, mon):
 
 # (root, max HP, our move's (hits, accuracy), sure KO's least damage, foe HP from, to, moves
 #  first, comes in on a hit, foe's choices, its top roll, its average, touch, sent to fall
-# on purpose, how fast it wakes, how much of its turns a wild one with a status acts in)
-Duel = collections.namedtuple("Duel", "root max ours least hp to first late acts top avg touch falls early acting")
+# on purpose, how fast it wakes, how much of its turns a wild one with a status acts in, and for
+# one that is run from: the chance of each try, how often it can't be run from, how often a
+# turn of its own ends the running)
+Duel = collections.namedtuple("Duel", "root max ours least hp to first late acts top avg touch falls early acting run held traps",
+                              defaults=((), 0.0, 0.0))
 
 
 def _duel(root, mon, foe, move, acts, badges, hp=None, to=0, late=False, falls=False):
@@ -271,10 +277,11 @@ def script(route, run, hand, states):
             level = next((r["levels"][t["name"]] for r in reversed(rows) if t["name"] in (r.get("levels") or {})), t["level"])
             mon, met = O.player_mon(t["species"], level), []
             for r in w["rows"]:
-                if not r.get("by"): continue
                 foe = E.make_mon(r["species"], r["level"])
-                d = _duel(C.line_root(t["species"]), mon, foe, _MOVE[r["by"]], _wild_acts(foe, mon, badges), badges)
-                if d: met.append((r["share"], d))
+                acts = _wild_acts(foe, mon, badges)
+                d = _duel(C.line_root(t["species"]), mon, foe, _MOVE[r["by"]], acts, badges) if r.get("by") else \
+                    Duel(C.line_root(t["species"]), mon["stats"]["hp"], None, 0, foe["stats"]["hp"], 0, False, False, *acts, None, False, 1, 1.0)
+                if d: met.append((r["share"], d._replace(run=tuple(flee.tries(mon, foe)), held=flee.held(mon, r["species"]), traps=flee.traps(mon, foe))))
             if met: lead[w["map"]] = (w["battles"] / walked[w["map"]], met)
         fought, fights = 0, sum(s["kind"] == "trainer" for s in st["steps"])
         for i, s in enumerate(st["steps"]):
@@ -381,6 +388,27 @@ class _Trial:
         if status and hp > 0 and (chance >= 1 or rng.random() < chance): self.give(rng, d.root, status, d.early)
         return hp
 
+    def flee(self, rng, d):
+        """One wild Pokémon run from: it moves after each try that fails."""
+        if d.held and rng.random() < d.held: return self.duel(rng, d)
+        lost, healed = self.lost.get(d.root, 0), 0
+        if lost is None or lost >= d.max: return           # down since the last heal
+        hp, tries = d.max - lost, iter(d.run)
+        while hp > 0:
+            chip = max(1, d.max // 8) if self.status.get(d.root, (None,))[0] in ("poison", "burn") else 0
+            # as in `duel`: a Potion where the next hit could knock it out, and it isn't sure to be away first
+            sure = len(d.run) == 1
+            if not sure and hp <= d.top + chip and hp < d.max and healed < MAX_HEALS and (got := self.potion(d, hp, chip)):
+                hp += got; healed += 1
+            elif rng.random() < next(tries, 1.0): break
+            hp = self.foe_acts(rng, d, hp)
+            if hp > 0 and self.status.get(d.root, (None,))[0] in ("poison", "burn"): hp -= max(1, d.max // 8)
+            if hp > 0 and d.traps and rng.random() < d.traps:
+                self.lost[d.root] = d.max - hp
+                return self.duel(rng, d)
+        if hp <= 0: self.fell += 1; self.lost[d.root] = None; self.status.pop(d.root, None)
+        else: self.lost[d.root] = d.max - hp
+
     def duel(self, rng, d, turns=None):
         """One foe. `turns`: a catch: nobody hits it, it is thrown at for that long, and
         one that no Potion helps is switched out, not left to fall."""
@@ -450,7 +478,7 @@ class _Trial:
                 for share, d in met:
                     r -= share
                     if r <= 0: break
-                self.duel(rng, d); self.mend(e, tops, root, later)
+                self.flee(rng, d); self.mend(e, tops, root, later)
         for root, (s, _) in list(self.status.items()):     # not cured, or nothing to cure it with
             if s != "poison" or self.lost.get(root, 0) is None: continue
             self.lost[root] = self.lost.get(root, 0) + e["steps"] // POISON_STEPS

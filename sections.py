@@ -34,6 +34,7 @@ import tactics as TAC
 import route_order as R
 import training_cost as TC
 import field_bag as FB
+import flee
 import pc_walk as PW
 
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
@@ -1807,10 +1808,22 @@ def walking(m):
     w.unboost(); w.moves = [mv for mv in m.moves if not self_ko(mv)]
     return w
 
+def flee_loss(m, dist, badges):
+    """The share of its HP a Pokémon loses, on average, running from one wild battle of a map:
+    a hit for each try that fails, and the whole fight against one that holds it there."""
+    lost = 0.0
+    for foe, share in dist:
+        held, turns = flee.held(m.mon, foe["species"]), flee.fails(m.mon, foe)
+        lost += share * (1 - held) * turns * threat(foe, m.mon, badges)["avg"]
+        held += (1 - held) * min(1.0, turns * flee.traps(m.mon, foe))
+        if held:
+            turns, dmg = lead_cost(m, [(foe, 1.0)], badges)
+            lost += share * held * (dmg if turns < LEAD_PENALTY else m.mon["stats"]["hp"])
+    return lost / m.mon["stats"]["hp"]
+
 def wild_plan(team, stage, badges, avail):
-    """For each map the section walks, the point Pokémon and how it answers
-    each wild species in the grass: the move, expected turns, and damage.
-    This is what the POINT lead actually does while you walk."""
+    """For each map the section walks, who goes in front, to run from every wild Pokémon
+    (flee.py), and how it answers each if it has to: the move, expected turns, and damage."""
     plans, team = [], [walking(m) for m in team]
     for m in WILD_LOAD.get(str(stage), []):
         specs = [sp for sp in m.get("species", []) if sp["species"] in E.SPECIES]
@@ -1823,7 +1836,7 @@ def wild_plan(team, stage, badges, avail):
         # `team` is as the section leaves it. Where only a latecomer still stands, one that
         # went down later on led this walk
         lead = min([mm for mm in held if mm.alive()] or (held if any(mm.alive() for mm in team) else []),
-                   key=lambda mm: lead_cost(mm, dist, badges), default=None)
+                   key=lambda mm: (round(flee_loss(mm, dist, badges), 3), lead_cost(mm, dist, badges)), default=None)
         if lead is None: continue
         rows = []
         for (mon, share), sp in zip(dist, specs):
@@ -1838,35 +1851,12 @@ def wild_plan(team, stage, badges, avail):
                 "hp": mon["stats"]["hp"],
                 "faster": bool(faster) if pr else False,
                 "walled": pr is None,
+                "run": round(flee.tries(lead.mon, mon)[0], 3), "held": flee.held(lead.mon, sp["species"]),
             })
         rows.sort(key=lambda r: -r["share"])
         plans.append({"map": m["map"], "lead": E.SPECIES[lead.species]["name"],
                       "battles": round(m["battles"], 1), "rows": rows})
     return plans
-
-def pick_lead(team, enc, badges, leads):
-    """Who is walking the route. Chosen once per map against the whole weighted
-    encounter table -- not per battle, because you do not get to see what the
-    grass sends before you send yours. Kept until it faints or runs dry."""
-    dist = enc.get("_dist") or [(o, 1.0) for o in enc["_mons"]]
-    g = enc.get("group") or enc["location"]
-    cur = leads.get(g)
-    if cur is not None and cur.alive():
-        t, d = lead_cost(cur, dist, badges)
-        # keep walking with it while it can still answer the table and take a
-        # couple more average encounters; you rotate the lead when it gets low
-        # or runs out of PP, not after every fight
-        if t < LEAD_PENALTY and d * 2.0 < cur.hp:
-            return cur
-    best, bestkey = None, None
-    for m in team:
-        if not m.alive(): continue
-        t, d = lead_cost(m, dist, badges)
-        key = (round(t, 4), round(d, 3), E.SPECIES[m.species]["name"])
-        if bestkey is None or key < bestkey:
-            best, bestkey = m, key
-    if best is not None: leads[g] = best
-    return best
 
 HANDOVER_FLOOR = 3.0   # a handover costs a switch turn plus a finishing turn,
                        # so it cannot beat a solo that is already this quick
@@ -2554,8 +2544,6 @@ def run_section(team, battles, badges, heal_after_idx, tm_value=None,
     kit = (TAC.Kit(_league_stock()) if any(b.get("kind") in LEAGUE_KINDS for b in battles)
            else None)
     wild_turns = 0.0
-    wild_led = collections.Counter()   # species -> wild battles it walked point for
-    leads = {}          # map -> the Pokemon you are walking around with
     # A "leg" is the stretch between two full heals. Cumulative counters are
     # snapshotted at every heal so the section can be reported leg by leg.
     marks = []
@@ -2580,12 +2568,12 @@ def run_section(team, battles, badges, heal_after_idx, tm_value=None,
         if MOVE_JOIN:
             MOVE_LOCKED.clear()
             MOVE_LOCKED.update(mv for mv, j in MOVE_JOIN.items() if j > trainers_seen)
-        if enc.get("catchOnly"):
-            # The Safari Zone: you throw Safari Balls, you never battle, so this
-            # encounter costs no turns, no PP and no HP. It stays in the section only
-            # so the walk-through still fields an HM-carrying party; it isn't fought.
+        if enc["kind"] == "wild":
+            # Run from (flee.py), or in the Safari Zone thrown at: no turns, no PP, no
+            # experience. It stays in a section without a trainer only so the walk-through
+            # still fields a party, with its HM carriers; it isn't fought.
             log.append({"enc": enc["name"], "id": enc["id"], "kind": enc["kind"],
-                        "location": enc["location"], "steps": [], "catchOnly": True,
+                        "location": enc["location"], "steps": [], "catchOnly": bool(enc.get("catchOnly")),
                         "group": enc.get("group")})
             if bi in heal_after_idx:
                 why = (heal_after_idx[bi] if isinstance(heal_after_idx, dict) else True)
@@ -2594,40 +2582,32 @@ def run_section(team, battles, badges, heal_after_idx, tm_value=None,
                 log[-1]["healedAfter"] = why
             continue
         before_it = trainers_seen       # the trainers fought before this one
-        if enc["kind"] == "wild":
-            # You cannot pick your lead against something you have not seen yet.
-            # One Pokemon walks the route and meets whatever the grass sends;
-            # anything else has to be switched in at the usual price.
-            active = pick_lead(have, enc, badges, leads)
-            if active is not None: wild_led[active.species] += 1
-        else:
-            active = None          # party order is free to set before a trainer
-            # the ghost Marowak is no trainer, and JOIN_AT doesn't count it either
-            trainers_seen += enc["kind"] != "scripted"
-            # between fights, not inside them: the levels the last fights' experience
-            # reached are the ones this fight is planned and fought at
-            if walk is not None:
-                walk.enter(enc, have, failed)
-                walk.use.battle(team, before_it)
+        active = None              # party order is free to set before a trainer
+        # the ghost Marowak is no trainer, and JOIN_AT doesn't count it either
+        trainers_seen += enc["kind"] != "scripted"
+        # between fights, not inside them: the levels the last fights' experience
+        # reached are the ones this fight is planned and fought at
+        if walk is not None:
+            walk.enter(enc, have, failed)
+            walk.use.battle(team, before_it)
         entries, failed_before = [], failed
         league = kit is not None and enc["kind"] in LEAGUE_KINDS
         for m in team: m.unboost()          # stat stages never outlive a battle
         # The trainer's bag (src/data/trainers.h .items): only trainers use items
         # (AI_TrySwitchOrUseItem checks BATTLE_TYPE_TRAINER), and the bag is per
         # battle -- it does not carry from one Elite Four member to the next.
-        slots = (TI.new_slots(enc.get("items") or [])
-                 if enc["kind"] != "wild" else [])
+        slots = TI.new_slots(enc.get("items") or [])
         n_opp = len(enc["_mons"])
         for oi, opp in enumerate(enc["_mons"]):
             # Gen 3's default battle style is SHIFT: when a trainer's Pokemon
             # goes down, the game offers a free switch before the next one
             # comes out. So against a trainer, every opponent gets a free
             # choice of who fights it -- only mid-fight handovers pay the
-            # switch tax. Wild leads still carry over unpriced choices.
+            # switch tax.
             # the mon still on the field from the last foe: under SHIFT you may keep
             # it in, and its stat stages stay with it; everyone else is benched
             field = active
-            if enc["kind"] != "wild" and oi > 0:
+            if oi > 0:
                 active = None
             for m in team:
                 if m is not field: m.unboost()
@@ -2651,7 +2631,7 @@ def run_section(team, battles, badges, heal_after_idx, tm_value=None,
                                tac=(kit, enc["_mons"][oi + 1:]) if league else None)
                 # one that needs the levels may go out first for a share of the XP
                 pupil = None
-                if walk is not None and enc["kind"] not in ("wild", "scripted"):
+                if walk is not None and enc["kind"] != "scripted":
                     pupil, plan, waited = walk.choose(
                         have, opp, plan, entries, replans == 1, lambda who, lead: plan_vs(
                             who, opp, badges, lead, terrain,
@@ -2742,7 +2722,6 @@ def run_section(team, battles, badges, heal_after_idx, tm_value=None,
                     else:
                         active = m
                     total_turns += turns_used
-                    if enc["kind"] == "wild": wild_turns += turns_used
                     if (done and tm_value is not None and p["move"] in SCARCE
                             and scarce_spend(p["move"], stage)):
                         a = alt_turns(m, opp, badges, p["move"])
@@ -2803,7 +2782,7 @@ def run_section(team, battles, badges, heal_after_idx, tm_value=None,
                     "location": enc["location"], "steps": entries,
                     "group": enc.get("group"), "bag": len(slots)})
         if drew and kit is not None: log[-1]["draw"] = True
-        if walk is not None and enc["kind"] != "wild":
+        if walk is not None:
             log[-1]["levels"] = walk.leave(enc, entries, have, failed)
             if walk.use.now: log[-1]["bagUse"] = walk.use.now
             if walk.shared: log[-1]["expShare"] = walk.shared
@@ -2829,7 +2808,6 @@ def run_section(team, battles, badges, heal_after_idx, tm_value=None,
     if walk is not None: walk.close(team)
     hp_lost = sum(1.0 - (max(0.0, m.hp) / m.maxhp) for m in team) / max(1, len(team))
     return {"turns": total_turns, "wildTurns": wild_turns, "hpLost": hp_lost,
-            "wildLed": dict(wild_led),
 
             "faints": faints, "failed": failed, "log": log, "legMarks": marks,
             "itemUses": item_uses, "walk": walk,
@@ -3978,8 +3956,6 @@ def _solve_section(stage, encs, starter, avail, tm_value=None, carry=None, moon_
         "battles": len(trainer_battles),
         "noBattles": not trainer_battles,
         "wildBattles": len(wild_only),
-        "wildLead": (E.SPECIES[max(final["wildLed"], key=final["wildLed"].get)]["name"]
-                     if final.get("wildLed") else None),
         "wildPlan": wild_plan(final["team"], stage, badges, avail),
         "dexEvos": dex_evolutions(avail).get(stage, []),
         "wildTurns": round(final.get("wildTurns", 0.0), 1),

@@ -404,42 +404,6 @@ for starter, per_stage in raw["sections"].items():
 check("every Pokemon in a battle log is on that section's team",
       not strangers, str(strangers[:4]))
 
-# A wild route is walked by a LEAD chosen blind against the whole encounter
-# table (pick_lead), not cherry-picked per species. A blind lead usually takes
-# most of a map's battles, but on a long batch it can deplete and rotate to a
-# backup -- legitimately, without being a per-species cherry-pick. The two are
-# distinguishable: cherry-picking answers each wild species with its one best
-# counter, so a species never gets two leads; depletion-rotation keeps the same
-# grass spawning while the lead changes, so a species IS answered by more than
-# one mon. So flag scatter (no mon >=50%) only when NO species was shared across
-# leads -- a clean per-species partition, the cherry-pick fingerprint.
-scatter = []
-for starter, per_stage in raw["sections"].items():
-    for st, sec in per_stage.items():
-        if not sec: continue
-        # Aggregate a map's wild battles across ALL its log entries before judging.
-        # A long map is split into several batches (a heal or a second pass cuts the
-        # log), and a lead that cleared the first batch is depleted for the next, so
-        # a backup takes its stragglers -- legitimate depletion-rotation. Judged one
-        # batch at a time that looks like a clean per-species cherry-pick; judged over
-        # the whole walk the depleted species shows up under two leads, which is the
-        # rotation fingerprint the guard means to allow.
-        by_enc = collections.defaultdict(lambda: (collections.Counter(),
-                                                   collections.defaultdict(set)))
-        for l in sec["log"]:
-            if l["kind"] != "wild": continue
-            tally, leads_per_opp = by_enc[l["enc"]]
-            for s in l["steps"]:
-                tally[s.get("by")] += s.get("n", 1)
-                leads_per_opp[s.get("opp")].add(s.get("by"))
-        for enc, (tally, leads_per_opp) in by_enc.items():
-            tot = sum(tally.values())
-            rotated = any(len(v) > 1 for v in leads_per_opp.values())
-            if tot >= 6 and tally.most_common(1)[0][1] < 0.5 * tot and not rotated:
-                scatter.append((starter, int(st), enc, dict(tally)))
-check("wild routes are walked by a lead, not cherry-picked per encounter",
-      not scatter, str(scatter[:2]))
-
 # The encounter odds are the game's (src/wild_encounter.c): GetMapBaseEncounterCooldown
 # gives 8 - rate/10 steps (Route 1, rate 21: 6), and the first grass step after a map
 # load gets past the 5% cooldown, the 60% tile-change gate and the 21% roll.
@@ -3988,9 +3952,8 @@ check("the partner a grind plan switches to is in hand then, at that level, know
 # A core six's experience between sections. Its levels once came from trainers alone, and a
 # player who followed the guide's own evolution grinds went into Mt. Moon four levels above
 # them (issue #228). Recounted here from the page's rows and the ROM's yields: a section starts
-# with what the last one's fights left (the fight-by-fight replay above), and what the wild
-# battles of that section's walk paid their lead, and half of each lead-and-switch fight of
-# this section's evolution grinds (Cmd_getexp, src/battle_script_commands.c: yield * level / 7,
+# with what the last one's fights left (the fight-by-fight replay above), and half of each
+# lead-and-switch fight of this section's evolution grinds (Cmd_getexp, src/battle_script_commands.c: yield * level / 7,
 # split between the ones sent out, a traded one's half as much again).
 def _pays(sp, level, share): return max(1, E.SPECIES[sp]["expYield"] * level // 7 // share)
 _wild_pays = {}
@@ -3999,7 +3962,7 @@ for _n in json.load(open(f"{OUT}/encounters.json")):
         _wild_pays[_n.get("location") or _n.get("name"), _n.get("method")] = sum(
             _s["chance"] / 100 * _pays(_s["species"], round((_s["minLevel"] + _s["maxLevel"]) / 2), 2)
             for _s in _n.get("wildMons") or [] if _s.get("chance") and _s["species"] in E.SPECIES)
-_xp_wrong, _xp_halves, _xp_walks = [], 0, 0
+_xp_wrong, _xp_halves = [], 0
 for _sk, _team in CORE_TEAMS.items():
     _line = {C.line_root(t): t for t in _team}
     _order = [C.line_root(t) for t in _team]
@@ -4039,15 +4002,29 @@ for _sk, _team in CORE_TEAMS.items():
             for _sp, _xp in _K.fight_xp(l, {t["species"] for t in _sec["team"] if t["name"] in _here}, _gp_av).items():
                 led.earn(C.line_root(_sp), _xp)
         _end = dict(led.exp)
-        for w in _sec.get("wildPlan", []):
-            r = C.line_root(_gp_sp[w["lead"]])
-            if r not in _end or w["map"].startswith("SafariZone"): continue    # Safari Balls, no battle
-            _xp_walks += 1
-            _end[r] += w["battles"] * TC.exp_factor(_gp_sp[w["lead"]], _gp_av) * sum(
-                q["share"] * _pays(q["species"], q["level"], 1) for q in w["rows"] if not q["walled"])
-check("a core six starts each section with the experience of its fights, the walk's wild battles and its half of the evolution grinds",
-      not _xp_wrong and (not _core_built or (_xp_halves > 0 and _xp_walks > 0)),
-      f"{_xp_halves} halves, {_xp_walks} walks, {len(_xp_wrong)}: {_xp_wrong[:4]}")
+check("a core six starts each section with the experience of its fights and its half of the evolution grinds, and none from the walk's wild battles",
+      not _xp_wrong and (not _core_built or _xp_halves > 0), f"{_xp_halves} halves, {len(_xp_wrong)}: {_xp_wrong[:4]}")
+# The guide runs from every wild battle: none is in a section's log, and the page's chance to get
+# away is the ROM's, recounted here (TryRunFromBattle, src/battle_main.c: Speed * 128 / its Speed
+# against Random() & 0xFF; sure for one as fast; IsRunningFromBattleImpossible's Arena Trap).
+_run_wrong, _run_rows, _run_held = [], 0, 0
+for run, per_stage in secs.items():
+    for stg, sec in per_stage.items():
+        if not sec: continue
+        if any(l["kind"] == "wild" and l["steps"] for l in sec["log"]) or sec.get("wildTurns"): _run_wrong.append((run, stg, "fights a wild battle"))
+        _lv = {t["name"]: (t["species"], t["level"]) for t in sec["team"]}
+        for w in sec.get("wildPlan", []):
+            _us = _O.player_mon(*_lv[w["lead"]])
+            for r in w["rows"]:
+                _it, _run_rows = E.make_mon(r["species"], r["level"]), _run_rows + 1
+                _a, _b = _us["stats"]["speed"], _it["stats"]["speed"]
+                if abs(r["run"] - (1 if _a >= _b or set(E.SPECIES[_us["species"]]["abilities"]) <= {"RUN_AWAY", "NONE", None} else min(1, _a * 128 // _b / 256))) > 0.001:
+                    _run_wrong.append((run, stg, w["lead"], r["species"], r["run"]))
+                _trap = "ARENA_TRAP" in E.SPECIES[r["species"]]["abilities"] and "FLYING" not in _us["types"] and _us["ability"] != "LEVITATE" and not set(E.SPECIES[_us["species"]]["abilities"]) <= {"RUN_AWAY", "NONE", None}
+                _run_held += _trap
+                if bool(r["held"]) < _trap: _run_wrong.append((run, stg, w["lead"], r["species"], "holds the lead there"))
+check("no wild battle of a walk is fought, and the chance to run from each is the game's",
+      _run_rows and not _run_wrong, f"{_run_rows} rows, {_run_held} that may hold the lead, {len(_run_wrong)}: {_run_wrong[:4]}")
 # An evolution grind is the player's to skip, so a section the six clear only with its
 # experience says so on the page, with the levels they would have without it.
 _short_bad = []

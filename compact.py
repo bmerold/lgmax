@@ -848,7 +848,6 @@ def main():
             rows[str(stage)] = {
                 "lv": sec["level"], "bg": sec["badges"], "b": sec["battles"],
                 "wb": sec.get("wildBattles", 0), "wt": sec.get("wildTurns", 0),
-                "wl": S(sec.get("wildLead")),
                 # Pokedex evolutions: [from, to, how, note, grindSeconds] -- the
                 # last is 0 when the run's parties already reach it
                 # (sections.price_dex_evos)
@@ -865,7 +864,9 @@ def main():
                 "wp": [[S(w["map"]), S(w["lead"]), w["battles"],
                         [[S(r["name"]), r["level"], r["share"], S(r["by"]),
                           r["turns"], r["dmg"], r["hp"],
-                          1 if r["faster"] else 0, 1 if r["walled"] else 0]
+                          1 if r["faster"] else 0, 1 if r["walled"] else 0,
+                          # to run from it: the first try's chance, the share that hold the lead there
+                          r["run"], r["held"]]
                          for r in w["rows"]]]
                        for w in sec.get("wildPlan", [])],
                 "om": sec["opposingMons"], "t": sec["turns"], "f": sec["faints"],

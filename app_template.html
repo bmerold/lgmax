@@ -2949,8 +2949,12 @@ function wildPlanHtml(d, onlyMap){
       const nm=str(r[0]), lv=r[1], share=r[2], by=str(r[3]), turns=r[4],
             dmg=r[5], hp=r[6], faster=r[7], walled=r[8], spr=SPRITES[nm];
       const pct = hp ? Math.min(100, dmg / hp * 100) : 0;
-      const ans = safari ? ""
-        : walled ? `<div class="ans"><span class="ans-mv bad">can't touch it — switch a partner in</span></div>`
+      const run = r[9], held = r[10];
+      const away = safari ? "" : `<div class="ans"><span class="ans-mv">${
+        run >= 1 ? "Run: always gets away" : `Run: ${Math.round(run * 100)}% on the first try, more on each after`}</span></div>`;
+      const holds = held ? `<div class="ans"><span class="ans-mv bad">${held < 1 ? "Some have" : "It has"} an ability that stops you running. If so:</span></div>` : "";
+      const ans = safari || !held ? ""
+        : walled ? `<div class="ans"><span class="ans-mv bad">it can't be hurt, fled or switched from: put somebody else in front here</span></div>`
         : `<div class="ans" title="${esc(by)} — ${dmg} of ${hp} HP per hit">
             <span class="ans-mv">${esc(by)}</span>
             <span class="ans-t">${turns}t${faster?" · fast":""}</span>
@@ -2958,11 +2962,11 @@ function wildPlanHtml(d, onlyMap){
       return `<div class="foe wild${safari?" catchonly":""}">
         <div class="foe-h">${spr?`<img src="data:image/png;base64,${spr}" alt="">`:""}
           <span class="foe-n">${esc(nm)}<span class="num"> L${lv} · ${Math.round(share*100)}%</span></span></div>
-        ${ans}</div>`;
+        ${away}${holds}${ans}</div>`;
     }).join("");
     const head = safari
       ? `<div class="wp-h"><b>${esc(prettyMap(mp))}</b> <span class="note">catch-only — Safari Balls, no battles</span></div>`
-      : `<div class="wp-h"><b>${esc(prettyMap(mp))}</b> <span class="note">point: <b>${esc(lead)}</b> · ~${battles} wild battles${
+      : `<div class="wp-h"><b>${esc(prettyMap(mp))}</b> <span class="note"><b>${esc(lead)}</b> in front · run from all ~${battles} wild battles${
           w[4] != null ? `. It is in the PC until ${stopNo(d, w[4])}, so let anyone lead on the way there` : ""}</span></div>`;
     return `<div class="wp-map">${head}<div class="foes">${cards}</div></div>`;
   }).join("");
@@ -2971,7 +2975,7 @@ function wildPlanCard(d){
   const inner = wildPlanHtml(d);
   if (!inner) return "";
   return `<section class="card"><div class="card-h"><h2>Wild encounters</h2>
-    <span class="note">what your point Pokémon uses on the grass while you walk — its PP is already spent in the section plan</span></div>
+    <span class="note">run from every wild Pokémon you aren't catching: the levels here don't count on their experience</span></div>
     <div class="wp-wrap">${inner}</div></section>`;
 }
 
@@ -3140,7 +3144,7 @@ function renderSecPanel(id, leg){
           ? first.map(t => `${esc(str(t[0]))} goes to Lv ${t[2]}`).join(", ") + " first" : `they grind to Lv ${d.lv} first`} (below).`
         : onWay
         ? `Their experience so far has the six at this level going in, and they gain more fight by fight. One fight on the way needs a grind first (below, and at that fight in Step by step).`
-        : `Their experience so far has the six at this level going in: the fights, the wild battles on the way, and their half of the Pokédex evolution grinds. No grinding is needed for them here. They level up fight by fight, from the fights they are sent into: Step by step shows the level expected at each one, and who to send out first for the experience.`}
+        : `Their experience so far has the six at this level going in: the trainers' fights and their half of the Pokédex evolution grinds. No grinding is needed for them here. They level up fight by fight, from the fights they are sent into: Step by step shows the level expected at each one, and who to send out first for the experience.`}
       ${spec.length ? ` A specialist joins for this section only: <b>${spec.map(n => esc(str(n))).join(", ")}</b>.` : ""}
       ${short.length ? ` <b>This section counts on the Pokédex evolution grinds so far.</b> They are optional, but ${short.some(([, low, lv]) => low < lv)
         ? `without their experience the six would be too low for it: ${
@@ -4144,7 +4148,7 @@ function logRow(l, fightNo, st){
     return `<div class="logrow walk">
       <div class="log-h"><span class="log-n">
         <span class="kdot" style="background:${KIND.wild.color}"></span>${esc(str(name))}</span>
-        <span class="log-l">${count} wild battle${count === 1 ? "" : "s"} on the way through</span></div>
+        <span class="log-l">~${count} wild Pokémon on the way through: ${/safari/i.test(str(name)) ? "Safari Balls, no battles" : "run from each"}</span></div>
       <div class="log-steps">${steps.map(s => {
         const opp = s[0], by = s[2], move = s[3], n = s[12] || 1;
         return `<span class="step"><b>${esc(str(opp))}</b>
@@ -4909,7 +4913,7 @@ function renderPlay(){
       // a heal stop: the evolve call-outs are shown at the section's end below
     }
     else if (node){
-      // walking a leg: what the point Pokémon uses on THIS map's grass, plus the
+      // walking a leg: who runs from THIS map's wild Pokémon, and how surely, plus the
       // catch odds when the stop is a catch
       const wpHere = node.map ? wildPlanHtml(ctx.d, node.map) : "";
       const catchHere = (node.stop && str(node.stop[0]) === "catch") ? wildBand(node.stop, ctx.d) : "";
@@ -5056,7 +5060,7 @@ function renderPlayTeam(ctx){
     const isPoint = role !== 2 && !isFight && ctx._wildLead && nm === ctx._wildLead;
     const tag = role === 1 || role === 3 ? `<span class="pt-tag">HM</span>`
               : isFight ? `<span class="pt-tag fightlead" title="opens this fight — answers the lead opponent">FIGHT</span>`
-              : isPoint ? `<button class="pt-tag lead" data-wildplan="1" title="walks point on ${esc(ctx._wildMap||"this map")} — meets its wild encounters; click for its moves">POINT ▸</button>` : "";
+              : isPoint ? `<button class="pt-tag lead" data-wildplan="1" title="walks point on ${esc(ctx._wildMap||"this map")} — runs from its wild Pokémon; click for how surely">POINT ▸</button>` : "";
     return `<span class="pt-mon${roleCls}" title="${esc(title)}">
       <span class="pt-left">
         ${spr ? `<img src="data:image/png;base64,${spr}" alt="${esc(nm)}">`

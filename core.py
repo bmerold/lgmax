@@ -17,8 +17,8 @@ This module:
                      section can't be cleared at the level the ledger reached;
   * dex_grinds    -- the Pokedex evolution grinds each section asks for (evo_grind.py),
                      made as the walk comes to them: whoever of the six is the partner
-                     earns half of every fight there. So do the walk's wild battles pay
-                     whoever leads them (wild_xp);
+                     earns half of every fight there. The walk's wild battles pay nobody:
+                     the guide runs from them (flee.py);
   * FightLevels   -- the ledger carried through a section fight by fight: each
                      trainer's XP is in before the next one, and a grind is asked
                      for at the fight that needs it, not at the section's start;
@@ -346,8 +346,7 @@ class CoreLedger:
     across the core and spread to the lowest-levelled first -- a player who leads
     with the laggard, or hands it the Exp. Share, moves XP exactly this way, and
     the pool is conserved. Experience the guide has one of them earn by name, as the
-    partner of an evolution grind or leading the wild battles of a walk, is that one's
-    alone (`earn`). A line joins at its obtain level."""
+    partner of an evolution grind, is that one's alone (`earn`). A line joins at its obtain level."""
     def __init__(self, targets):
         self.targets = list(targets)
         self.exp = {}            # target -> total experience
@@ -458,18 +457,6 @@ def fight_xp(l, species, avail):
 def battle_xp(steps, kind, core_species, avail):
     """All the XP the core members gained in one battle (battle_shares, summed)."""
     return sum(battle_shares(steps, kind, core_species, avail).values())
-
-def wild_xp(plan, avail):
-    """{lead's name: the experience the wild battles of one map pay it} from a section's
-    `wildPlan` row: the battles the walk meets, over the map's own slots, less the ones the
-    lead has no answer to. The guide's walk leads with it, so it is sent out alone
-    (Cmd_getexp, src/battle_script_commands.c). None in the Safari Zone, where nothing is
-    fought."""
-    if S._catch_only_map(plan["map"]): return {}
-    lead = _species_by_name(plan["lead"])
-    each = sum(r["share"] * _exp().exp_on_ko(E.SPECIES[r["species"]]["expYield"], r["level"])
-               for r in plan["rows"] if not r["walled"])
-    return {plan["lead"]: plan["battles"] * each * TC.exp_factor(lead, avail)}
 
 def earned_xp(res, core_species, avail):
     """Trainer XP the core members of a solved section gained (battle_xp, summed)."""
@@ -1101,14 +1088,6 @@ def solve_core_run(starter, targets, avail, tm_value=None):
             ledger.credit(earned_xp(res, core_sp, avail))
         if without is None or needs: lean = ledger
         else: lean = without[5].ledger if without[5] else without[6]
-        # The wild battles of the walk: where in the section each comes isn't known, so
-        # they count from the next one on
-        for w in res.get("wildPlan", []):
-            for name, xp in wild_xp(w, avail).items():
-                t = next((t for t in targets if C.line_root(t) == C.line_root(_species_by_name(name))), None)
-                if t not in ledger.exp: continue
-                ledger.earn(t, xp)
-                if lean is not ledger: lean.earn(t, xp)
         res["approach"]["levelAfter"] = max(ledger.level(t) for t in targets
                                             if ledger.level(t) is not None)
         for t in targets:
