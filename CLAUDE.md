@@ -339,7 +339,8 @@ JSON in `data/`. `tour.py` runs before `sections.py`, so `sections.py` may read 
   scripts that set or clear their hide flag; what no stop's own script does is in `BY_STORY`, who only
   comes in for a scene in `SCENES`, and who a map's script stands elsewhere in `MOVED`, each with its
   source. A stop is named `[stage, name, map, x, y]` as in the stop rows, so renaming one needs a rebuild
-  of the maps too. The page leaves out whoever is at a pin of the leg (`peopleOn`), and draws a red
+  of the maps too. The page draws whoever is at a pin of the leg with the pin,
+  while they are there (`peopleOn`'s `others` and `gone`), and draws a red
   arrow from each trainer's place to where `up` says they stop (`svgApproach`).
 - **Game Corner TMs are a store** (`tms.GAME_CORNER_STORE`): the prize room sets no flag, so
   Thunderbolt, Ice Beam, Flamethrower, Shadow Ball and Iron Tail are unlimited from Celadon;

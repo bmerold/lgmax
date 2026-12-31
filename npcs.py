@@ -117,20 +117,22 @@ SCENES = {
     "FLAG_HIDE_CREDITS_OAK": "the credits", "FLAG_HIDE_CREDITS_RIVAL": "the credits",
     "FLAG_HIDE_POSTGAME_GOSSIPERS": "after the League (EventScript_SetDefeatedEliteFourFlagsVars)",
     "FLAG_HIDE_RESORT_GORGEOUS_SELPHY": "after the League, once found in Lost Cave",
+    "FLAG_HIDE_TWO_ISLAND_WOMAN": "comes to the shop only if its clerk was spoken to before Lostelle is found "
+                                  "(TwoIsland_EventScript_SetShopStateAfterLostelleRescue), which no stop does",
     "FLAG_HIDE_TWO_ISLAND_BEAUTY": "after the League (TwoIsland_EventScript_SetShopStateAfterChampion)",
     "FLAG_HIDE_TWO_ISLAND_POKE_MANIAC": "after the League (TwoIsland_EventScript_SetShopStateAfterHoennLink)",
 }
 
 # The changes no stop's own script makes: flag -> {shown or hidden: the stop that brings it}.
 # A stop is (map, start of its name), the last such one, or ("reaches", map, after stop): the
-# first stop after another whose walk is on that map. None: no stop of the route, though one is
+# first stop after another whose walk is on that map, or ("start",): before the first. None: no stop of the route, though one is
 # where the script that does it starts.
 BY_STORY = {
     # he lets the player by once Celio has the Sapphire, after the League, not at the errand
     # before it (OneIsland_PokemonCenter_1F_EventScript_GiveCelioSapphire)
     "FLAG_HIDE_CERULEAN_CAVE_GUARD": {"hidden": None},
-    # Oak stays once he has given the starter (PalletTown_ProfessorOaksLab_ChooseStarterScene)
-    "FLAG_HIDE_OAK_IN_HIS_LAB": {"shown": ("PalletTown_ProfessorOaksLab", "Choose your starter")},
+    # he leads the player in from the edge of town, before the first stop (PalletTown_EventScript_OakTrigger)
+    "FLAG_HIDE_OAK_IN_HIS_LAB": {"shown": ("start",)},
     "FLAG_HIDE_BILL_HUMAN_SEA_COTTAGE": {"shown": ("Route25_SeaCottage", "")},
     # the aide runs after the player on the way out to Route 3 and goes
     "FLAG_HIDE_PEWTER_CITY_RUNNING_SHOES_GUY": {"hidden": ("reaches", "Route3", ("PewterCity_Gym", "Leader Brock"))},
@@ -147,12 +149,11 @@ BY_STORY = {
     "FLAG_HIDE_THREE_ISLAND_BIKERS": {"hidden": ("ThreeIsland", "Cue Ball Paxton")},
     # gone the next time the town loads after Lostelle is found (ThreeIsland_OnTransition)
     "FLAG_HIDE_THREE_ISLAND_ANTIBIKERS": {"hidden": ("ThreeIsland_BerryForest", "Rescue Lostelle")},
-    "FLAG_HIDE_TWO_ISLAND_WOMAN": {"shown": ("ThreeIsland_BerryForest", "Rescue Lostelle")},
 }
 
 _TICKET, _PARCEL = ("Route25_SeaCottage", ""), ("PalletTown_ProfessorOaksLab", "Deliver the Parcel")
 _CATCHING = ("reaches", "Route2", _PARCEL)
-_POLICE, _FUJI = "CeruleanCity_EventScript_BlockExits", ("PokemonTower_7F", "Pok\u00e9 Flute")
+_FUJI, _STARTER = ("PokemonTower_7F", "Pok\u00e9 Flute"), ("PalletTown_ProfessorOaksLab", "Choose your starter")
 # Whom a map's own script stands elsewhere as it loads (setobjectxyperm):
 # (map, local id) -> [(x, y, the way they face or None, the stop it ends with)], in order; after
 # the last they are where map.json has them.
@@ -162,8 +163,9 @@ MOVED = {
     ("CeruleanCity", "LOCALID_CERULEAN_LASS"): [(27, 31, None, _TICKET)],
     ("SaffronCity", "LOCALID_SAFFRON_DOOR_GUARD_GRUNT"): [(33, 31, None, _FUJI)],  # at Silph Co.'s door until Mr. Fuji is free
     ("PalletTown_RivalsHouse", "LOCALID_DAISY"): [(5, 4, "right", ("PalletTown_RivalsHouse", "Town Map"))],
-    # in front of the sign until the player reads it, which no stop does
-    ("PalletTown", "LOCALID_PALLET_SIGN_LADY"): [(5, 15, "up", None)],
+    # in front of the sign until the player has a Pokémon, then in the way out to Route 1 to show
+    # them the sign (PalletTown_EventScript_MoveSignLadyToRouteEntrance), and done with it after
+    ("PalletTown", "LOCALID_PALLET_SIGN_LADY"): [(5, 15, "up", _STARTER), (12, 2, "down", ("reaches", "Route1", _STARTER))],
     # lying in the road until the Parcel is delivered, then beside it, teaching whoever passes
     # to catch (ViridianCity_EventScript_TutorialTriggerLeft)
     ("ViridianCity", "LOCALID_TUTORIAL_MAN"): [(21, 11, "down", _PARCEL), (21, 8, "down", _CATCHING)],
@@ -182,7 +184,8 @@ class Story:
         self.steps = [(st["stage"], s) for st in route["stages"] for s in st["steps"]]
 
     def at(self, spec):
-        """The index of the stop a BY_STORY or MOVED entry means."""
+        """The index of the stop a BY_STORY or MOVED entry means, -1 for the start."""
+        if spec == ("start",): return -1
         if spec[0] == "reaches":
             after = self.at(spec[2])
             return next(n for n, (_, s) in enumerate(self.steps) if n > after and any(p[0] == spec[1] for p in s["path"]))
@@ -202,6 +205,7 @@ class Story:
         if flag in SCENES: return False
         start = self.made(flag, False) if flag in start_flags() else None
         if flag in start_flags() and start is None: return False
+        if start == -1: start = None
         end = self.made(flag, True)
         return start, end if end is None or start is None or end > start else None
 

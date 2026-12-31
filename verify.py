@@ -1981,6 +1981,11 @@ for _m in _mapart["maps"]:
     _flag_of = {o.get("local_id"): o.get("flag") for o in RO.maps()[_m].get("object_events", [])}
     _npc_wrong += [(_m, l, "is moved by a script and not placed") for l in {l for l, *_ in _at}
                    if (_m, l) not in _NPC.MOVED and (_m, l) not in _NPC_MOVE_OK and _flag_of.get(l) not in _NPC.SCENES]
+# whoever a stop's pin draws is one of them, so the page knows when to stop drawing them there
+_npc_wrong += [(m, k, a[0], "is drawn at a stop whether there or not") for m, anc in _owby.items() if m in _mapart["maps"] for k, a in anc.items()
+               for o in RO.maps()[m].get("object_events", []) if f"{o['x']},{o['y']}" == k and o.get("type") != "clone"
+               and o.get("flag", "0") not in _NPC.SCENES and not any(t in o["graphics_id"] for t in _NPC.THINGS)
+               and k not in {f"{r[3]},{r[4]}" for r in _people.get(m, [])}]
 check("everybody the game has on a map is on it at each point of the route, on a tile of their own, and nobody the story hides",
       sum(_npc_seen.values()) > 600 and not _npc_wrong, f"{sum(_npc_seen.values())} people; {len(_npc_wrong)}: {_npc_wrong[:5]}")
 # known by the story: Saffron's streets belong to Team Rocket until Giovanni is beaten in Silph Co.

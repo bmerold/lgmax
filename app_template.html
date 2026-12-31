@@ -1871,18 +1871,21 @@ const standsAt = (L, i, now) => {
 };
 /* Everybody else the game has on a map, by the map: [sprite, height, width, x, y, from, until]
    (npcs.py). They are there once the stop `from` is done and until `until` is, each 0 for no
-   change or [section, name, map, x, y]. `now` is the stop of leg L being walked to. One of the
-   leg's own stops is drawn with its pin, so it is left out here. */
+   change or [section, name, map, x, y]. `now` is the stop of leg L being walked to. Whoever is at
+   one of the leg's own stops is drawn with its pin, so `others` leaves them out; `gone` holds the
+   tiles ("x,y") of the stops nobody is at now (Daisy up from the table, Bill still a Clefairy). */
 const peopleOn = (map, sec, d, L, now) => {
   const all = (_vd().people || {})[map] || [];
-  if (!all.length) return all;
+  if (!all.length) return {others: [], gone: new Set()};
   const legs = legsOf(d).filter(Boolean), stops = legs.flatMap(l => l.rt || []);
   const at = legs.slice(0, legs.indexOf(L)).reduce((n, l) => n + (l.rt || []).length, 0) + Math.max(now, 0);
   const past = p => sec !== p[0] ? sec > p[0]
     : stops.slice(0, at).some((s, i) => is(s, p) && !stops.slice(i + 1).some(t => is(t, p)));
   const is = (s, p) => s[2] === p[2] && s[3] === p[3] && s[4] === p[4] && str(s[1]) === p[1];
   const own = new Set((L.rt || []).filter(s => s[2] === map && (OWBYMAP[map] || {})[s[3] + "," + s[4]]).map(s => s[3] + "," + s[4]));
-  return all.filter(p => OW[p[0]] && !own.has(p[3] + "," + p[4]) && (!p[5] || past(p[5])) && !(p[6] && past(p[6])));
+  const tile = p => p[3] + "," + p[4], there = all.filter(p => OW[p[0]] && (!p[5] || past(p[5])) && !(p[6] && past(p[6])));
+  const taken = new Set(there.map(tile));
+  return {others: there.filter(p => !own.has(tile(p))), gone: new Set(all.map(tile).filter(t => own.has(t) && !taken.has(t)))};
 };
 const peopleHtml = (people, ox, oy) => people.map(p => `<img class="owsprite" alt="" aria-hidden="true"
   src="data:image/png;base64,${OW[p[0]]}"
@@ -3336,13 +3339,14 @@ function renderSecPanel(id, leg){
         const svgs = members.map(c => {
           const [name, ox, oy] = c;
           const anc = OWBYMAP[name] || {};
-          owHtml += peopleHtml(peopleOn(name, id, d, L, nextIdx < 0 ? stops.length : nextIdx), ox, oy);
+          const folk = peopleOn(name, id, d, L, nextIdx < 0 ? stops.length : nextIdx);
+          owHtml += peopleHtml(folk.others, ox, oy);
           (pinsByMap[name] || []).forEach(p => {
             nPins++;
             // the game's own graphic under the numbered pin: a sprite for the
             // trainer/NPC/item ball you interact with, its feet on the tile; a
             // ghost marker for a hidden item, which has no on-screen sprite.
-            const a = anc[p.art], spr = a && OW[a[0]];
+            const a = anc[p.art], spr = a && !folk.gone.has(p.art) && OW[a[0]];
             // a hidden item shows no sprite in-game, so its item ball is drawn
             // ghosted; both it and a real sprite are "art" the number badges above
             const ghost = !spr && p.kind === "hidden" && OW["ITEM_BALL"];
@@ -5084,13 +5088,14 @@ function renderPlayMap(ctx){
   let pins = "", owHtml = "";
   const anc = OWBYMAP[node.map] || {};
   const now = node.stop ? node.stopIdx : (L.rt || []).indexOf(node.st);
-  owHtml += peopleHtml(peopleOn(node.map, PLAY.sec, ctx.d, L, now), 0, 0);
+  const folk = peopleOn(node.map, PLAY.sec, ctx.d, L, now);
+  owHtml += peopleHtml(folk.others, 0, 0);
   (L.rt || []).forEach((st, i) => {
     if (st[2] !== node.map) return;
     const [sx, sy] = standsAt(L, i, now);
     const key = stopKey(st);
     const cur = node.stop && node.stopIdx === i;
-    const a = anc[st[3] + "," + st[4]], spr = a && OW[a[0]];
+    const at = st[3] + "," + st[4], a = anc[at], spr = a && !folk.gone.has(at) && OW[a[0]];
     const ghost = !spr && str(st[0]) === "hidden" && OW["ITEM_BALL"];   // faded ball
     const artH = spr ? a[1] : 16;
     const artW = spr ? (a[2] || 16) : 16;   // see region map: width keeps aspect, centred on the tile
