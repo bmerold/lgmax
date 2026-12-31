@@ -814,7 +814,8 @@ def solve_core_run(starter, targets, avail, tm_value=None):
         def levels_at(floor, who=None, own=own):
             """Every held line at its own level, the ones below `floor` ground up
             to it (a raise lifts the laggards first -- the cheapest levels). `who`
-            keeps the raise to those lines."""
+            keeps the raise to those lines. `floor`: one level, or {line: level}."""
+            if isinstance(floor, dict): return {t: max(lv, floor.get(t, 0)) for t, lv in own.items()}
             return {t: max(lv, floor) if who is None or t in who else lv for t, lv in own.items()}
 
         def attempt(floor, specialists, replay_seed=None, idle_share=S.LEAGUE_THROW_SHARE,
@@ -896,12 +897,31 @@ def solve_core_run(starter, targets, avail, tm_value=None):
             def holds(floor):
                 tried(floor)
                 return bool(S.LAST_SOLVE) and league_holds(LEAGUE_HOLD)
-            for floor in [0] + raise_floors(own, base):
+            def wins(floor):
+                """(the attempt at `floor`, its win rate and typical win, is it good enough)"""
                 t = tried(floor)
                 rate, seed = league_replays(targets, LEAGUE_RATE) if S.LAST_SOLVE else (0.0, None)
-                top = max(floor, base)
-                good = (rate >= LEAGUE_RATE and seed is not None
-                        and all(holds(top + d) for d in LEAGUE_ABOVE))
+                above = ((lambda d: {x: lv + d for x, lv in floor.items()}) if isinstance(floor, dict)
+                         else (lambda d: max(floor, base) + d))
+                return t, rate, seed, (rate >= LEAGUE_RATE and seed is not None
+                                       and all(holds(above(d)) for d in LEAGUE_ABOVE))
+            def trimmed(floor):
+                """The levels that still win with less grinding than all at `floor`: one
+                line at a time, the longest grind first, down to the level it comes with
+                or else half-way there. One level for all six grinds up the ones whose
+                fights are won lower."""
+                at = {t: max(lv, floor) for t, lv in own.items()}
+                for t in sorted(own, key=lambda t: (-TC.grind_seconds(t, own[t], at[t], avail), t)):
+                    low, top = own[t], at[t]
+                    while low < top:
+                        if wins({**at, t: low})[3]: at[t] = low; break
+                        low = low + (top - low + 1) // 2 if top - low > 2 else top
+                return at
+            for floor in [0] + raise_floors(own, base):
+                t, rate, seed, good = wins(floor)
+                if good and floor and tm_value is None:
+                    floor = trimmed(floor)
+                    t, rate, seed, good = wins(floor)
                 if good:
                     show = t[0][0] or league_idle(targets, t[1]["log"])
                     expected = t[1]["foeItemUses"]

@@ -16,6 +16,7 @@ import tactics as TAC
 
 HP_FLOOR = 0.25
 MAX_POTIONS = 4        # in one battle, for one Pokémon: past that it is the wrong Pokémon
+USE_TURNS = 1.0        # opening the bag and picking who gets it: about a turn's five seconds
 ETHER_GAIN = 2.0       # turns an Ether must save where the foe can be beaten without it: the
                        # route finds some twenty and no shop sells one (pokemart lists)
 PP_POINTS = 10         # ITEM_ETHER and ITEM_ELIXIR (gItemEffect_Ether, src/data/pokemon/item_effects.h)
@@ -68,14 +69,18 @@ class Bag:
 
     def potion(self, stage, need, room):
         """(item, HP given, turns it is priced at) that gives `need` HP of the `room` there is,
-        else the most that can be given; None where nothing helps. A found one is free."""
-        opts = [(0.0, i) for i in self.held if self.held[i] > 0 and i in H.HP]
-        opts += [(turns_of(H.price(i)), i) for i in _sold(stage)]
+        else the most that can be given; None where nothing helps. A found one costs what a
+        Mart would give for it (half its price: Task_SellItem_Yes, src/item_menu.c), so a
+        Full Restore isn't opened for a scratch. Of those that do, the cheapest for the HP it
+        gives: one Super Potion over three stops at the bag for a Potion."""
+        opts = [(turns_of(H.price(i) // 2), i) for i in self.held if self.held[i] > 0 and i in H.HP]
+        opts += [(turns_of(H.price(i)), i) for i in _sold(stage) if not self.held[i]]
+        opts = [(c + USE_TURNS, i) for c, i in opts]
         opts = [(c, i, min(H.HP[i], room)) for c, i in opts]
         opts = [o for o in opts if o[2] > 0]
         if not opts: return None
         enough = [o for o in opts if o[2] >= need]
-        c, i, got = (min(enough, key=lambda o: (o[0], H.HP[o[1]], o[1])) if enough
+        c, i, got = (min(enough, key=lambda o: (o[0] / o[2], o[0], o[1])) if enough
                      else max(opts, key=lambda o: (o[2], -o[0], o[1])))
         return i, got, c
 
@@ -139,10 +144,10 @@ class Use:
         return sorted(out, key=lambda x: -x[0])
 
     def _log(self, item, m, cost, when):
-        self.bag.take(item); self.cost += cost; self.given[id(m)] += 1
+        self.cost += cost; self.given[id(m)] += 1
         row = {"item": item, "what": H.name(item), "on": m.name, "when": when,
-               "bought": 1 if cost else 0}
-        self.rows.append(row); self.now.append(row)
+               "bought": 0 if self.bag.held[item] > 0 else 1}
+        self.bag.take(item); self.rows.append(row); self.now.append(row)
         return row
 
     def before_it(self, m, need, entries):
