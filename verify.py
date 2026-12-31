@@ -1773,7 +1773,7 @@ for st in routej["stages"]:
             elif _outside == [True, False] and _a[0] != "ViridianForest":
                 _way_in = [_a[0], _a[1], _a[2] + (tuple(_a[1:]) in WORLD.grid(_a[0]).warp_tiles and not _south)]
             _south = False
-        if s["path"]: _pe = s["path"][-1]
+        if s["path"]: _pe = s.get("warpTo") or s["path"][-1]
 check("the walk never Flies or Teleports out of a cave or building",
       not _indoor_hop, str(_indoor_hop[:4]))
 check("the walk never Flies off the Sevii Islands (ferry only)",

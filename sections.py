@@ -4629,6 +4629,8 @@ def _core_drop(opt):
     (at the run's real levels) never sends in, which the pick-level screen missed."""
     import core as K
     if opt["summary"]["unanswered"] or opt["summary"]["clearRate"] < K.LEAGUE_RATE: return WIPES
+    # (`passenger`: no won replay has all six landing a KO, whatever the typical run shows)
+    if (opt["result"].get(TAC.LEAGUE_STAGE) or {}).get("passenger"): return IDLE
     return IDLE if K.league_idle(opt["team"], _league_log(opt["result"])) else None
 
 def _solve_runs(args2, offered, finish):

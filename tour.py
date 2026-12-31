@@ -2260,19 +2260,22 @@ def dig_out(route):
                 elif had and foot and walk < INF:
                     saved += s["walk"] - walk
                     s.update(path=legs(foot), walk=walk); del s["dig"]
+            if s.get("dig") and tuple(s["path"][0]) != tuple(last or ()):
+                raise RuntimeError(f"stage {stage}: no safe walk to {s['what']} from where Dig comes out, {last}")
             if had or s.get("dig") or s.get("digFly"):
                 note = re.sub(r"\s*Use Dig \(or an Escape Rope\) — you pop straight out to .*?no fight wants it\.", "", s.get("note") or "")
                 if s.get("dig"):
                     how = (f"Use an Escape Rope (you have {ropes} left from the way here; Dig does the same)" if ropes else
                            "Use Dig (TM28, from Cerulean's Rocket grunt, on anyone along), or an Escape Rope (¥550 at a Poké Mart)")
                     note = f"{how}: you come out in {G.pretty_location(s['dig'])}, then walk on. {note}".strip()
-                ropes = max(0, ropes - 1)
+                if s.get("dig") or s.get("digFly"): ropes = max(0, ropes - 1)
                 if note: s["note"] = note
                 else: s.pop("note", None)
             if s["kind"] in ("item", "hidden") and s["what"] == "Escape Rope": ropes += 1
             if s["kind"] == "trainer": fought.add((s.get("enc") or "").split(":")[-1])
             last = escape_warp(s["path"], last)
-            if s["path"]: here = tuple(s["path"][-1])
+            # Mr. Fuji takes the player from the top of his Tower to his house (warpTo)
+            if s["path"]: here = tuple(s.get("warpTo") or s["path"][-1])
         st["stepTotal"] = sum(s["walk"] for s in steps)
         for s in steps:
             tok = gate_token({**s, "x": s["at"][0], "y": s["at"][1]})

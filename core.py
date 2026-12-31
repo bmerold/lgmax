@@ -902,6 +902,8 @@ def solve_core_run(starter, targets, avail, tm_value=None):
             level can only take less of the experience and the fights, so whoever is
             raised is asked again until everyone raised fights."""
             floor, specialists, at, _who, teaching = t[7]
+            # one raised to learn a field move (grown_for) is wanted whether it fights or not
+            if isinstance(floor, dict): return t
             while True:
                 res, lv_of, walk = t[1], t[3], t[5]
                 line = {f: x for x, lv in lv_of.items() for f in chain(x)}
@@ -952,10 +954,10 @@ def solve_core_run(starter, targets, avail, tm_value=None):
             for floor in [0] + raise_floors(own, base):
                 if first is not None and floor > first + PASSENGER_RAISE:
                     # One of them is a passenger here. Twenty levels on it lands its KO too, at
-                    # eight hours of grinding; the six is left as it wins, and not offered
-                    # (sections._core_drop), so the next in line is.
+                    # eight hours of grinding; the six is left as it wins, marked, and not
+                    # offered (sections._core_drop), so the next in line is.
                     t, rate, _seed, _good = wins(first)
-                    t[1]["clearRate"] = round(rate, 3)
+                    t[1].update(clearRate=round(rate, 3), passenger=True)
                     out.append(((0, t[0][1]),) + t[1:])
                     break
                 t, rate, seed, good = wins(floor)
