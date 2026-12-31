@@ -720,19 +720,33 @@ check("every move a battle log picks is in that Pokemon's shown moveset",
       not _off_log, f"{len(_off_log)} picks, e.g. {_off_log[:2]}")
 
 # ------------------------------------------------------------------ Teleport
-# Teleport is DISABLED as a routing shortcut: the suggested party isn't guaranteed
-# to carry it, and its real destination (the last-healed Center, not the nearest
-# one to where you stand) can't be resolved from the route geometry. So the route
-# must never tell you to Teleport, and no section may claim a Teleport carrier. If
-# Teleport is reintroduced, restore the carrier/destination legality checks here.
-_tele_route = {st["stage"] for st in json.load(open(f"{OUT}/route.json"))["stages"]
-               if st.get("teleport")}
-check("the route never uses the (disabled) Teleport shortcut", not _tele_route,
-      f"stages {sorted(_tele_route)}")
-_tele_claims = [(starter, int(st)) for starter, per_stage in raw["sections"].items()
-                for st, sec in per_stage.items() if sec and sec.get("teleport")]
-check("no section claims a Teleport carrier while Teleport is disabled",
-      not _tele_claims, str(_tele_claims[:4]))
+# Teleport goes to the Center last healed at (SetWarpDestinationToLastHealLocation,
+# src/overworld.c), from the open air only (Overworld_MapTypeAllowsTeleportAndFly), and
+# somebody along has to know it. The route's heals are replayed here, and so are the ones the
+# page adds at a leg's end (`endsAt`), which move the landing too.
+import world as _WT
+from build_graph import pretty_location as _WT_pretty
+_tele_bad, _tele_n, _tele_who = [], 0, []
+_tele_rt, _at_heal, _stood = json.load(open(f"{OUT}/route.json"))["stages"], None, None
+for _ts in _tele_rt:
+    if bool(_ts.get("teleport")) != any(s.get("teleport") for s in _ts["steps"]): _tele_bad.append((_ts["stage"], "flag"))
+    for s in _ts["steps"]:
+        if s.get("teleport"):
+            _tele_n += 1
+            if s["teleport"] != _at_heal: _tele_bad.append((_ts["stage"], s["what"], s["teleport"], "last healed at", _at_heal))
+            if not _WT.is_outdoors(_stood) and "Step outside" not in (s.get("note") or ""): _tele_bad.append((_ts["stage"], "from inside", _stood))
+            if s["path"][0][0] != s["teleport"]: _tele_bad.append((_ts["stage"], "drawn from", s["path"][0]))
+            for _name, _sec in ((k, r[str(_ts["stage"])]) for k, r in secs.items() if r.get(str(_ts["stage"]))):
+                _by = (_sec.get("teleport") or {}).get("by")
+                _m = next((t for t in _sec["team"] if t["name"] == _by), None)
+                if not _m or "Teleport" not in {x["name"] for x in _m["moves"]}: _tele_who.append((_name, _ts["stage"], _by))
+                if any(l.get("endsAt") and _WT_pretty(s["teleport"]) not in str(l["endsAt"]) for l in _sec["legs"][:-1]):
+                    _tele_bad.append((_name, _ts["stage"], "a leg heals somewhere else first"))
+        if s["kind"] == "heal": _at_heal = s["map"]
+        _stood = s["path"][-1][0] if s["path"] else _stood
+check("Teleport lands at the Center last healed at, from the open air", not _tele_bad and _tele_n > 0,
+      f"{_tele_n} used, {_tele_bad[:4]}")
+check("every run has somebody along that knows Teleport where the route uses it", not _tele_who, f"{len(_tele_who)}: {_tele_who[:4]}")
 
 # No party may carry an HM field move before that HM is usable (the HM item and
 # its badge in hand at the START of the stage). Fly is the subtle one: HM02 is
