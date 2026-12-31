@@ -827,7 +827,9 @@ for _sk, _team in CORE_TEAMS.items():
                          if C.line_root(NAME_TO_SPECIES[t["name"]]) in _roots]
             for sp in ap.get("specialists", []):
                 carries = [h["move"] for h in _sec.get("hms", []) if h.get("species") == sp]
-                needed = any(not any(HMG.can_learn(c, mv) for c in core_here) for mv in carries)
+                # Teleport is needed like an HM where the route uses it (sections.assign_hms)
+                if (_sec.get("teleport") or {}).get("species") == sp: carries.append("MOVE_TELEPORT")
+                needed = any(not any(_SEC.field_can_learn(c, mv) for c in core_here) for mv in carries)
                 if not alone and not needed:
                     _core_spec.append((_sk, int(_st), E.SPECIES[sp]["name"]))
             if _sec["level"] > ap.get("ledgerLevel", _sec["level"]) and not alone:

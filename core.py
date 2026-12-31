@@ -715,6 +715,7 @@ def dex_grinds(stage, starter, result, ledger, roster, raiser, targets, avail):
 
 # ------------------------------------------------------------------ the run
 LEADERS_RAISED = 2   # how many of the strongest are tried for a raise of their own
+PASSENGER_RAISE = 4  # levels a six that wins is raised further for its last line to land a KO
 RAISE_STEP = 3   # between the laggard and the leader, raises are tried this coarsely
 
 def over_obey_cap(form, level, stage, avail):
@@ -732,6 +733,10 @@ def raise_floors(own, base):
     lo = min(own.values()) if own else base
     floors = list(range(lo + 1, base, RAISE_STEP)) + list(range(base, base + RAISE_MAX + 1))
     return [f for f in floors if f > lo]
+
+def uncovered(res):
+    """The field moves a solved section needs and nobody in it can make (assign_hms)."""
+    return [h["move"] for h in res.get("hms", []) if h["how"] == "uncovered"]
 
 def picked_sixes(starter, trading):
     """The hand-picked sixes for this run (PICKED_SIXES)."""
@@ -873,8 +878,22 @@ def solve_core_run(starter, targets, avail, tm_value=None):
                 cost += walked.use.cost + FB.faint_turns() * (res["faints"] + walked.use.low)
                 cost -= catch_up(led, walked, prior)
             held = {k: set(v) for k, v in S.HM_HELD.items()}
-            return ((res["unanswered"], round(cost, 1)), res, held, lv_of, specialists,
+            # a field move nobody can make leaves the walk as stuck as a lost battle
+            stuck = res["unanswered"] + len(uncovered(res))
+            return ((stuck, round(cost, 1)), res, held, lv_of, specialists,
                     res.pop("_walk", None), led, (floor, specialists, at, who, teaching))
+
+        def grown_for(moves):
+            """{line: level} raises that each bring a form able to learn one of `moves`, the
+            shortest first: no helper has a seat beside six, and a Rhyhorn one level short of
+            Rhydon left nobody to Cut the way into Berry Forest."""
+            out = []
+            for t, lv in own.items():
+                for up in range(lv + 1, lv + RAISE_MAX + 1):
+                    f = core_form(t, stage, up, avail)
+                    if f and any(S.field_can_learn(f, mv) for mv in moves):
+                        out.append((TC.grind_seconds(t, lv, up, avail), t, up)); break
+            return [{t: up} for _sec, t, up in sorted(out)]
 
         def spared(t):
             """The attempt `t` again without the grinds of the lines it then never sends
@@ -929,8 +948,18 @@ def solve_core_run(starter, targets, avail, tm_value=None):
                         if wins({**at, t: low})[3]: at[t] = low; break
                         low = low + (top - low + 1) // 2 if top - low > 2 else top
                 return at
+            first = None      # the lowest level that wins, but never with all six landing a KO
             for floor in [0] + raise_floors(own, base):
+                if first is not None and floor > first + PASSENGER_RAISE:
+                    # One of them is a passenger here. Twenty levels on it lands its KO too, at
+                    # eight hours of grinding; the six is left as it wins, and not offered
+                    # (sections._core_drop), so the next in line is.
+                    t, rate, _seed, _good = wins(first)
+                    t[1]["clearRate"] = round(rate, 3)
+                    out.append(((0, t[0][1]),) + t[1:])
+                    break
                 t, rate, seed, good = wins(floor)
+                if first is None and rate >= LEAGUE_RATE and seed is None: first = floor
                 if good and floor and tm_value is None:
                     # The lowest shared level is not always the cheapest place to trim
                     # from: a little higher, fewer of the six need to be at it.
@@ -967,9 +996,12 @@ def solve_core_run(starter, targets, avail, tm_value=None):
             if s[0][0]: kept.append(t)
             return s
         tries = league_tries() if by_replay else [attempt(0, False)]
+        for raised in grown_for(uncovered(tries[0][1])) if not by_replay else []:
+            tries.append(attempt(raised, False))
+            if not tries[-1][0][0]: break
         if not by_replay and tm_value is None and tries[0][5] and not tries[0][0][0]:
             tries.append(attempt(0, False, teaching=False))
-        if tries[0][0][0] and not by_replay:
+        if all(t[0][0] for t in tries) and not by_replay:
             tries.append(attempt(0, True))
             # The hits the switches bring can be what loses it: the strong ones alone.
             tries.append(attempt(0, False, teaching=False))

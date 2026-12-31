@@ -466,8 +466,13 @@ class _Trial:
         if e["after"]: self.lost.clear(); self.status.clear()
 
 
-def _enough(uses):
-    """The fewest of an item that are enough in SURE of the trials."""
+def _enough(uses, lost=()):
+    """The fewest of an item that are enough in SURE of the trials. `lost`: the trials no count
+    of it is enough in; where those alone are more than 1 - SURE, SURE of the others."""
+    if any(lost):
+        left = [u for u, x in zip(uses, lost) if not x]
+        sure = math.ceil(SURE * len(uses))
+        uses = left + [math.inf] * (len(uses) - len(left)) if sure <= len(left) else left or [0]
     return sorted(uses)[max(0, math.ceil(SURE * len(uses)) - 1)]
 
 
@@ -517,7 +522,7 @@ def plan(made, caps=None):
         ends = {c: next((x for x in first[c] if x > k), len(stops)) for c in due}
         cure = {c: min((i for i in sells(k, c)), key=lambda i: (price(i), i)) for c in due if c != "hp"}
         cures = set(cure.values())
-        used, small = [], 0
+        used, weak, small, was_small = [], [], 0, 0
         for t in trials:
             t = t.copy()
             t.open = {"hp": hp}
@@ -534,21 +539,25 @@ def plan(made, caps=None):
                     if any(x < ends[c] for c in due if (i == hp if c == "hp" else i in cures and c in CURES[i])): seen[i] += n
             if ends.get("hp") == max(ends.values()): small += t.lacked["hp"] > 0
             used.append({i: seen[i] for i in cures | ({hp} if hp else set())})
-        return used, small / TRIALS
+            weak.append(small > was_small); was_small = small
+        return used, weak
     for k in range(len(stops)):
         due = [c for c in classes if k in first[c]]
         if due:
             best = None
             for hp in sorted(sells(k, "hp")) if "hp" in due else [None]:
-                used, small = ahead(k, due, hp)
-                n = _enough([u[hp] for u in used]) if hp else 0
+                used, weak = ahead(k, due, hp)
+                small = sum(weak) / TRIALS
+                # a play that a Potion of this size can't save is short however many are bought,
+                # so it comes out of the same 1 - SURE as the plays that run out of them
+                n = _enough([u[hp] for u in used], weak) if hp else 0
                 cost = n * price(hp) + balls.TURN_YEN * sum(u[hp] for u in used) / TRIALS if hp else 0
                 # one too small to help costs nothing, so it has to be large enough first
                 cost = max(0, small - (1 - SURE)), cost
-                if best is None or cost < best[0]: best = cost, used
+                if best is None or cost < best[0]: best = cost, used, hp, weak
             where = {i: m for c in due for i, m in sells(k, c).items()}
             for item in sorted(best[1][0], key=lambda i: (i not in HP, price(i), i)):
-                want = _enough([u[item] for u in best[1]])
+                want = _enough([u[item] for u in best[1]], best[3] if item == best[2] else ())
                 if want: buys.append({"stop": k, "stage": stops[k][0], "step": stops[k][1], "mart": where[item],
                                       "item": item, "count": want, "yen": want * price(item)})
                 for t in trials: t.bag[item] += min(want, caps.get((k, where[item], item), want))

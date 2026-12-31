@@ -106,19 +106,12 @@ def cut(path):
     which is at every change of map and every warp pad (Saffron's Gym, Silph Co)."""
     out = []
     for p in map(tuple, path):
-        if not out or out[-1][-1][0] != p[0] or _pad(out[-1][-1], p): out.append([p]); continue
+        if not out or out[-1][-1][0] != p[0] or mart_paths.pad(out[-1][-1], p): out.append([p]); continue
         m, x, y = out[-1][-1]
         n = max(abs(p[1] - x), abs(p[2] - y))
         if min(abs(p[1] - x), abs(p[2] - y)): out.append([p]); continue       # no walk is a diagonal
         out[-1] += [(m, x + (p[1] - x) * k // n, y + (p[2] - y) * k // n) for k in range(1, n + 1)]
     return out
-
-
-def _pad(a, b):
-    """Is a -> b a warp inside one map?"""
-    g, here = WD.grid(a[0]), WD._const_to_folder()
-    return any((x, y) == a[1:] and here.get(to) == a[0] and w.isdigit() and int(w) < len(g.warps)
-               and g.warps[int(w)][:2] == b[1:] for x, y, to, w in g.warps)
 
 
 def moves(at, stage):
@@ -133,11 +126,11 @@ def moves(at, stage):
         if to[0] != m: continue
         far = abs(to[1] - x) + abs(to[2] - y)
         if far == 1: out.append((cost, [to]))
-        elif far == 2 and cost == 2 and (to[1] == x or to[2] == y) and not _pad(at, to):
+        elif far == 2 and cost == 2 and (to[1] == x or to[2] == y) and not mart_paths.pad(at, to):
             over = (m, (x + to[1]) // 2, (y + to[2]) // 2)
             if g.b(*over[1:]) in WD.MB_JUMP: out.append((cost, [over, to]))
             else: out.append((cost, WD._spin_route(at, to, stage)[1:]))
-        elif not _pad(at, to) and (ride := WD._spin_route(at, to, stage)): out.append((cost, ride[1:]))
+        elif not mart_paths.pad(at, to) and (ride := WD._spin_route(at, to, stage)): out.append((cost, ride[1:]))
     return out
 
 
