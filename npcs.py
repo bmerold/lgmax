@@ -220,6 +220,24 @@ def people(route, maps):
     """{map: [(graphics id, facing, x, y, from, until)]}: each place somebody stands, there once
     the stop `from` is done and until `until` is (Story.name)."""
     story, out = Story(route), collections.defaultdict(list)
+    for mp, g, face, x, y, since, until, _ in _places(story, maps): out[mp].append((g, face, x, y, story.name(since), story.name(until)))
+    return dict(out)
+
+
+def in_the_way(route, maps):
+    """What map.json alone gets wrong about who stands in the way, for a walk: ({map: [(tile,
+    from, until)]} of the places a script puts somebody, {(map, x, y): the stop that takes away
+    for good whoever is there}); stops by their index."""
+    put, left = collections.defaultdict(list), {}
+    for mp, _, _, x, y, since, until, moved in _places(Story(route), maps):
+        if moved: put[mp].append(((mp, x, y), since, until))
+        elif until is not None: left[(mp, x, y)] = until
+    return dict(put), left
+
+
+def _places(story, maps):
+    """(map, graphics id, facing, x, y, index of the stop they are there from, of the one they are
+    gone after, whether a script put them there) of each place somebody stands."""
     for mp in maps:
         for i, o in enumerate(R.maps().get(mp, {}).get("object_events", [])):
             gfx, who = o.get("graphics_id", ""), (mp, _local_id(i, o))
@@ -238,7 +256,6 @@ def people(route, maps):
                 g = GFX[who][min(k, len(GFX[who]) - 1)] if who in GFX else gfx
                 last = min((n for n in (end, until) if n is not None), default=None)
                 if since is None or last is None or since < last:
-                    out[mp].append((g, face or M.facing_of(o.get("movement_type")), x, y, story.name(since), story.name(last)))
+                    yield mp, g, face or M.facing_of(o.get("movement_type")), x, y, since, last, end is not None
                 since = end if since is None or (end is not None and end > since) else since
                 if until is not None and since is not None and since >= until: break
-    return dict(out)

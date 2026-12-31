@@ -21,6 +21,7 @@ import glob
 import heapq
 import re
 import mart_paths
+import npcs
 import route_order as R
 import tour as T
 import world as WD
@@ -206,6 +207,9 @@ class Walks:
         for _, s in self.steps:
             self.won.append(frozenset(won))
             if s["kind"] == "trainer": won.add((s.get("enc") or "").split(":")[-1])
+        # who a script stands elsewhere, and who is gone for good after a stop (a Rocket Grunt
+        # leaves Pokémon Tower once beaten): the grid has everyone where map.json does
+        self.put, self.left = npcs.in_the_way(route, {p[0] for _, s in self.steps for p in s["path"]})
         self.gates, self.memo = {}, {}
         self.stuck = set()       # walks with no way round: (stage, stop, map), for compact.py to print
 
@@ -222,14 +226,16 @@ class Walks:
         out, pos, was, k = [], None, None, -1
         moved, ghosts = {}, collections.defaultdict(set)   # this visit's (who -> tile), the earlier ones'
         said = {}                                          # who -> index of the stop they were fought at
+        made_at = {}                                       # route step -> index of its stop
         def leave(j):
             """The map is loaded again: everyone is back in their place."""
             for t, tile in moved.items():
-                if tile[1:] != (t.x, t.y): ghosts[t.map].add(tile)
-                if t in said and out[said[t]][2]: out[said[t]][2] = (out[said[t]][2][0], j)
+                if tile[1:] != (t.x, t.y) and self.left.get((t.map, t.x, t.y), k + 1) > k: ghosts[t.map].add(tile)
+                if t in said and out[said[t]][2]:
+                    out[said[t]][2] = (out[said[t]][2][0], min(j, made_at.get(self.left.get((t.map, t.x, t.y)), j)))
             moved.clear()
         for j, (step, kind, mp, path, hop) in enumerate(stops):
-            if step is not None: k = self.index[id(step)]
+            if step is not None: k = self.index[id(step)]; made_at[k] = j
             if not path: out.append([path, 0, None, 0]); continue
             visits, more = cut(path), 0
             if pos is None or hop or visits[0][0] != was: leave(j - 1); pos = visits[0][0]
@@ -275,7 +281,12 @@ class Walks:
     def _visit(self, stage, due, foe, start, seg, moved, ghosts, ahead, extra):
         """(tiles, steps, the trainer who sees the player, the tile they walk to) of one map's
         part of a walk: the route's `seg`, set off on from `start`."""
-        won, here, moved = self.won[min(due, len(self.won) - 1)], trainers().get(start[0], []), dict(moved)
+        won = self.won[min(due, len(self.won) - 1)]
+        left = lambda t: self.left.get((t.map, t.x, t.y), due) < due
+        everyone = trainers().get(start[0], [])
+        here, empty = [t for t in everyone if not left(t)], {(t.map, t.x, t.y) for t in everyone if left(t)}
+        moved = {t: at for t, at in moved.items() if not left(t)}
+        put = {at for at, since, until in self.put.get(start[0], ()) if (since is None or since < due) and (until is None or until >= due)}
         if due >= len(self.won): won = won | {t.const for t in here}
         WD._OPEN_GATES = self._open(due)
         try:
@@ -287,8 +298,8 @@ class Walks:
                 for tile, d in sees(t).items(): line.setdefault(tile, (t, d))
             def world(moved, won):
                 """(bodies in the way, tiles somebody not yet beaten watches, tiles left free)"""
-                body = {moved.get(t, (t.map, t.x, t.y)) for t in here if t.wall or t in moved}
-                free = {(t.map, t.x, t.y) for t in moved} - body
+                body = {moved.get(t, (t.map, t.x, t.y)) for t in here if t.wall or t in moved} | put
+                free = ({(t.map, t.x, t.y) for t in moved} | empty) - body
                 watched = {(start[0], *xy) for m, cone, at in T.aggro_cones() if m == start[0]
                            for t in here if (t.x, t.y) == at and t.const not in won and t.const != foe for xy in cone}
                 return body, watched, free
@@ -323,7 +334,9 @@ class Walks:
                 goals = {on[-1]} | {t for x in here if then and x.const == then for t in sees(x)}
                 def onward(end):
                     t, up = after(end)
-                    state = world({**moved, **{x: (x.map, x.x, x.y) for x in foes}, **({t: up} if t else {})}, won | {foe, then})
+                    stay = {x: at for x, at in ({x: (x.map, x.x, x.y) for x in foes} | ({t: up} if t else {})).items()
+                            if self.left.get((x.map, x.x, x.y)) != due}
+                    state = world({**moved, **stay}, won | {foe, then})
                     if on[-1] in state[0]: return NO_WAY
                     return min((n for n, _ in go(end, set(on), goals, state, swim=any(map(mart_paths.on_water, on)))), default=NO_WAY)
                 rest = onward(tiles[-1])

@@ -4639,6 +4639,15 @@ def _bad_move(a, b, stage, slide):
         nx, ny = x + on[0], y + on[1]
         if g.b(x, y) == WORLD.MB_STOP_SPINNING or not (g.inb(nx, ny) and WORLD._tile_open(g, nx, ny, stage, True)): on = None
     return (None if ok else "no such move"), on
+@functools.lru_cache(maxsize=None)
+def _folk(m, n):
+    """(tiles where somebody stands still on the way to route step `n`, tiles whose people are not there then)."""
+    pace = {(o["x"], o["y"]) for o in RO.maps()[m].get("object_events", []) if {"WANDER", "WALK", "RUN"} & set(o.get("movement_type", "").split("_"))}
+    rows = _people.get(m, [])
+    there = {tuple(r[3:5]) for r in rows if _npc_there(r, n)}
+    return there - pace, {tuple(r[3:5]) for r in rows} - there
+# The Copycat's door, shut by a grunt until Silph Co. is won: the route goes in before (issue 243).
+_DOOR_SHUT = ("SaffronCity", 22, 15)
 def _walk_faults(stops):
     """Play one run's stops, [(kind, map, path, trainer or None, the route's own path, hop, waits,
     stage, where the route's step ends)] -> ([(stop, fault)], {stop: (x, y, last stop the trainer is still there at)})."""
@@ -4648,8 +4657,13 @@ def _walk_faults(stops):
         for w, at in since.items():
             if at in ups and len(ups[at]) == 2: ups[at] += (j,)
         stand.clear(); since.clear()
+    due, last = 0, -1       # the route step walked to, the stop of the one before
     for j, (kind, mp, path, foe, own, hop, waits, stage, ends) in enumerate(stops):
         if not path: continue
+        # who has left for good since the last step is in nobody's way
+        for w in [w for w, at in stand.items() if w[1:3] in _folk(at[0], due)[1]]:
+            if (at := since.pop(w, None)) in ups and len(ups[at]) == 2: ups[at] += (last,)
+            del stand[w]
         way = _paces(path)
         here = way[0][:3]
         if hop or pos is None or own and tuple(own[0]) != was: load(j - 1)
@@ -4664,7 +4678,9 @@ def _walk_faults(stops):
             g, crowd = WORLD.grid(m), _WALKERS.get(m, [])
             if n:
                 if at in stand.values(): bad.append((j, "through a trainer who walked up", at))
-                elif any(w[1:3] == (x, y) and w[5] and w not in stand for w in crowd): bad.append((j, "through a trainer in their place", at))
+                elif any(w[1:3] == (x, y) and w[5] and w not in stand and w[1:3] not in _folk(m, due)[1] for w in crowd): bad.append((j, "through a trainer in their place", at))
+                elif (x, y) in _folk(m, due)[0] and n < len(way) - 1 and at != _DOOR_SHUT and not any(w[1:3] == (x, y) for w in crowd):
+                    bad.append((j, "through somebody standing there", at))
                 if not loads:
                     fault, slide = _bad_move(way[n - 1][:3], at, stage, slide)
                     if fault and not (way[n - 1][:3] in drawn and at in drawn): bad.append((j, fault, at))
@@ -4680,6 +4696,7 @@ def _walk_faults(stops):
                 if name == m and (x, y) in tiles and _t2c.get((m, *home)) not in beaten | {foe, None}:
                     bad.append((j, "in the line of a trainer not yet due", _t2c[(m, *home)], at))
         pos = way[-1][:3]
+        if ends: due, last = due + 1, j
         was = ends or pos      # (after a heal or a shop on the way too, where `own` is None)
         if foe:
             beaten.add(foe)
