@@ -1079,8 +1079,9 @@ for _sk, _team in CORE_TEAMS.items():
 # (one holder, up, and only once the walk has it) or a grind on the page. And whoever fights
 # outside the League is kept over field_bag.HP_FLOOR, by what the bag holds or a shop sells.
 import candies as _CAN, field_bag as _FB, healing as _HL
+_route_xp = json.load(open(f"{OUT}/route.json"))
 _idle_xp, _share_bad, _low_bad, _bag_bad, _candy_bad, _leads, _low_n = [], [], [], [], [], 0, 0
-_share_from = next((st["stage"] for st in _routej["stages"] for s in st["steps"] if "Exp. Share" in str(s.get("what"))), 99)
+_share_from = next((st["stage"] for st in _route_xp["stages"] for s in st["steps"] if "Exp. Share" in str(s.get("what"))), 99)
 for _sk in CORE_TEAMS:
     _roots = {C.line_root(t) for t in CORE_TEAMS[_sk]}
     for _st, _sec in sorted(CORE_RUNS[_sk].items(), key=lambda q: int(q[0])):
@@ -1109,15 +1110,15 @@ for _sk in CORE_TEAMS:
             if not (_sec.get("bagUse") or {}).get("low") and not _sec["faints"]: _low_bad.append((_sk, _st, _low[:2]))
         if int(_st) == _K.TAC.LEAGUE_STAGE:
             _n = sum(b.get("candies", 0) for b in _sec["training"])
-            if _n > _CAN.held(_routej["stages"]) or any(b.get("candies", 0) > b["to"] - b["from"] for b in _sec["training"]):
+            if _n > _CAN.held(_route_xp["stages"]) or any(b.get("candies", 0) > b["to"] - b["from"] for b in _sec["training"]):
                 _candy_bad.append((_sk, _n))
         elif any(b.get("candies") for b in _sec.get("training", [])): _candy_bad.append((_sk, _st))
     # the bag: nothing is used that the walk has not found by then or a shop reached before sells
     _held = collections.Counter()
-    for st in _routej["stages"]:
+    for st in _route_xp["stages"]:
         _sec = CORE_RUNS[_sk].get(str(st["stage"])) or {}
         _rows = [l for l in _sec.get("log", []) if l["kind"] not in ("wild", "scripted") and not l.get("catchOnly")]
-        _on_sale = {i for i in _FB.TAC.buyable_by(_routej, st["stage"] - 1) if i in _HL.HP}
+        _on_sale = {i for i in _FB.TAC.buyable_by(_route_xp, st["stage"] - 1) if i in _HL.HP}
         _k = 0
         for s in st["steps"]:
             if s["kind"] == "trainer":
