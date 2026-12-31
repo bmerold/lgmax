@@ -3028,7 +3028,8 @@ def as_held(m, stage, avail, roster, jobs):
             if sp in later: return later[sp][0] >= stage
             sp = TC._pre_evo(sp)
         return False
-    while (waits(form) and have < TC.first_level_as(form, avail)
+    # an Abra is caught knowing Teleport: along for that alone, it needs no grind to Kadabra
+    while ((waits(form) or TELE_MOVE in jobs) and have < TC.first_level_as(form, avail)
            and (pre := TC._pre_evo(form)) and avail.get(pre, {}).get("stage", 99) <= stage):
         form = pre
     if form == m.species: return form
