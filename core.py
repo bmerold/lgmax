@@ -449,6 +449,10 @@ def exp_share_stage():
                              if "Exp. Share" in str(s.get("what"))), math.inf)
     return _SHARE_STAGE
 
+def fight_xp(l, species, avail):
+    """{species: the XP one log row pays it}, for whoever replays a run (inhand.py, verify.py)."""
+    return battle_shares(l["steps"], l["kind"], species, avail, l.get("expShare"))
+
 def battle_xp(steps, kind, core_species, avail):
     """All the XP the core members gained in one battle (battle_shares, summed)."""
     return sum(battle_shares(steps, kind, core_species, avail).values())

@@ -499,7 +499,10 @@ class Hand:
                     if row.get("before") != l["id"] or row["name"] not in here: continue
                     if here[row["name"]] in off: return None     # it is ground up for this very fight
                     mine.raise_to(here[row["name"]], row["to"]); theirs.raise_to(here[row["name"]], row["to"])
-                fights = {x.get("by") for x in l["steps"]}
+                # sent out for a hit or for the experience, or earning it by the Exp. Share: all
+                # count on being there
+                fights = {x.get("by") for x in l["steps"]} | {x.get("leadFor") for x in l["steps"]} \
+                    | {t["name"] for t in sec["team"] if t["species"] == l.get("expShare")}
                 now = {n: theirs.level(here[n]) for n in l["levels"] if here[n] not in off}
                 if any(lv < l["levels"][n] for n, lv in now.items() if n in fights): return None
                 if fights & {n for n in here if here[n] in off}: return None
@@ -508,9 +511,9 @@ class Hand:
                     if came is None and i is not None and i >= last["until"]: came = now.get(last["name"])
                     slow |= now.get(last["name"], 99) < l["levels"].get(last["name"], 0)
                 elif now != l["levels"] and not any(b["stage"] == s for b in benches): return None
-                xp = core.battle_xp(l["steps"], l["kind"], core_species, avail)
-                mine.credit(xp, {here[n] for n in l["levels"]})
-                theirs.credit(xp, {here[n] for n in now})
+                root = {t["species"]: here[t["name"]] for t in sec["team"] if t["name"] in here}
+                for sp, xp in core.fight_xp(l, core_species, avail).items():
+                    mine.earn(root[sp], xp); theirs.earn(root[sp], xp)
         came = came if slow else 0
         logged = {l["id"]: l["levels"] for l in self.run[last["stage"]]["log"] if l.get("levels")}
         return sum(lv != logged[k][n] for k, by in out.items() for n, lv in by.items()), came, out

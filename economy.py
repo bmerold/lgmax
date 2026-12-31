@@ -159,6 +159,27 @@ def payments(graph, route, starter, run):
     return out
 
 
+def finds_to_sell(graph, route):
+    """[(stage, step, item name, yen)]: the route's finds whose only use is the money, in order."""
+    return [(st, i, E.ITEMS[src]["name"], yen)
+            for st, i, kind, src, yen in payments(graph, route, "Squirtle", {}) if kind == "sale"]
+
+
+def sales(finds, visits):
+    """{(stage, step): [[item name, count, yen]]}: what each visit to a shop sells, everything
+    found since the one before. `visits`: the (stage, step) of a run's Mart stops. A Mart buys
+    what it doesn't sell (Task_SellItem_Yes, src/item_menu.c)."""
+    out, last = {}, (-1, -1)
+    for v in sorted(set(visits)):
+        rows = {}
+        for st, i, nm, yen in finds:
+            if last <= (st, i) < v:
+                n, y = rows.get(nm, (0, 0)); rows[nm] = n + 1, y + yen
+        if rows: out[v] = [[nm, n, y] for nm, (n, y) in rows.items()]
+        last = v
+    return out
+
+
 def route_income(graph, route, starter, run):
     """The payments by section: [(stage, kind, source, yen)]."""
     return [(st, kind, src, yen) for st, _, kind, src, yen in payments(graph, route, starter, run)]

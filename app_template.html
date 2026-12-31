@@ -1666,6 +1666,7 @@ function martWhy(s){
     hp.length ? `Use a ${row(hp[0])} when the next hit could knock your Pokémon out.` : "",
     cures.length ? `Use ${cures.map(b => `${/^[AEIOU]/.test(str(b[0])) ? "an" : "a"} ${row(b)}`).join(" or ")} after the battle, on a Pokémon that fights again before the next heal.` : "",
     lacking ? `${lacking} more healing item${lacking === 1 ? "" : "s"} would be safer, but the money does not reach.` : "",
+    m[9] && m[9].length ? `Sell here: ${listWords(m[9].map(([i, n, y]) => `${n > 1 ? `${n} × ` : ""}${esc(str(i))} (${yen(y)})`))}. They have no other use, and the plan counts on the money.` : "",
     kit.length ? `Keep the ${listOf(kit.map(b => `${row(b)}${b[1] === 1 ? "" : "s"}`))} for the League.` : "",
   ].filter(Boolean).join(" ");
 }
@@ -4030,7 +4031,7 @@ function rtRow(s, n, st, d, sid){
         : kind === "heal" ? `<span class="note">HP and PP fully restored — the next section budgets from full bars</span>`
         : kind === "train" && tr ? `<span class="note">Lv ${tr[1]} → ${tr[2]} · ${trainTime(tr)}</span>
           ${trainAfter(s) ? `<div class="rt-fly">${trainAfter(s)}</div>` : ""}
-          <div class="rt-fly">${trainWhere(s) ? `Fastest place you have reached: ${trainWhere(s)}` : "Grind in the first wild grass you reach"}</div>`
+          <div class="rt-fly">${trainWhere(s) ? `Fastest place you have reached: ${trainWhere(s)}` : tr[8] && tr[2] - tr[8] <= tr[1] ? "From your bag" : "Grind in the first wild grass you reach"}</div>`
         : kind === "mart" && s[19] ? `<span class="note">${esc(str(s[19][0]))}${shopHop(d, s) && `, ${shopHop(d, s)}`} · ${yen(s[19][1])}</span>
           <div class="rt-fly">${martWhy(s)}</div>`
         : kind === "hidden" ? `<span class="note" title="hidden items have no sprite — they're there from the start of the game">invisible — face the pinned tile, press A</span>` : ""}
@@ -4821,7 +4822,7 @@ function playDesc(ctx, row){
     if (!tr) return "";
     return `Before you go on, level <b>${esc(str(tr[0]))}</b> from Lv ${tr[1]} to Lv ${tr[2]}:
       ${trainTime(tr)}. ${trainAfter(st)} ${where ? `The fastest place you have reached: ${where}.`
-        : "Use the first wild grass you reach."} ${tr[6]
+        : tr[8] && tr[2] - tr[8] <= tr[1] ? "" : "Use the first wild grass you reach."} ${tr[6]
         ? `${esc(str(tr[7]))} is planned at that level.`
         : "The plan sends it into its next battle at that level."}${nextBit}`;
   }

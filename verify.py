@@ -1070,11 +1070,71 @@ for _sk, _team in CORE_TEAMS.items():
                 if how[:1] == ["Lv"] and int(how[1]) > max(l["levels"].get(x["by"], 0),
                                                            here[x["by"]]["level"]):
                     _lv_move.append((_sk, int(_st), l["enc"], x["by"], x["move"]))
-            led.credit(_K.battle_xp(l["steps"], l["kind"], {t["species"] for t in here.values()}, av),
-                       {tgt[n] for n in l["levels"]})
+            for _sp, _xp in _K.fight_xp(l, {t["species"] for t in here.values()}, av).items():
+                led.earn(_line[C.line_root(_sp)], _xp)
         if placed != len(on_way):
             _lv_bill.append((_sk, int(_st), "a grind on the way names no fight of the section"))
         _end, _pool = dict(led.exp), led.pool
+# Nobody in a core run earns by being along: a level comes from being sent out, the Exp. Share
+# (one holder, up, and only once the walk has it) or a grind on the page. And whoever fights
+# outside the League is kept over field_bag.HP_FLOOR, by what the bag holds or a shop sells.
+import candies as _CAN, field_bag as _FB, healing as _HL
+_idle_xp, _share_bad, _low_bad, _bag_bad, _candy_bad, _leads, _low_n = [], [], [], [], [], 0, 0
+_share_from = next((st["stage"] for st in _routej["stages"] for s in st["steps"] if "Exp. Share" in str(s.get("what"))), 99)
+for _sk in CORE_TEAMS:
+    _roots = {C.line_root(t) for t in CORE_TEAMS[_sk]}
+    for _st, _sec in sorted(CORE_RUNS[_sk].items(), key=lambda q: int(q[0])):
+        if not _sec or not _sec.get("team"): continue
+        _six = {t["name"]: t["species"] for t in _sec["team"] if C.line_root(t["species"]) in _roots}
+        _was, _paid, _can_have = {}, set(), None
+        for l in _sec["log"]:
+            if "levels" not in l: continue
+            _ground = {b["name"] for b in _sec["training"] if b.get("before") == l["id"]}
+            _idle_xp += [(_sk, _st, l["enc"], n, _was[n], lv) for n, lv in l["levels"].items()
+                         if n in _was and lv > _was[n] and n not in _paid | _ground]
+            _leads += sum(1 for x in l["steps"] if x.get("leadFor"))
+            _idle_xp += [(_sk, _st, l["enc"], x["leadFor"], "leads and is not along") for x in l["steps"]
+                         if x.get("leadFor") and x["leadFor"] not in l["levels"]]
+            _h = l.get("expShare")
+            if _h and (int(_st) <= _share_from or _h not in _six.values()): _share_bad.append((_sk, _st, l["enc"], _h))
+            for n, lv in l["levels"].items():
+                if lv > _was.get(n, 0): _was[n] = lv; _paid.discard(n)
+            _paid |= {x.get("by") for x in l["steps"]} | {x.get("leadFor") for x in l["steps"]} | {
+                n for n, sp in _six.items() if sp == _h}
+        _low = [(l["enc"], x["by"], x["hpLeft"]) for l in _sec["log"] if l["kind"] not in ("wild", "scripted")
+                for x in l["steps"] if x.get("by") and not x.get("selfKO") and x["hpLeft"] < 100 * _FB.HP_FLOOR - 1]
+        if int(_st) != _K.TAC.LEAGUE_STAGE and _low:
+            _low_n += len(_low)
+            # one the solver could not keep up is counted, and the page's danger badge says so
+            if not (_sec.get("bagUse") or {}).get("low") and not _sec["faints"]: _low_bad.append((_sk, _st, _low[:2]))
+        if int(_st) == _K.TAC.LEAGUE_STAGE:
+            _n = sum(b.get("candies", 0) for b in _sec["training"])
+            if _n > _CAN.held(_routej["stages"]) or any(b.get("candies", 0) > b["to"] - b["from"] for b in _sec["training"]):
+                _candy_bad.append((_sk, _n))
+        elif any(b.get("candies") for b in _sec.get("training", [])): _candy_bad.append((_sk, _st))
+    # the bag: nothing is used that the walk has not found by then or a shop reached before sells
+    _held = collections.Counter()
+    for st in _routej["stages"]:
+        _sec = CORE_RUNS[_sk].get(str(st["stage"])) or {}
+        _rows = [l for l in _sec.get("log", []) if l["kind"] not in ("wild", "scripted") and not l.get("catchOnly")]
+        _on_sale = {i for i in _FB.TAC.buyable_by(_routej, st["stage"] - 1) if i in _HL.HP}
+        _k = 0
+        for s in st["steps"]:
+            if s["kind"] == "trainer":
+                l = _rows[_k] if _k < len(_rows) else {}; _k += 1
+                for u in [*l.get("bagUse", ()), *l.get("ppUse", ())]:
+                    if _held[u["item"]] > 0: _held[u["item"]] -= 1
+                    elif u["item"] not in _on_sale: _bag_bad.append((_sk, st["stage"], l["enc"], u["what"]))
+            else:
+                _it = _HL.found(s) or (_FB._ETHER.get(s["what"]) if s["kind"] in ("item", "hidden") else None)
+                if _it: _held[_it] += 1
+check("nobody in a core run gains a level without being sent out, holding the Exp. Share or a grind",
+      not _idle_xp and (not CORE_TEAMS or _leads > 0), f"{_leads} leads, {len(_idle_xp)}: {_idle_xp[:4]}")
+check("the Exp. Share is held by one of the six, and only once the walk has it", not _share_bad, str(_share_bad[:4]))
+check("outside the League nobody fights on under a quarter of their HP unless the plan says it could not be helped",
+      not _low_bad, f"{_low_n} that could not, {len(_low_bad)}: {_low_bad[:4]}")
+check("every Potion, Ether and Elixir a core run uses was found or on sale by then", not _bag_bad, f"{len(_bag_bad)}: {_bag_bad[:4]}")
+check("Rare Candies are spent once each, on levels before the League", not _candy_bad, str(_candy_bad[:4]))
 check("no core fight is entered below the level its simulated result assumed",
       not _lv_low, f"{len(_lv_low)}: {_lv_low[:4]}")
 check("a core section starts with the experience the last one left",
@@ -3941,8 +4001,8 @@ for _sk, _team in CORE_TEAMS.items():
             if "levels" not in l: continue
             for b in _sec.get("training", []):
                 if b.get("before") == l["id"] and b["name"] in _here: led.raise_to(_here[b["name"]], b["to"])
-            led.credit(_K.battle_xp(l["steps"], l["kind"], {t["species"] for t in _sec["team"] if t["name"] in _here}, _gp_av),
-                       {_here[n] for n in l["levels"]})
+            for _sp, _xp in _K.fight_xp(l, {t["species"] for t in _sec["team"] if t["name"] in _here}, _gp_av).items():
+                led.earn(C.line_root(_sp), _xp)
         _end = dict(led.exp)
         for w in _sec.get("wildPlan", []):
             r = C.line_root(_gp_sp[w["lead"]])
@@ -6052,9 +6112,10 @@ for run, rows in _packed.items():
                 if _less.level(_here[n]) < lv: _bench_bad.append((run, stg, l["enc"], n, "shown above the level it reaches", lv))
                 if lv < l["levels"][n] and n in {x.get("by") for x in l["steps"]}:
                     _bench_bad.append((run, stg, l["enc"], n, "fights below the level simulated", lv, l["levels"][n]))
-            _xp = _K.battle_xp(l["steps"], l["kind"], {t["species"] for t in _sec["team"] if t["name"] in _here}, av)
-            _own.credit(_xp, {_here[n] for n in l["levels"]})
-            _less.credit(_xp, {_here[n] for n in _lv})
+            for _sp, _xp in _K.fight_xp(l, {t["species"] for t in _sec["team"] if t["name"] in _here}, av).items():
+                _own.earn(C.line_root(_sp), _xp)
+                # (in the PC it earns nothing, even with the Exp. Share on it)
+                if E.SPECIES[_sp]["name"] in _lv: _less.earn(C.line_root(_sp), _xp)
         _short = {r: x - _less.exp[r] for r, x in _own.exp.items()}
         _short["pool"] = _own.pool - _less.pool
 check("one of a core six that sits out for a bird goes in the PC and comes back at the ones the page names, nothing between needs it, and no fight is lower for the experience it missed",

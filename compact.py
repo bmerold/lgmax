@@ -4,7 +4,7 @@ fetch. Same information, far fewer bytes: repeated object
 keys become positional arrays, and shared strings become indices into pools.
 """
 import base64, collections, functools, json, os, re, sys
-import aides, ball_pool, balls, engine, evo_grind, playthrough, progression, capture, spares, stones, strip, trade_evos, training_cost
+import aides, ball_pool, balls, candies, engine, evo_grind, playthrough, progression, capture, spares, stones, strip, trade_evos, training_cost
 import trade_lines
 import mart_paths
 import spotted
@@ -479,6 +479,17 @@ def main():
                 "Route 1: he stops you there and takes you to the lab."
                 if s["what"] == strip.STARTER_STOP else None)
 
+    _to_sell = _E.finds_to_sell(graph, route)
+    _sale_of = {nm: yen for _st, _i, nm, yen in _to_sell}
+    def keep_note(s):
+        """What a find that is not used on the spot is for: money, or the levels before the League."""
+        if s["kind"] not in ("item", "hidden"): return None
+        if s["what"] in _sale_of:
+            return f"Its only use is the money: sell it at a Poké Mart for ¥{_sale_of[s['what']]:,}. The plan counts on that."
+        if s["what"] == candies.WHAT:
+            return "Keep it for the last levels before the League, where a level takes longest to train."
+        return None
+
     _species = {v["name"]: k for k, v in engine.SPECIES.items()}
     _avail = progression.full_availability()
     _runs = [(st, r) for by in secs["sections"].values() for st, r in by.items()] + [
@@ -510,7 +521,8 @@ def main():
         # bird thrown at with Ultra Balls first, how many of them are bought here (0: the
         # Poké Balls that follow them)] or 0, [how many of the rows are balls (they come first:
         # the rest is healing.py's), healing items the money did not reach, rows for the
-        # League alone]] -- one run's shopping list, made where the walk to the next
+        # League alone], [[find with no other use, count, yen], ...] sold here
+        # (economy.sales)] -- one run's shopping list, made where the walk to the next
         # stop passes the shop's town; the stop stands at the shop's door, its walk is that
         # one as far as the door, and the next stop's sets off from there. A flight, Teleport
         # or Dig that walk opens with stays in the next stop's slots: the page shows it first
@@ -538,7 +550,7 @@ def main():
                 [S(x) for x in s.get("species", [])],
                 1 if s.get("underfoot") else 0,
                 S(s.get("renewable")), s.get("hunt", 0),
-                S(" ".join(filter(None, [s.get("note") or oak_note(s) or late_note(s) or aide_note(s),
+                S(" ".join(filter(None, [s.get("note") or oak_note(s) or late_note(s) or aide_note(s) or keep_note(s),
                                          bike_notes.get(id(s)),
                                          # the plan throws it at nothing (balls.RESERVED)
                                          s["what"] == balls.MASTER_STOP and
@@ -554,10 +566,11 @@ def main():
                 [S(s["mart"][0]), s["mart"][1], [[S(b), n, yen] for b, n, yen in s["mart"][2]], s["mart"][3],
                  # the long catch this buy holds the balls of, how often they are enough (balls.sure_of), and if it can be had again
                  [S(s["mart"][4]), round(balls.sure_of(s["mart"][4]) * 100), 1 if s["mart"][4] in balls.BIRDS else 0] if s["mart"][4] else 0, s["mart"][5], s["mart"][6],
-                 [S(s["mart"][7][0]), s["mart"][7][1]] if s["mart"][7] else 0, s["mart"][8]]
+                 [S(s["mart"][7][0]), s["mart"][7][1]] if s["mart"][7] else 0, s["mart"][8],
+                 [[S(nm), n, yen] for nm, n, yen in s["mart"][9]]]
                 if s.get("mart") else 0]
 
-    def mart_stops(legs, steps, buys, broke, heals, heal_cut, stage, walks):
+    def mart_stops(legs, steps, buys, broke, heals, heal_cut, stage, walks, sold):
         """Put one run's shopping of a section, its Poké Balls and healing items (`heals`),
         into `legs` (in place), each shop door as one list and a stop of its own just before
         the route step whose walk passes it (balls.plan_run
@@ -565,7 +578,8 @@ def main():
         the page's is cut in two at the shop's door (mart_paths.py): the first part is this
         stop's, the rest goes in `walks` {id(route step): (path, steps)}. `steps`: the section's
         route steps, the objects the legs hold.
-        `broke`, `heal_cut`: the plan's passes the money cut short."""
+        `broke`, `heal_cut`: the plan's passes the money cut short. `sold`: economy.sales."""
+        sold = dict(sold)
         # one visit for all the floors of Celadon's Dept. Store: a door, not a counter
         doors = _c.defaultdict(set)
         for b in buys + heals: doors[(b["step"], balls.door(b["mart"])[0])].add(b["mart"])
@@ -595,7 +609,9 @@ def main():
                              # how many rows are for the League alone
                              [len({b["ball"] for b in bs}),
                               sum(x["missing"] for x in heal_cut if here(x)),
-                              len({h["item"] for h in hs if h.get("league")} - {h["item"] for h in hs if not h.get("league")})]]}
+                              len({h["item"] for h in hs if h.get("league")} - {h["item"] for h in hs if not h.get("league")})],
+                             # what is sold here, at the first shop of a walk that passes two
+                             sold.pop((stage, i), [])]}
             li, si = next((li, si) for li, stops in enumerate(legs) for si, s in enumerate(stops) if s is steps[i])
             legs[li].insert(si, stop)
 
@@ -682,7 +698,8 @@ def main():
                            lambda *a: train_stop(stage, walks, *a), steps, held)
         walk_of = lambda s: walks.get(id(s), (s["path"], s["walk"]))
         mart_stops([stops for _, _, stops in cut], steps, *([x for x in plan[k] if x["stage"] == stage]
-                                                             for k in ("buys", "broke", "heals", "healCut")), stage, walks)
+                                                             for k in ("buys", "broke", "heals", "healCut")), stage, walks,
+                   _E.sales(_to_sell, [(b["stage"], b["step"]) for b in plan["buys"] + plan["heals"]]))
         for leg, merged, stops in cut:
             # this leg's maps in the order the walk meets them, with the
             # walk itself as polyline runs per map
