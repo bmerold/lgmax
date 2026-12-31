@@ -546,6 +546,10 @@ LOCATION_STAGE = {
     "SilphCo_6F": 23, "SilphCo_7F": 23, "SilphCo_8F": 23, "SilphCo_9F": 23,
     "SilphCo_10F": 23, "SilphCo_11F": 23,
     "SaffronCity_Gym": 24,
+    # A Rocket stands in the Copycat's doorway until Giovanni is beaten in Silph Co.
+    # (data/maps/SaffronCity/map.json, FLAG_HIDE_SAFFRON_ROCKETS; SilphCo_11F scripts.inc
+    # sets it), so the house opens after that stage, not when the city does.
+    "SaffronCity_CopycatsHouse_1F": 24, "SaffronCity_CopycatsHouse_2F": 24,
     "Route19": 25, "Route20": 25, "Route21_North": 25, "Route21_South": 25,
     "PokemonMansion_1F": 26, "PokemonMansion_2F": 26, "PokemonMansion_3F": 26,
     "PokemonMansion_B1F": 26,
