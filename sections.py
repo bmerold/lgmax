@@ -1236,10 +1236,8 @@ def assign_hms(team, stage, level, badges, avail, opponents, starter,
     Returns (plan, extra members to add to the party).
     """
     req = [mv for mv in HM.moves_here(stage) if mv not in skip]
-    # Teleport rides along as a field move on the legs the route uses it (it saves
-    # the walk back to a Center). Unlike an HM it's optional -- worth a spare slot
-    # or a carrier, never a sacrificed attack -- so it's pulled out before the
-    # last-resort branch below.
+    # Teleport is needed like an HM on the legs the route uses it: the walk is drawn from
+    # its landing, so a party without it has no way to follow. An Abra is caught knowing it.
     if teleport and TELE_MOVE not in req:
         req.append(TELE_MOVE)
     plan, extra = [], []
@@ -1348,15 +1346,11 @@ def assign_hms(team, stage, level, badges, avail, opponents, starter,
         uncovered = [mv for mv in uncovered if mv not in covers]
 
     uncovered += held_back
-    # Teleport is a convenience, not a barrier: if no spare slot or carrier took
-    # it, leave it -- the route's teleport hops just cost the full walk instead.
-    # Nobody gives up an attack for it.
-    uncovered = [mv for mv in uncovered if mv != TELE_MOVE]
 
     # ---- 4: last resort, someone gives up a move
     for mv in list(uncovered):
         if mv not in uncovered: continue   # a prior swap already covered it
-        able = [m for m in team + extra if HM.can_learn(m.species, mv) and overwritable(m, stage)]
+        able = [m for m in team + extra if field_can_learn(m.species, mv) and overwritable(m, stage)]
         cands = [m for m in able if fits(m.species, mv)]
         if not cands and mv == FLY_MOVE and late_fly:
             # nobody in hand can take it: the one that knows it keeps it, and an
@@ -1384,7 +1378,7 @@ def assign_hms(team, stage, level, badges, avail, opponents, starter,
                 if C.starter_of(sp) not in (None, starter): continue
                 if not TC.evolved_by(sp, level, avail): continue
                 if TC.outgrown(sp, stage, level, avail): continue
-                if not HM.can_learn(sp, mv) or not fits(sp, mv): continue
+                if not field_can_learn(sp, mv) or not fits(sp, mv): continue
                 # same stone budget as the carrier step: a swapped-in body that is
                 # a Moon-Stone evolution still needs a stone the run has by now.
                 if not moon_ok(sp, stage, (moon_used or set()) |
@@ -1392,7 +1386,7 @@ def assign_hms(team, stage, level, badges, avail, opponents, starter,
                     continue
                 pm = O.player_mon(sp, level)
                 mpool = O.move_pool(sp, level, stage)
-                covers = sum(1 for x in uncovered if HM.can_learn(sp, x))
+                covers = sum(1 for x in uncovered if field_can_learn(sp, x))
                 fight = max((move_value(pm, x, opponents, badges) for x in mpool),
                             default=0.0)
                 # the helper already carrying a field move this run swaps back in
@@ -1409,7 +1403,7 @@ def assign_hms(team, stage, level, badges, avail, opponents, starter,
                     default=0.0))
                 team.remove(worst)
                 if worst.species in chosen: chosen.remove(worst.species)
-                mine = [x for x in uncovered if HM.can_learn(sp, x) and fits(sp, x)]
+                mine = [x for x in uncovered if field_can_learn(sp, x) and fits(sp, x)]
                 mvs = list(dict.fromkeys([*mine, *stuck_hms(sp, stage),
                                           *choose_moveset(pm, mpool, opponents, badges)]))
                 m = Member(pm, mvs[:4], mpool, obey_factor(sp, level, badges, avail))
@@ -3039,7 +3033,7 @@ def as_held(m, stage, avail, roster, jobs):
         form = pre
     if form == m.species: return form
     pool = O.move_pool(form, have, stage)
-    return form if all(mv in pool or HM.can_learn(form, mv) for mv in jobs) else m.species
+    return form if all(mv in pool or field_can_learn(form, mv) for mv in jobs) else m.species
 
 def settle_idle(team, idle, stage, level, badges, avail, roster, hm_plan):
     """Put each member that fights nobody back at the level it really has, with the moves
@@ -4003,7 +3997,7 @@ def _solve_section(stage, encs, starter, avail, tm_value=None, carry=None, moon_
                 for p in hm_plan if p["move"] != TELE_MOVE],
         # Teleport is a field move, not an HM (level-up, no item/badge/obstacle),
         # so it's reported on its own -- who on the party carries it for the legs
-        # the route teleports on. None when the party couldn't spare a slot.
+        # the route teleports on, or None where it doesn't.
         "teleport": next(({"name": E.MOVES[TELE_MOVE]["name"], "by": p["by"],
                            "species": p["species"], "how": p["how"]}
                           for p in hm_plan
