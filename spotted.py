@@ -231,7 +231,7 @@ class Walks:
         def leave(j):
             """The map is loaded again: everyone is back in their place."""
             for t, tile in moved.items():
-                if tile[1:] != (t.x, t.y) and self.left.get((t.map, t.x, t.y), k + 1) > k: ghosts[t.map].add(tile)
+                if tile[1:] != (t.x, t.y): ghosts[t.map].add((tile, self.left.get((t.map, t.x, t.y), len(self.steps))))
                 if t in said and out[said[t]][2]:
                     out[said[t]][2] = (out[said[t]][2][0], min(j, made_at.get(self.left.get((t.map, t.x, t.y)), j)))
             moved.clear()
@@ -251,7 +251,7 @@ class Walks:
                 last = n == len(visits) - 1
                 seg = tuple(seg)
                 key = (due, foe if last else None, pos, seg, frozenset(moved.items()),
-                       frozenset(ghosts[seg[0][0]]), ahead if last else None, step is None)
+                       frozenset(tile for tile, gone in ghosts[seg[0][0]] if gone >= due), ahead if last else None, step is None)
                 if key not in self.memo: self.memo[key] = self._visit(stage, *key)
                 tiles, steps, who, to, wait = self.memo[key]
                 more += steps - (len(seg) - 1)
