@@ -295,7 +295,7 @@ def main():
                 l.get("count", 0), 1 if l.get("patchedAfter") else 0,
                 [[S(n), lv] for n, lv in l["levels"].items()] if l.get("levels") else 0,
                 [[S(u["what"]), S(u["on"]), u["when"], S(u.get("move"))] for u in l["bagUse"]] if l.get("bagUse") else 0,
-                S(E.SPECIES[l["expShare"]]["name"]) if l.get("expShare") else -1,
+                S(engine.SPECIES[l["expShare"]]["name"]) if l.get("expShare") else -1,
                 [[S(u["what"]), S(u["on"]), S(u["move"])] for u in l["ppUse"]] if l.get("ppUse") else 0]
 
     def merge_walks(log):
