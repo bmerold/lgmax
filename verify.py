@@ -1725,6 +1725,7 @@ check("the route is one continuous walk", not disc, str(disc[:5]))
 # tile.
 import world as WORLD
 _indoor_hop, _bad_dig, _bad_digland, _sevii_fly = [], [], [], []
+_way_in, _south = None, False
 for st in routej["stages"]:
     _pe = st["startsAt"]
     for s in st["steps"]:
@@ -1748,17 +1749,26 @@ for st in routej["stages"]:
                 _bad_digland.append((st["stage"], land, s["what"]))
         elif (s.get("fly") or s.get("teleport")) and _pe and not WORLD.fly_origin(_pe[0]):
             _indoor_hop.append((st["stage"], _pe[0], s["what"]))
-        # Dig / Escape Rope is the inverse: it only works INSIDE an escapable
-        # cave (allow_escaping), and only from one with a single mouth (else you
-        # can't know which end it drops you at) -- world.dungeon_mouth vets both.
-        if s.get("dig") and _pe and WORLD.dungeon_mouth(_pe) is None:
-            _bad_dig.append((st["stage"], _pe[0], s["what"]))
+        # Dig / Escape Rope is the inverse: it only works INSIDE a cave or building that
+        # can be escaped (allow_escaping), and comes out at the last door the walk went in
+        # by from the open air (UpdateEscapeWarp, src/overworld.c), replayed here from the
+        # drawn walks: below a door, or on its tile if walked in facing down.
+        if s.get("dig") and _pe and (not WORLD.R.maps()[_pe[0]].get("allow_escaping") or st["stage"] < 9
+                                     or s["path"][0] != _way_in or s["dig"] != _way_in[0]):
+            _bad_dig.append((st["stage"], _pe[0], s["what"], s["path"][0], _way_in))
+        for _a, _b in zip(s["path"], s["path"][1:]):
+            if _a[0] == _b[0]: _south = _b[2] > _a[2]; continue
+            _outside = [WORLD.R.maps()[_m]["map_type"] in ("MAP_TYPE_ROUTE", "MAP_TYPE_TOWN", "MAP_TYPE_CITY") for _m in (_a[0], _b[0])]
+            if _b[0] == "ThreeIsland_BerryForest": _way_in = ["ThreeIsland_BondBridge", 12, 6]     # its scripts.inc
+            elif _outside == [True, False] and _a[0] != "ViridianForest":
+                _way_in = [_a[0], _a[1], _a[2] + (tuple(_a[1:]) in WORLD.grid(_a[0]).warp_tiles and not _south)]
+            _south = False
         if s["path"]: _pe = s["path"][-1]
 check("the walk never Flies or Teleports out of a cave or building",
       not _indoor_hop, str(_indoor_hop[:4]))
 check("the walk never Flies off the Sevii Islands (ferry only)",
       not _sevii_fly, str(_sevii_fly[:4]))
-check("the walk only Digs out from inside a single-entrance cave",
+check("every Dig or Escape Rope sets off where it can be used and comes out at the door walked in by",
       not _bad_dig, str(_bad_dig[:4]))
 check("Dig-then-Fly only returns to a town cleared in an earlier stage",
       not _bad_digland, str(_bad_digland[:4]))

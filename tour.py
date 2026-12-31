@@ -2209,9 +2209,82 @@ def teleport_back(route):
         print(f"  Teleport back to {heal['map']} at the end of section {stage}: {gain} steps saved")
     return saved
 
+# The Berry Forest is an outdoor map, so its scripts set the way out themselves
+# (setescapewarp, data/maps/ThreeIsland_BerryForest/scripts.inc)
+SCRIPTED_ESCAPE = {"ThreeIsland_BerryForest": ("ThreeIsland_BondBridge", 12, 6)}
+_GAME_OUTDOORS = {"MAP_TYPE_ROUTE", "MAP_TYPE_TOWN", "MAP_TYPE_CITY", "MAP_TYPE_OCEAN_ROUTE"}   # IsMapTypeOutdoors
+
+def escape_warp(path, last):
+    """Where Dig or an Escape Rope comes out after walking `path`: before the last door that
+    led in from the open air, whatever caves and floors followed (UpdateEscapeWarp,
+    src/overworld.c). `last` is the answer before this walk."""
+    out = lambda m: R.maps()[m]["map_type"] in _GAME_OUTDOORS
+    for i, (a, b) in enumerate(zip(path, path[1:])):
+        if b[0] in SCRIPTED_ESCAPE and a[0] != b[0]: last = SCRIPTED_ESCAPE[b[0]]
+        elif a[0] != b[0] and out(a[0]) and not out(b[0]) and a[0] != "ViridianForest":
+            m, x, y = a
+            south = i and path[i - 1][0] == m and path[i - 1][2] < y      # walked in facing down
+            if (x, y) in WD.grid(m).warp_tiles and not south: y += 1
+            last = (m, x, y)
+    return last
+
+def dig_out(route):
+    """Dig or an Escape Rope for every walk out of a cave or building it shortens, in place:
+    the order of the stops stays. solve() prices only a cave with one door, since where the
+    others drop you hangs on the way in; on the finished route that is known. It also sets
+    down each hop solve() made at the door really come in by. -> steps saved."""
+    cones, t2c, saved = aggro_cones(), {v: k for k, v in R.trainer_tiles().items()}, 0
+    legs = lambda p: [[m, x, y] for m, x, y in corners(p)]
+    opened, fought, here, last = set(), set(), None, None
+    ropes = 0
+    for st in route:
+        stage, steps = st["stage"], st["steps"]
+        for k, s in enumerate(steps):
+            path, had = s["path"], s.get("dig")
+            if (stage >= DIG_STAGE and path and here and last and not (s.get("fly") or s.get("teleport") or s.get("digFly"))
+                    and not s.get("boulderPaths") and R.maps()[here[0]].get("allow_escaping")):
+                gates, goal = gates_before(steps, k, opened), tuple(path[-1])
+                # a Mansion walk hangs on its switches, which a stored path no longer shows
+                fixed = goal[0] in WD.MANSION_FLOORS or bool(s.get("presses"))
+                p = draw_gated(tuple(last), goal, stage, gates)
+                foot = draw_gated(here, goal, stage, gates) if had and here[0] not in WD.MANSION_FLOORS else None
+                walk = len(foot) - 1 if foot and _clears(foot, fought, cones, t2c) else INF if had else s["walk"]
+                if had and goal[0] in WD.MANSION_FLOORS:
+                    # drawn through its switches already: it only sets off at the door's step
+                    if tuple(path[0]) != tuple(last) and path[0][0] == last[0]:
+                        s.update(path=[list(last)] + path, walk=s["walk"] + 1); saved -= 1
+                elif p and not fixed and _clears(p, fought | {(s.get("enc") or "").split(":")[-1]}, cones, t2c) \
+                        and len(p) - 1 + DIG_COST < walk:
+                    saved += s["walk"] - (len(p) - 1 + DIG_COST)
+                    s.update(path=legs(p), walk=len(p) - 1 + DIG_COST, dig=last[0])
+                elif had and foot and walk < INF:
+                    saved += s["walk"] - walk
+                    s.update(path=legs(foot), walk=walk); del s["dig"]
+            if had or s.get("dig") or s.get("digFly"):
+                note = re.sub(r"\s*Use Dig \(or an Escape Rope\) — you pop straight out to .*?no fight wants it\.", "", s.get("note") or "")
+                if s.get("dig"):
+                    how = (f"Use an Escape Rope (you have {ropes} left from the way here; Dig does the same)" if ropes else
+                           "Use Dig (TM28, from Cerulean's Rocket grunt, on anyone along), or an Escape Rope (¥550 at a Poké Mart)")
+                    note = f"{how}: you come out in {G.pretty_location(s['dig'])}, then walk on. {note}".strip()
+                ropes = max(0, ropes - 1)
+                if note: s["note"] = note
+                else: s.pop("note", None)
+            if s["kind"] in ("item", "hidden") and s["what"] == "Escape Rope": ropes += 1
+            if s["kind"] == "trainer": fought.add((s.get("enc") or "").split(":")[-1])
+            last = escape_warp(s["path"], last)
+            if s["path"]: here = tuple(s["path"][-1])
+        st["stepTotal"] = sum(s["walk"] for s in steps)
+        for s in steps:
+            tok = gate_token({**s, "x": s["at"][0], "y": s["at"][1]})
+            if tok: opened.add(tok)
+    return saved
+
 def main():
     print("routing the whole game...", flush=True)
     out = solve()
+    dug = int(dig_out(out["stages"]))
+    print(f"  Dig and Escape Ropes, from the door last come in by: {dug} steps saved")
+    out["stepTotal"] -= dug
     out["stepTotal"] -= int(teleport_back(out["stages"]))
     out["renewables"] = ambient_renewables()
     with open(f"{OUT}/route.json", "w") as f:

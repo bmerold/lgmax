@@ -151,6 +151,10 @@ JSON in `data/`. `tour.py` runs before `sections.py`, so `sections.py` may read 
   healed at, from the open air, only between the Abra catch and Fly, and never with another Center
   passed in between. The pickups of the way back move to the way out. `sections.assign_hms` treats it
   like an HM where the route uses it: somebody always carries it.
+- **Dig and Escape Ropes come out at the last door walked in by from the open air**
+  (`UpdateEscapeWarp`), whatever caves followed. `tour.solve` prices one-door caves only;
+  `tour.dig_out` then follows the finished route, sets every hop down at the real door and adds
+  one wherever it beats the walk. The note says how many found ropes are left. verify.py replays the doors.
 - **The matchup space is standalone (not in build.sh yet).** `matchups.py` tabulates every
   one-on-one fight (species × level × move vs every trainer Pokémon, plus the foe's four moves
   back) independent of version/starter/trades into `data/matchups.bin.gz` (~90 s). `mq.py`
