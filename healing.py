@@ -274,7 +274,7 @@ def script(route, run, hand, states):
             if met: lead[w["map"]] = (w["battles"] / walked[w["map"]], met)
         fought, fights = 0, sum(s["kind"] == "trainer" for s in st["steps"])
         for i, s in enumerate(st["steps"]):
-            e = {"stage": stage, "steps": s["walk"], "wild": [], "duels": [], "catch": [], "after": False,
+            e = {"stage": stage, "steps": s["walk"], "wild": [], "duels": [], "catch": [], "after": False, "mends": (),
                  # the heals the solver has: the section's start (unless the walk passes none),
                  # the route's own stops, the ones the log puts after a battle, and one the walk
                  # passes after the section's last trainer: the next section's start, which the
@@ -285,6 +285,10 @@ def script(route, run, hand, states):
                 if m in lead: e["wild"].append((lead[m][0] * tiles, lead[m][1]))
             if s["kind"] == "trainer":
                 if fought < len(rows):
+                    # a core run's Potions before the battle (field_bag.py); the ones in it
+                    # are used by the trials' own rule
+                    e["mends"] = [(C.line_root(names[u["on"]]), u["item"]) for u in rows[fought].get("bagUse", ())
+                                  if not u["when"] and u["item"] in HP]
                     if not league: e["duels"] = _fight(rows[fought], sec, badges)
                     e["after"] = bool(rows[fought].get("healedAfter"))
                 fought += 1
@@ -448,6 +452,14 @@ class _Trial:
             self.lost[root] = self.lost.get(root, 0) + e["steps"] // POISON_STEPS
             if self.lost[root] >= tops[root]: self.lost[root] = None; del self.status[root]
         for d, turns in e["catch"]: self.duel(rng, d, math.ceil(turns)); self.mend(e, tops, d.root, ())
+        for root, item in e["mends"]:
+            lost = self.lost.get(root, 0)
+            # skipped by one that these rolls left with little to heal
+            if not lost or 2 * lost < min(HP[item], tops.get(root, FULL)): continue
+            use = item if self.bag[item] > 0 else self.open.get("hp") or min(
+                (i for i in HP if self.bag[i] > 0), key=lambda i: (abs(HP[i] - HP[item]), i), default=None)
+            if use is None: self.lacked["hp"] += 1; self.gap = min(self.gap, lost); continue
+            self._take(use); self.lost[root] = max(0, lost - HP[use])
         for d in e["duels"]: self.duel(rng, d)
         for root in {d.root for d in e["duels"]}: self.mend(e, tops, root, ())
         if e["after"]: self.lost.clear(); self.status.clear()

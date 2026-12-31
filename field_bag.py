@@ -87,10 +87,34 @@ class Bag:
     def take(self, item):
         if self.held[item] > 0: self.held[item] -= 1
 
+    def pp_items(self):
+        """The Ethers and Elixirs held, the least first: what the League can draw on."""
+        return tuple(i for i in sorted(ETHERS, key=lambda i: (ETHERS[i][1], ETHERS[i][0]))
+                     for _ in range(self.held[i]))
+
     def ether(self):
         """The least of the Ethers and Elixirs held, or None."""
         have = [i for i in ETHERS if self.held[i] > 0]
         return min(have, key=lambda i: (ETHERS[i][1], ETHERS[i][0])) if have else None
+
+
+def between_rooms(team, bag, done, left):
+    """After a League member, with `left` still to come: PP put back into each move that at the
+    rate it has been used over the `done` rooms would run out. Between two of them the bag
+    takes no turn. `bag` (a list, least first) loses what is used. -> rows for the log."""
+    out = []
+    while bag and left > 0:
+        short = [(m.used[mv] / done * left - m.pp[mv], m, mv) for m in team for mv in m.moves
+                 if m.used.get(mv, 0) >= 1 and m.pp[mv] < E.MOVES[mv]["pp"] - 1]
+        short = [x for x in short if x[0] > 0]
+        if not short: break
+        _n, m, mv = max(short, key=lambda x: (x[0], x[1].species, x[2]))
+        item = bag.pop(0); give, every = ETHERS[item]
+        for x in (m.moves if every else [mv]):
+            m.pp[x] = min(E.MOVES[x]["pp"], m.pp[x] + give)
+        out.append({"item": item, "what": H.name(item), "on": m.name,
+                    "move": None if every else E.MOVES[mv]["name"]})
+    return out
 
 
 class Kept:

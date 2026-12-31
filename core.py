@@ -856,7 +856,8 @@ def solve_core_run(starter, targets, avail, tm_value=None):
                 hm_helpers=tuple(helpers),
                 skip_hms=frozenset() if fly_ok else frozenset({"MOVE_FLY"}),
                 member_levels={f: lv_of[t] for t, f in forms.items()},
-                replay_seed=replay_seed, idle_share=idle_share, levelling=levelling)
+                replay_seed=replay_seed, idle_share=idle_share, levelling=levelling,
+                pp_items=bag.pp_items() if stage == TAC.LEAGUE_STAGE else ())
             # a grind at its real time, as the experience that saves one is priced (catch_up)
             cost = res["turns"] + sum(b["sec"] for b in res.get("training", [])) / _exp().SEC_PER_TURN
             walked = res.get("_walk")

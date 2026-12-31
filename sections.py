@@ -33,6 +33,7 @@ import measure as MEAS
 import tactics as TAC
 import route_order as R
 import training_cost as TC
+import field_bag as FB
 import pc_walk as PW
 
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
@@ -2530,15 +2531,20 @@ def _roll_segment(rng, m, p, thr, opp, rem, hp_to, switched, faster, slots,
 # the party build's and the final one -- levels the same way. Never on at the
 # League, whose replays (core.league_replays) are keyed without it.
 LEVELLING = None
+# The Ethers and Elixirs a core six has left for the League (field_bag.py), set for one
+# solve in the same way; LAST_SOLVE carries them to its replays.
+LEAGUE_PP = ()
 
 def run_section(team, battles, badges, heal_after_idx, tm_value=None,
-                carry=None, stage=None, rng=None):
+                carry=None, stage=None, rng=None, pp_items=None):
     """Walk the section with one party, no items. Returns a full ledger.
     With `rng` (a random.Random) it is a replay: every segment is played with
     real accuracy, damage and item rolls (rolls.py) instead of drawn as its
     median outcome, and the planner re-plans from what actually happened.
     `carry` seeds members with the HP and PP they ended the previous section
-    on, for the stage boundaries the game leaves unhealed."""
+    on, for the stage boundaries the game leaves unhealed. `pp_items`: the Ethers and
+    Elixirs in the bag, used between League members (LEAGUE_PP where not given)."""
+    pp_bag = list(LEAGUE_PP if pp_items is None else pp_items)
     for m in team:
         m.reset()
         c = carry.get(m.species) if carry else None
@@ -2812,6 +2818,9 @@ def run_section(team, battles, badges, heal_after_idx, tm_value=None,
                 if patch_up_cost(m, kit):
                     m.patch_up()
             log[-1]["patchedAfter"] = True
+            if pp_bag:
+                gave = FB.between_rooms(team, pp_bag, bi + 1, len(battles) - bi - 1)
+                if gave: log[-1]["ppUse"] = gave
         if bi in heal_after_idx:
             why = (heal_after_idx[bi]
                    if isinstance(heal_after_idx, dict) else True)
@@ -3460,7 +3469,8 @@ def replays(z):
     def played(seed):
         if seed not in games:
             r = run_section(z["team"], z["battles"], z["badges"], z["heal_idx"],
-                            carry=z["carry"], stage=z["stage"], rng=random.Random(seed))
+                            carry=z["carry"], stage=z["stage"], rng=random.Random(seed),
+                            pp_items=z.get("pp") or ())
             games[seed] = {
                 "won": not r["failed"], "faints": r["faints"],
                 "hitters": league_hitters(r["log"]),
@@ -3485,7 +3495,7 @@ def replay_key(z):
                      [(o["species"], o["level"], o["stats"], o["moves"],
                        o.get("ability"), o.get("item")) for o in e.get("_mons", [])])
                     for e in z["battles"]],
-        "badges": z["badges"], "heal": z["heal_idx"], "carry": z["carry"],
+        "badges": z["badges"], "heal": z["heal_idx"], "carry": z["carry"], "pp": tuple(z.get("pp") or ()),
         "stage": z["stage"], "join": JOIN_AT, "crowd": CROWD, "moveJoin": MOVE_JOIN,
         "carried": CARRIED if any(c[3] for c in CROWD.values()) else None})
 
@@ -3583,17 +3593,18 @@ def _levelled(args, kw, levelling):
     """_solve_section. `levelling` (core.FightLevels) has the core gain its levels fight by
     fight on every walk of this solve; the result then carries the chosen walk as "_walk",
     for core.solve_core_run to take off."""
-    global LEVELLING
-    LEVELLING = levelling
+    global LEVELLING, LEAGUE_PP
+    LEVELLING, LEAGUE_PP = levelling, tuple(kw.get("pp_items") or ())
     try:
         return _solve_section(*args, **kw)
     finally:
-        LEVELLING = None
+        LEVELLING, LEAGUE_PP = None, ()
 
 def _solve_section(stage, encs, starter, avail, tm_value=None, carry=None, moon_used=None,
                    level_override=None, heal_override=None, train_roster=None, plan=None,
                    bill_weight=1.0, core=None, specialists=True, skip_hms=frozenset(),
-                   hm_helpers=(), member_levels=None, replay_seed=None, idle_share=LEAGUE_THROW_SHARE):
+                   hm_helpers=(), member_levels=None, replay_seed=None, idle_share=LEAGUE_THROW_SHARE,
+                   pp_items=()):
     """One section's party. `core` (the core approach) is a list of species that
     are always fielded -- never pruned, swapped or evicted for an HM carrier --
     and `specialists` says whether anything else may join them for this section.
@@ -3603,7 +3614,8 @@ def _solve_section(stage, encs, starter, avail, tm_value=None, carry=None, moon_
     `replay_seed` reports that real-roll replay of the chosen party instead of its
     typical outcome (core.league_replays); the choice itself is unaffected.
     `idle_share` is the share of the League's replays that must throw a shop TM for it to
-    be bought; None leaves every idle one on, for a League level only being tried out."""
+    be bought; None leaves every idle one on, for a League level only being tried out.
+    `pp_items`: LEAGUE_PP, set by _levelled."""
     st = P.STAGE_BY_ID[stage]
     # level_override lets the recommended-level calculator try a candidate level
     # without touching the progression curve; badges stay stage-based.
@@ -3858,7 +3870,7 @@ def _solve_section(stage, encs, starter, avail, tm_value=None, carry=None, moon_
     if final["walk"]: final["walk"].show(final["team"])
     # what a replay needs to fight this section again with the chosen party
     # (league_sets' random-roll trials); in-process only, never serialized
-    LAST_SOLVE.update(team=[Member(m.mon, list(m.moves), m.pool, m.obey) for m in team],
+    LAST_SOLVE.update(pp=LEAGUE_PP, team=[Member(m.mon, list(m.moves), m.pool, m.obey) for m in team],
                       battles=battles, badges=badges,
                       heal_idx=heal_idx, carry=carry, stage=stage)
     league_use = {}
