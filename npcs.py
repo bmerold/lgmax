@@ -220,24 +220,26 @@ def people(route, maps):
     """{map: [(graphics id, facing, x, y, from, until)]}: each place somebody stands, there once
     the stop `from` is done and until `until` is (Story.name)."""
     story, out = Story(route), collections.defaultdict(list)
-    for mp, g, face, x, y, since, until, _ in _places(story, maps): out[mp].append((g, face, x, y, story.name(since), story.name(until)))
+    for mp, g, face, x, y, since, until, *_ in _places(story, maps): out[mp].append((g, face, x, y, story.name(since), story.name(until)))
     return dict(out)
 
 
 def in_the_way(route, maps):
     """What map.json alone gets wrong about who stands in the way, for a walk: ({map: [(tile,
-    from, until)]} of the places a script puts somebody, {(map, x, y): the stop that takes away
-    for good whoever is there}); stops by their index."""
+    from, until)]} of the places a script puts somebody, or the story brings or takes away
+    somebody who is no trainer, {(map, x, y): the stop that takes away for good whoever is
+    there}); stops by their index."""
     put, left = collections.defaultdict(list), {}
-    for mp, _, _, x, y, since, until, moved in _places(Story(route), maps):
-        if moved: put[mp].append(((mp, x, y), since, until))
-        elif until is not None: left[(mp, x, y)] = until
+    for mp, _, _, x, y, since, until, moved, wall in _places(Story(route), maps):
+        if moved or wall: put[mp].append(((mp, x, y), since, until))
+        if until is not None and not moved: left[(mp, x, y)] = until
     return dict(put), left
 
 
 def _places(story, maps):
     """(map, graphics id, facing, x, y, index of the stop they are there from, of the one they are
-    gone after, whether a script put them there) of each place somebody stands."""
+    gone after, whether a script put them there, whether they are there for part of the story,
+    stand still and are no trainer) of each place somebody stands."""
     for mp in maps:
         for i, o in enumerate(R.maps().get(mp, {}).get("object_events", [])):
             gfx, who = o.get("graphics_id", ""), (mp, _local_id(i, o))
@@ -245,6 +247,8 @@ def _places(story, maps):
             there = story.shown(o["flag"]) if o.get("flag", "0") != "0" else (None, None)
             if there is False: continue
             since, until = there
+            wall = (there != (None, None) and o.get("trainer_type", "TRAINER_TYPE_NONE") == "TRAINER_TYPE_NONE"
+                    and not {"WANDER", "WALK", "RUN"} & set(o.get("movement_type", "").split("_")))
             if gfx.startswith("OBJ_EVENT_GFX_VAR") and who not in GFX: continue      # Fuchsia's fossil Pokémon, the one not picked
             places = [(x, y, face, story.at(end) if end else None) for x, y, face, end in MOVED.get(who, ())]
             if not places or places[-1][3] is not None:
@@ -256,6 +260,6 @@ def _places(story, maps):
                 g = GFX[who][min(k, len(GFX[who]) - 1)] if who in GFX else gfx
                 last = min((n for n in (end, until) if n is not None), default=None)
                 if since is None or last is None or since < last:
-                    yield mp, g, face or M.facing_of(o.get("movement_type")), x, y, since, last, end is not None
+                    yield mp, g, face or M.facing_of(o.get("movement_type")), x, y, since, last, end is not None, wall
                 since = end if since is None or (end is not None and end > since) else since
                 if until is not None and since is not None and since >= until: break

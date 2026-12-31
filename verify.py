@@ -4685,7 +4685,7 @@ def _walk_faults(stops):
                     fault, slide = _bad_move(way[n - 1][:3], at, stage, slide)
                     if fault and not (way[n - 1][:3] in drawn and at in drawn): bad.append((j, fault, at))
                     if own and at not in drawn and ((x, y) in g.obstacle_hm or not swims and _MP.on_water(at) or (x, y) in g.warp_tiles
-                                                    or (x, y) in g.blockers and not any(w[1:3] == (x, y) for w in crowd)):
+                                                    or (x, y) in g.blockers and (x, y) not in _folk(m, due)[1] and not any(w[1:3] == (x, y) for w in crowd)):
                         bad.append((j, "over water, an obstacle, a door or somebody", at))
             for w in crowd:
                 if w[0] in beaten or (x, y) not in _seen_from(m, w): continue

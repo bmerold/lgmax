@@ -150,19 +150,20 @@ def _scenes(name):
             | WD.grid(name).warp_tiles)
 
 
-def _shut(tile, own, swim):
+def _shut(tile, own, swim, scenes=False):
     """What a way round must not add to the route's own walk: mart_paths.off_limits but for the
     trainers, who are `walk`'s own business, and anything that starts a scene. In the Pokémon
-    Mansion the statues' barriers may stand either way, so only floor open in both will do."""
+    Mansion the statues' barriers may stand either way, so only floor open in both will do.
+    `scenes`: a tile that starts a scene will do as well."""
     m, *xy = tile
     g, xy = WD.grid(m), tuple(xy)
     if tile in own: return False
-    return (xy in g.obstacle_hm or xy in g.blockers or xy in _scenes(m) or g.b(*xy) == WD.MB_THIN_ICE
+    return (xy in g.obstacle_hm or xy in g.blockers or xy in (g.warp_tiles if scenes else _scenes(m)) or g.b(*xy) == WD.MB_THIN_ICE
             or (not swim and mart_paths.on_water(tile))
             or (m in WD.MANSION_FLOORS and any(WD.grid(f).c(*xy) for f in (m, WD.pressed_map(m)))))
 
 
-def walk(start, stage, own, ends, body, watched, free=(), dear=(), swim=False):
+def walk(start, stage, own, ends, body, watched, free=(), dear=(), swim=False, scenes=False):
     """[(steps, tiles)] of the shortest walk from `start` to each of `ends`, on its map. It
     crosses no `body` and no `watched` tile; the `free` ones, which trainers have left, are open.
     A tile in `ends` ends the walk wherever it is first stepped on. `dear`: tiles worth
@@ -186,7 +187,7 @@ def walk(start, stage, own, ends, body, watched, free=(), dear=(), swim=False):
             if hit is not None: cost, over = cost - (len(over) - 1 - hit), over[:hit + 1]
             if any(t in body or t in watched for t in over): continue
             # a ledge and the arrows are no floor of their own: only where the player stops counts
-            if over[-1] not in free and over[-1] not in ends and _shut(over[-1], own, swim): continue
+            if over[-1] not in free and over[-1] not in ends and _shut(over[-1], own, swim, scenes): continue
             price = d + cost + GHOST_DETOUR * sum(t in dear for t in over)
             far = off + sum(t not in own for t in over)
             if (price, far) < best.get(over[-1], (1 << 30, 0)):
@@ -285,6 +286,7 @@ class Walks:
         left = lambda t: self.left.get((t.map, t.x, t.y), due) < due
         everyone = trainers().get(start[0], [])
         here, empty = [t for t in everyone if not left(t)], {(t.map, t.x, t.y) for t in everyone if left(t)}
+        empty |= {at for at, k in self.left.items() if at[0] == start[0] and k < due}
         moved = {t: at for t, at in moved if not left(t)}
         put = {at for at, since, until in self.put.get(start[0], ()) if (since is None or since < due) and (until is None or until >= due)}
         if due >= len(self.won): won = won | {t.const for t in here}
@@ -314,6 +316,9 @@ class Walks:
                 tiles, steps = list(seg[:end + 1]), end
             else:
                 found = go(start, own, {goal} | set(line), (body, watched, free), swim=swim)
+                # past somebody whose scene plays on the only tile beside them (the lady with
+                # the sign in Pallet Town's way out, PalletTown_EventScript_SignLadyTrigger)
+                if not found: found = go(start, own, {goal} | set(line), (body, watched, free), swim=swim, scenes=True)
                 near = min(found, key=lambda w: w[0], default=None)
                 if not near:
                     self.stuck.add((stage, self.steps[min(due, len(self.steps) - 1)][1]["what"], start[0], start[1:], goal[1:]))
