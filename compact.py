@@ -261,10 +261,12 @@ def main():
 
     def step_row(x):
         # [opp, lvl, by, move, moveType, eff, turns, switched, hpLeft, min, max,
-        #  selfKO, n, handover, worstTaken, ohkoRisk, faint, tactics, foeHpLeft]
+        #  selfKO, n, handover, worstTaken, ohkoRisk, faint, tactics, foeHpLeft, leadFor]
         # tactics: League-only bag/setup use on this foe ("X Special ×2"), or -1
         # foeHpLeft: the foe's HP when this Pokemon's share ends, so the page can
         # say where a mid-fight handover happens (0: this step lands the KO)
+        # leadFor (core approach): who is sent out first against this foe and switched
+        # for `by` at once, for its share of the experience, or -1
         return [S(x["opp"]), x["lvl"], S(x.get("by")), S(x.get("move")),
                 S(x.get("moveType")), x.get("eff", 1), x.get("turns", 0),
                 1 if x.get("switched") else 0, x.get("hpLeft", 0),
@@ -272,22 +274,29 @@ def main():
                 x.get("n", 0), 1 if x.get("handover") else 0,
                 x.get("worstTaken", 0), 1 if x.get("ohkoRisk") else 0,
                 1 if x.get("faint") else 0, S(x.get("tactics")),
-                x.get("foeHpLeft", 0)]
+                x.get("foeHpLeft", 0), S(x.get("leadFor"))]
 
     def log_row(l):
         # [encName, id, kind, location, steps, healedAfter, wildCount, patchedAfter,
-        #  levels]
+        #  levels, bag, expShare, ppUse]
         # patchedAfter: HP healed/revived from the bag after this fight, PP NOT
         # restored (between Elite Four members; sections.Member.patch_up)
         # levels (core approach, route fights only): [[name, level], ...] the six go
         # into this fight at, from the experience the fights before it paid
         # (core.FightLevels); 0 where a section has one level throughout
+        # bag (core approach): [[item, who, 0 before the battle / 1 in it, move an Ether is
+        # for or -1], ...] the plan uses here (field_bag.py), or 0
+        # expShare: who holds the Exp. Share in this fight, or -1
+        # ppUse: [[item, who, move or -1], ...] used once a League member is beaten, or 0
         return [S(l["enc"]), l["id"], S(l["kind"]), S(l["location"]),
                 [step_row(x) for x in l["steps"]],
                 S(l["healedAfter"]) if isinstance(l.get("healedAfter"), str)
                     else (1 if l.get("healedAfter") else 0),
                 l.get("count", 0), 1 if l.get("patchedAfter") else 0,
-                [[S(n), lv] for n, lv in l["levels"].items()] if l.get("levels") else 0]
+                [[S(n), lv] for n, lv in l["levels"].items()] if l.get("levels") else 0,
+                [[S(u["what"]), S(u["on"]), u["when"], S(u.get("move"))] for u in l["bagUse"]] if l.get("bagUse") else 0,
+                S(E.SPECIES[l["expShare"]]["name"]) if l.get("expShare") else -1,
+                [[S(u["what"]), S(u["on"]), S(u["move"])] for u in l["ppUse"]] if l.get("ppUse") else 0]
 
     def merge_walks(log):
         """Interleaving scatters a map's wild battles between the trainers, which
@@ -875,13 +884,15 @@ def main():
                 "legs": leg_rows(sec, int(stage), held and held.get(int(stage)), ball_plan),
                 # least-training objective: who has to be ground up to field this
                 # party -- [name, fromLevel, toLevel, grindTurns, returning 0/1,
-                #           grindSeconds, beforeFight, beforeFightName]
+                #           grindSeconds, beforeFight, beforeFightName, candies]
                 # beforeFight: the battle id (a log row's slot 1) this grind is made
                 # just before, partway through the section (core.FightLevels), or 0
                 # for one made before the section starts
+                # candies: the levels at the end that Rare Candies give (candies.py), not
+                # in the turns or the time
                 "tr": [[S(b["name"]), b["from"], b["to"], b["turns"],
                         1 if b["returning"] else 0, b.get("sec", 0),
-                        b.get("before", 0), S(b.get("beforeName"))]
+                        b.get("before", 0), S(b.get("beforeName")), b.get("candies", 0)]
                        for b in sec.get("training", [])],
             }
             if any(p["joins"] is not None or p["was"] for p in sec["partyPlan"]):

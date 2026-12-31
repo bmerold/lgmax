@@ -95,7 +95,8 @@ def areas(entry, itineraries, behind):
     L5) takes the highest-level area of the itinerary that is behind, falling back to
     the lowest one above it; [] where the itinerary names none the player has."""
     out = []
-    for lv in range(int(entry["from"]), int(entry["to"])):
+    # (the last levels may be Rare Candies: nothing is ground for those)
+    for lv in range(int(entry["from"]), int(entry["to"]) - entry.get("candies", 0)):
         seg, segs = _segment_at(entry["species"], lv, itineraries)
         if not (seg and behind(seg["area"], seg["method"])):
             ok = [s for s in segs if behind(s["area"], s["method"])]

@@ -3135,7 +3135,7 @@ function renderSecPanel(id, leg){
         ? `The six can't clear this section at the level their experience reached, so they grind to Lv ${d.lv} first (below).`
         : onWay
         ? `Their experience so far has the six at this level going in, and they gain more fight by fight. One fight on the way needs a grind first (below, and at that fight in Step by step).`
-        : `Their experience so far has the six at this level going in: the fights, the wild battles on the way, and their half of the Pokédex evolution grinds. No grinding is needed for them here. They level up fight by fight: Step by step shows the level expected at each one.`}
+        : `Their experience so far has the six at this level going in: the fights, the wild battles on the way, and their half of the Pokédex evolution grinds. No grinding is needed for them here. They level up fight by fight, from the fights they are sent into: Step by step shows the level expected at each one, and who to send out first for the experience.`}
       ${spec.length ? ` A specialist joins for this section only: <b>${spec.map(n => esc(str(n))).join(", ")}</b>.` : ""}
       ${short.length ? ` <b>This section counts on the Pokédex evolution grinds so far.</b> They are optional, but ${short.some(([, low, lv]) => low < lv)
         ? `without their experience the six would be too low for it: ${
@@ -3160,9 +3160,10 @@ function renderSecPanel(id, leg){
       <div class="ctab-wrap"><table class="ctab"><thead><tr>
         <th>Pokémon</th><th>Level</th><th>Grind</th><th></th>
       </tr></thead><tbody>
-        ${d.tr.map(([name, from, to, turns, back, secs, at, atName]) => `<tr><td><b>${esc(str(name))}</b></td>
+        ${d.tr.map(([name, from, to, turns, back, secs, at, atName, candy]) => `<tr><td><b>${esc(str(name))}</b></td>
           <td class="mono">Lv ${from} → ${to}</td>
-          <td class="mono">~${Math.round(turns)} turns${secs ? ` · ${fmtDur(secs)}` : ""}</td>
+          <td class="mono">${candy && to - candy <= from ? "" : `${candy ? `to Lv ${to - candy}: ` : ""}~${Math.round(turns)} turns${secs ? ` · ${fmtDur(secs)}` : ""}`}${
+            candy ? `${to - candy > from ? ", then " : ""}${candyWords([, , , , , , , , candy])}` : ""}</td>
           <td class="dim">${at ? `on the way, just before ${esc(str(atName))}` : coreOn() ? (back ? "catch-up grind" : "new to the party") : (back ? "back from the bench" : "new to the party")}</td></tr>`).join("")}
       </tbody></table></div>
       <p class="note kitnote">The rest of the party either fought through the last section and kept
@@ -4003,7 +4004,8 @@ function trainWhere(s){
 /* the PC a Train stop's Pokémon comes out of on the walk to the next stop (slot 18's town):
    it is not in the party before that, so the grind is made from there */
 const trainAfter = s => s[18] && s[18][2] ? `<b>${esc(str(s[1]).replace(/^Train (.+) to Lv \d+$/, "$1"))}</b> is in the PC until the Pokémon Center in <b>${esc(prettyMap(s[18][2]))}</b>, which the walk to the next stop passes: take it out there, then train.` : "";
-const trainTime = t => `~${Math.round(t[3])} turns of wild battles${t[5] ? ` · ${fmtDur(t[5])}` : ""}`;
+const trainTime = t => t[8] && t[2] - t[8] <= t[1] ? `use ${candyWords(t)}, no grinding`
+  : `~${Math.round(t[3])} turns of wild battles${t[5] ? ` · ${fmtDur(t[5])}` : ""}${t[8] ? ` to Lv ${t[2] - t[8]}, then ${candyWords(t)}` : ""}`;
 
 /* a Buy stop's shop may be in the town the next stop's walk flies, teleports or digs to first */
 function shopHop(d, s){
@@ -4090,12 +4092,40 @@ function dangerBadge(L){
 /* Core approach: the level each of the six goes into this fight at, from the experience
    the fights before it paid (log row slot 8, [[name, level], ...]), and the grind it
    needs first, if any: the tr rows whose slot 6 is this fight's id (compact.py). */
+/* What to do before and in a core fight that isn't an attack: potions and Ethers from the
+   bag (log row slot 9, [[item, who, 0 before / 1 in the battle, move or -1], ...]), who has
+   the Exp. Share (slot 10), and who goes out first for a share of the experience (step
+   slot 19). All from field_bag.py and core._Walk; the levels shown count on them. */
+const listWords = xs => xs.length < 2 ? xs.join("") : `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1]}`;
+function bagWords(uses){
+  const n = new Map();
+  uses.forEach(([item, who, , move]) => { const k = `${item}|${who}|${move}`; n.set(k, [item, who, move, ((n.get(k) || [])[3] || 0) + 1]); });
+  return listWords([...n.values()].map(([item, who, move, c]) =>
+    `${c > 1 ? `${c} × ` : ""}<b>${esc(str(item))}</b> on ${esc(str(who))}${move !== -1 && move !== undefined ? `'s ${esc(str(move))}` : ""}`));
+}
+function fightPrep(l){
+  const uses = l[9] || [], pre = uses.filter(u => !u[2]), mid = uses.filter(u => u[2]), leads = new Map();
+  l[4].forEach(x => { if (x[19] !== undefined && x[19] !== -1) leads.set(x[19], [...(leads.get(x[19]) || []), x]); });
+  let out = "";
+  if (l[10] !== undefined && l[10] !== -1) out += `<div class="lvnote"><b>${esc(str(l[10]))}</b> holds the Exp. Share.</div>`;
+  if (pre.length) out += `<div class="trainnote">Before this fight, use ${bagWords(pre)}.</div>`;
+  if (mid.length) out += `<div class="trainnote">During it, use ${bagWords(mid)} when its HP gets low.</div>`;
+  for (const [who, xs] of leads){
+    const all = l[4].filter(x => !x[13]).length === xs.length, to = [...new Set(xs.map(x => esc(str(x[2]))))];
+    out += `<div class="trainnote">Send out <b>${esc(str(who))}</b> first against ${
+      all ? (xs.length > 1 ? "every Pokémon" : esc(str(xs[0][0]))) : listWords(xs.map(x => esc(str(x[0]))))}, then switch${
+      to.length === 1 ? ` to <b>${to[0]}</b>` : " to the one shown"} at once: ${esc(str(who))} earns a share of the experience.</div>`;
+  }
+  return out;
+}
+/* the end of a grind that Rare Candies give (tr slot 8, candies.py) */
+const candyWords = t => !t[8] ? "" : `${t[8]} Rare Cand${t[8] === 1 ? "y" : "ies"}`;
 function fightLevels(l, tr){
   const levels = l[8] || [], train = (tr || []).filter(t => t[6] && t[6] === l[1]);
   return train.map(([name, from, to, turns, , secs]) => `<div class="trainnote">Train first: ${esc(str(name))}
       Lv ${from} → ${to} · ~${Math.round(turns)} turns of wild battles${secs ? ` · ${fmtDur(secs)}` : ""}</div>`).join("")
     + (levels.length ? `<div class="lvnote" title="The level each of your six has reached by this fight, from the trainers before it">Expected going in: ${
-      levels.map(([n, lv]) => `${esc(str(n))} Lv ${lv}`).join(" · ")}</div>` : "");
+      levels.map(([n, lv]) => `${esc(str(n))} Lv ${lv}`).join(" · ")}</div>` : "") + fightPrep(l);
 }
 function logRow(l, fightNo, st){
   st = st || {};
@@ -4149,13 +4179,15 @@ function logRow(l, fightNo, st){
         <span class="num">${esc(str(move))} · ${turns.toFixed(1)}t</span>${mark}</span>`;
       return `<span class="step"><b>${esc(str(opp))}</b>
         <span class="num">L${lvl}</span>
+        ${st[19] !== undefined && st[19] !== -1 ? `<span class="num">${esc(str(st[19]))} first →</span>` : ""}
         <span class="by">${esc(str(by))}</span>${tchip}
         <span class="num">${esc(str(move))} · ${turns.toFixed(1)}t</span>
         ${selfKO ? `<span class="num" style="color:var(--bad)">self-KO</span>` : ""}${mark}</span>`;
     }).join("")}</div>
     ${healed ? `<div class="healnote">Fully healed here${
       typeof healed === "number" && healed > 1 ? " at " + esc(str(healed)) : ""} — HP and PP restored</div>` : ""}
-    ${patched && !healed ? `<div class="healnote">Heal &amp; revive from the bag before the next room — HP restored, PP carries over</div>` : ""}
+    ${patched && !healed ? `<div class="healnote">Heal &amp; revive from the bag before the next room — HP restored, PP carries over${
+      l[11] ? `. Use ${bagWords(l[11].map(([i, w, m]) => [i, w, 0, m]))} too` : ""}</div>` : ""}
   </div>`;
 }
 
