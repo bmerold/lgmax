@@ -78,6 +78,7 @@ LEAGUE_RATE = 0.9
 LEAGUE_HOLD = 0.8
 LEAGUE_ABOVE = (1, 2)
 LEAGUE_TRIALS = 200
+LEAGUE_TRIMS = (2, 4)    # levels above the lowest shared one that are trimmed from too
 # Sixes the player chose from the League tab, offered beside the solver's own:
 # (version, trades on, starter) -> final forms, starter first. They need not learn
 # every HM among themselves -- a helper carries what they can't, and a six with no
@@ -910,6 +911,11 @@ def solve_core_run(starter, targets, avail, tm_value=None):
                          else (lambda d: max(floor, base) + d))
                 return t, rate, seed, (rate >= LEAGUE_RATE and seed is not None
                                        and all(holds(above(d)) for d in LEAGUE_ABOVE))
+            def ground(at):
+                """Seconds of grinding to go in at these levels, the Rare Candies used."""
+                rows = [{"species": t, "from": own[t], "to": lv, "turns": 0, "sec":
+                         TC.grind_seconds(t, own[t], lv, avail)} for t, lv in at.items() if lv > own[t]]
+                return sum(r["sec"] for r in CANDY.spend(rows, CANDY.held(S._route_stages()), avail))
             def trimmed(floor):
                 """The levels that still win with less grinding than all at `floor`: one
                 line at a time, the longest grind first, down to the level it comes with
@@ -925,7 +931,11 @@ def solve_core_run(starter, targets, avail, tm_value=None):
             for floor in [0] + raise_floors(own, base):
                 t, rate, seed, good = wins(floor)
                 if good and floor and tm_value is None:
-                    floor = trimmed(floor)
+                    # The lowest shared level is not always the cheapest place to trim
+                    # from: a little higher, fewer of the six need to be at it.
+                    options = [trimmed(floor)] + [trimmed(up) for up in (floor + d for d in LEAGUE_TRIMS)
+                                                  if wins(up)[3]]
+                    floor = min(options, key=lambda at: (ground(at), sorted(at.items())))
                     t, rate, seed, good = wins(floor)
                 if good:
                     show = t[0][0] or league_idle(targets, t[1]["log"])
