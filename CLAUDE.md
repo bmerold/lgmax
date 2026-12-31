@@ -332,7 +332,9 @@ JSON in `data/`. `tour.py` runs before `sections.py`, so `sections.py` may read 
   is taken to see the player on the first tile of a line (they turn to a running player), or, where that
   leaves no way on, the stop says to wait. It is a correction to the payload (stop slots 5 and 7, the
   leg's `st` and `mp`, and `up` = `[stop, x, y, last stop they still stand there]`, which `standsAt`
-  in the page reads): the route, the order of stops, the parties and the wild-battle counts stay. A new
+  in the page reads): the route, the order of stops, the parties and the wild-battle counts stay. Whoever
+  a map's script stands somewhere (`npcs.in_the_way`) is walked round too, and a trainer who leaves after
+  their fight or their stop is in nobody's way and has no arrow from then on. A new
   kind of drawn walk goes in before `spotted.redraw`. verify.py replays every run with its own code.
 - **Everybody is on the maps** (`npcs.py`, read by `render_maps.py` into the payload's `people`): each
   person and Pokémon of `map.json`, there from one stop and until another. The times come from the

@@ -285,7 +285,7 @@ class Walks:
         left = lambda t: self.left.get((t.map, t.x, t.y), due) < due
         everyone = trainers().get(start[0], [])
         here, empty = [t for t in everyone if not left(t)], {(t.map, t.x, t.y) for t in everyone if left(t)}
-        moved = {t: at for t, at in moved.items() if not left(t)}
+        moved = {t: at for t, at in moved if not left(t)}
         put = {at for at, since, until in self.put.get(start[0], ()) if (since is None or since < due) and (until is None or until >= due)}
         if due >= len(self.won): won = won | {t.const for t in here}
         WD._OPEN_GATES = self._open(due)
