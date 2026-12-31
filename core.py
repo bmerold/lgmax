@@ -34,7 +34,9 @@ import math
 import engine as E
 import progression as P
 import optimize as O
+import candies as CANDY
 import constraints as C
+import field_bag as FB
 import hms as HM
 import training_cost as TC
 import tactics as TAC
@@ -475,8 +477,9 @@ class FightLevels:
     just before that fight: the one the six couldn't win on experience alone. The form and the moves stay
     the section's (a level gained here is stats only), so no fight is planned
     with more than the player has."""
-    def __init__(self, ledger, lines, avail, stage, raise_at=None, teaching=True):
+    def __init__(self, ledger, lines, avail, stage, raise_at=None, teaching=True, bag=None):
         self.teaching = teaching      # may a weaker member go out first for the experience?
+        self.bag = bag or FB.Bag()    # what is in the bag as the section starts
         self.ledger, self.lines = ledger, dict(lines)
         self.avail, self.stage, self.raise_at = avail, stage, raise_at
         self.badges = O.badges_for(stage)
@@ -503,16 +506,17 @@ class FightLevels:
     def key(self):
         """What a solve under this reads, beyond the party (measure.py)."""
         return (sorted(self.ledger.exp.items()), self.ledger.pool,
-                sorted(self.lines.items()), self.raise_at, self.teaching)
+                sorted(self.lines.items()), self.raise_at, self.teaching, self.bag.key())
 
 class _Walk:
     """One walk of the section under a FightLevels: its own copy of the ledger,
     the grinds it made on the way (`bills`, training rows naming the fight) and
     the first fight it could not answer (`failed_at`, a battle id)."""
     def __init__(self, plan):
-        self.plan, self.ledger = plan, plan.ledger.copy()
+        self.plan, self.ledger, self.lines = plan, plan.ledger.copy(), plan.lines
         self.bills, self.failed_at, self._in = [], None, None
         self.learnt = {}     # species -> {move: (where from, PP used, PP left)}
+        self.use = FB.Use(plan.bag, plan.stage)
 
     def _level_up(self, m, line, lv):
         """`m` reaches `lv`: the new level's stats, and a level-up move where a
@@ -528,6 +532,7 @@ class _Walk:
     def close(self, team):
         """The walk is over: every member is its section-start self again, and
         what it learnt is kept here for the guide (show)."""
+        self.use.end()
         for m in team:
             if m.learnt:
                 self.learnt[m.species] = {mv: (src, m.used[mv], m.pp[mv])
@@ -560,6 +565,32 @@ class _Walk:
             lv = self.ledger.level(t)
             if lv > m.level: self._level_up(m, t, lv)
         self._in = ({m.name: m.level for m, _t in here}, failed)
+
+    def choose(self, have, opp, plan, entries, fresh, plan_for, active):
+        """How one foe is taken: (who leads for the experience or None, the plan, turns spent
+        on a Potion first). The plan is made again after each Potion, since who can fight on
+        changes what is quickest. `plan_for(members, lead)` plans the foe."""
+        use, waited = self.use, 0.0
+        plan = use.ether(have, plan, lambda: plan_for(have, active))
+        pupil = None
+        if plan and fresh: pupil, plan = self.teach(have, opp, plan, lambda m: plan_for(have, m))
+        lead = pupil or active
+        while plan and (short := use.short(plan)):
+            need, m, thr = short[0]
+            if use.before_it(m, need, entries):
+                plan = plan_for(have, lead); continue
+            # no room for one before the battle: somebody else, or a Potion in it
+            rest = plan_for([x for x in have if x is not m], None if lead is m else lead)
+            turns = sum(seg[3] for seg in plan)
+            if lead is m and pupil is m: rest = None
+            if rest and not use.short(rest) and sum(seg[3] for seg in rest) <= turns + FB.OTHER_TURNS:
+                plan = rest; break
+            if use.within(m, thr, need):
+                # (whoever led for the experience switches first, a turn no plan has now)
+                waited += 1.0 + (pupil is not None and lead is pupil and m is not pupil); plan = plan_for(have, m); lead = m; continue
+            use.low += 1; break
+        if plan and pupil is not None and plan[0][0] is pupil: pupil = None
+        return pupil, plan, waited
 
     def teach(self, have, opp, plan, starting_with):
         """Who goes out first against `opp` for the experience: (member, the plan that then
@@ -599,6 +630,26 @@ class _Walk:
         for sp, xp in battle_shares(entries, enc["kind"], self.plan.lines, self.plan.avail).items():
             self.ledger.earn(self.plan.lines[sp], xp)
         return levels
+
+def catch_up(before, walk, prior):
+    """The turns of grinding a walk's experience saves the members behind the strongest:
+    the League asks a level of all six, so what one far behind earns now is not ground then.
+    The strongest needs none. Grinds the walk billed are not counted as earned."""
+    billed = {}
+    for b in walk.bills:
+        t = walk.lines[b["species"]]
+        g = before.growth(t)
+        billed[t] = billed.get(t, 0) + max(0, _exp_at(g, b["to"]) - max(before.exp[t], _exp_at(g, b["from"])))
+    top = max((lv for lv in map(walk.ledger.level, walk.ledger.exp) if lv), default=0)
+    out = 0.0
+    for sp, t in walk.lines.items():
+        lv = before.level(t)
+        if lv is None or lv >= top: continue
+        got = walk.ledger.exp[t] - before.exp[t] - billed.get(t, 0)
+        # only up to the strongest's level: past it there is nothing to catch up
+        got = min(got, _exp_at(before.growth(t), top) - before.exp[t])
+        if got > 0: out += got * TC.turns_per_xp(sp, lv)
+    return out
 
 # ------------------------------------------------------------------ the evolution grinds
 def dex_grinds(stage, starter, result, ledger, roster, raiser, targets, avail):
@@ -701,7 +752,7 @@ def solve_core_run(starter, targets, avail, tm_value=None):
     measuring run, every TM open)."""
     result = {}
     stages = sorted(st["id"] for st in P.STAGES if st["id"] <= P.ROUTE_MAX_STAGE)
-    carry, moon = None, set()
+    carry, moon, bag = None, set(), FB.Bag()
     roster, ledger = TC.Roster(), CoreLedger(targets)
     helpers = []     # line roots brought in to carry an HM, earliest first
     roots = {C.line_root(t) for t in targets}
@@ -775,7 +826,7 @@ def solve_core_run(starter, targets, avail, tm_value=None):
             led = start.copy()
             for t, lv in lv_of.items(): led.raise_to(t, lv)
             levelling = (FightLevels(led, {f: t for t, f in forms.items()}, avail,
-                                     stage, (at, floor, who) if at else None, teaching)
+                                     stage, (at, floor, who) if at else None, teaching, bag)
                          if stage != TAC.LEAGUE_STAGE else None)
             res = S.solve_section(
                 stage, encs, starter, avail, tm_value,
@@ -787,6 +838,12 @@ def solve_core_run(starter, targets, avail, tm_value=None):
                 member_levels={f: lv_of[t] for t, f in forms.items()},
                 replay_seed=replay_seed, idle_share=idle_share, levelling=levelling)
             cost = res["turns"] + sum(b["turns"] for b in res.get("training", []))
+            walked = res.get("_walk")
+            if walked:
+                # what it takes from the bag, whoever falls or fights on too low, and the
+                # grinding that the experience of these fights saves later
+                cost += walked.use.cost + FB.faint_turns() * (res["faints"] + walked.use.low)
+                cost -= catch_up(led, walked, prior)
             held = {k: set(v) for k, v in S.HM_HELD.items()}
             return ((res["unanswered"], round(cost, 1)), res, held, lv_of, specialists,
                     res.pop("_walk", None), led, (floor, specialists, at, who, teaching))
@@ -854,6 +911,8 @@ def solve_core_run(starter, targets, avail, tm_value=None):
             if s[0][0]: kept.append(t)
             return s
         tries = league_tries() if by_replay else [attempt(0, False)]
+        if not by_replay and tm_value is None and tries[0][5] and not tries[0][0][0]:
+            tries.append(attempt(0, False, teaching=False))
         if tries[0][0][0] and not by_replay:
             tries.append(attempt(0, True))
             # The hits the switches bring can be what loses it: the strong ones alone.
@@ -929,6 +988,8 @@ def solve_core_run(starter, targets, avail, tm_value=None):
                            # re-derives the core's training bill from it)
                            "ledger": {C.line_root(t): lv for t, lv in prior.items()}}
         if grinds: res["evoGrinds"] = grinds
+        if stage == TAC.LEAGUE_STAGE and res.get("training"):
+            res["training"] = CANDY.spend(res["training"], CANDY.held(S._route_stages()), avail)
         result[stage] = res
         S.remember_party(res)
         for h in res.get("hms", []):
@@ -942,6 +1003,8 @@ def solve_core_run(starter, targets, avail, tm_value=None):
         S.field_party(roster, res)
         core_sp = {m["species"] for m in res["team"] if C.line_root(m["species"]) in roots}
         if walk:
+            res["bagUse"] = {"low": walk.use.low, "turns": round(walk.use.cost, 1)}
+            bag = walk.use.bag
             ledger = walk.ledger      # fight by fight: raises and XP are already in
         else:
             ledger = led

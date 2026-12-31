@@ -2606,7 +2606,9 @@ def run_section(team, battles, badges, heal_after_idx, tm_value=None,
             trainers_seen += enc["kind"] != "scripted"
             # between fights, not inside them: the levels the last fights' experience
             # reached are the ones this fight is planned and fought at
-            if walk is not None: walk.enter(enc, have, failed)
+            if walk is not None:
+                walk.enter(enc, have, failed)
+                walk.use.battle(team, before_it)
         entries, failed_before = [], failed
         league = kit is not None and enc["kind"] in LEAGUE_KINDS
         for m in team: m.unboost()          # stat stages never outlive a battle
@@ -2649,10 +2651,12 @@ def run_section(team, battles, badges, heal_after_idx, tm_value=None,
                                tac=(kit, enc["_mons"][oi + 1:]) if league else None)
                 # one that needs the levels may go out first for a share of the XP
                 pupil = None
-                if walk is not None and plan and replans == 1 and enc["kind"] not in ("wild", "scripted"):
-                    pupil, plan = walk.teach(have, opp, plan, lambda m: plan_vs(
-                        have, opp, badges, m, terrain,
-                        items=(slots, n_opp - oi) if slots else None, opp_hp=rem))
+                if walk is not None and enc["kind"] not in ("wild", "scripted"):
+                    pupil, plan, waited = walk.choose(
+                        have, opp, plan, entries, replans == 1, lambda who, lead: plan_vs(
+                            who, opp, badges, lead, terrain,
+                            items=(slots, n_opp - oi) if slots else None, opp_hp=rem), active)
+                    total_turns += waited
                 if plan is None:
                     failed += 1
                     entries.append({"opp": opp["name"], "lvl": opp["level"],
@@ -2798,6 +2802,7 @@ def run_section(team, battles, badges, heal_after_idx, tm_value=None,
                     "group": enc.get("group"), "bag": len(slots)})
         if walk is not None and enc["kind"] != "wild":
             log[-1]["levels"] = walk.leave(enc, entries, have, failed)
+            if walk.use.now: log[-1]["bagUse"] = walk.use.now
         if enc["kind"] == "elite4" and bi not in heal_after_idx:
             # Between League members you may use the bag (Revives, Full Restores)
             # before walking into the next room, so every member is fought at full
@@ -3570,7 +3575,8 @@ def _told(res):
     """A solve's result with its walk (core._Walk) as what core.py reads off it: the walk
     itself holds the whole availability table."""
     w = res.get("_walk")
-    return {**res, "_walk": {"ledger": w.ledger, "bills": w.bills, "failed_at": w.failed_at}} if w else res
+    return {**res, "_walk": {"ledger": w.ledger, "bills": w.bills, "failed_at": w.failed_at, "lines": w.lines,
+                             "use": w.use.kept()}} if w else res
 
 def _levelled(args, kw, levelling):
     """_solve_section. `levelling` (core.FightLevels) has the core gain its levels fight by
