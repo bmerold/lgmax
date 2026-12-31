@@ -726,6 +726,13 @@ check("every move a battle log picks is in that Pokemon's shown moveset",
 # page adds at a leg's end (`endsAt`), which move the landing too.
 import world as _WT
 from build_graph import pretty_location as _WT_pretty
+# The place is set by walking in, healed or not, and by a few maps that are no Center (both
+# gyms with a pool or a quiz, the player's room): every map whose script says `setrespawn`.
+_respawn = {}
+for _m in _WT.R.maps():
+    _p = os.path.join(_WT.R.REPO, "data", "maps", _m, "scripts.inc")
+    _hit = re.search(r"setrespawn HEAL_LOCATION_(\w+)", open(_p).read()) if os.path.exists(_p) else None
+    if _hit: _respawn[_m] = _hit.group(1).replace("_", "").lower()
 _tele_bad, _tele_n, _tele_who = [], 0, []
 _tele_rt, _at_heal, _stood = json.load(open(f"{OUT}/route.json"))["stages"], None, None
 for _ts in _tele_rt:
@@ -733,7 +740,7 @@ for _ts in _tele_rt:
     for s in _ts["steps"]:
         if s.get("teleport"):
             _tele_n += 1
-            if s["teleport"] != _at_heal: _tele_bad.append((_ts["stage"], s["what"], s["teleport"], "last healed at", _at_heal))
+            if s["teleport"].lower() != _at_heal: _tele_bad.append((_ts["stage"], s["what"], s["teleport"], "last healed at", _at_heal))
             if not _WT.is_outdoors(_stood) and "Step outside" not in (s.get("note") or ""): _tele_bad.append((_ts["stage"], "from inside", _stood))
             if s["path"][0][0] != s["teleport"]: _tele_bad.append((_ts["stage"], "drawn from", s["path"][0]))
             for _name, _sec in ((k, r[str(_ts["stage"])]) for k, r in secs.items() if r.get(str(_ts["stage"]))):
@@ -742,9 +749,10 @@ for _ts in _tele_rt:
                 if not _m or "Teleport" not in {x["name"] for x in _m["moves"]}: _tele_who.append((_name, _ts["stage"], _by))
                 if any(l.get("endsAt") and _WT_pretty(s["teleport"]) not in str(l["endsAt"]) for l in _sec["legs"][:-1]):
                     _tele_bad.append((_name, _ts["stage"], "a leg heals somewhere else first"))
-        if s["kind"] == "heal": _at_heal = s["map"]
+        for _p in s["path"]: _at_heal = _respawn.get(_p[0], _at_heal)
+        if s["kind"] == "heal": _at_heal = s["map"].lower()
         _stood = s["path"][-1][0] if s["path"] else _stood
-check("Teleport lands at the Center last healed at, from the open air", not _tele_bad and _tele_n > 0,
+check("Teleport lands at the Center last walked into, from the open air", not _tele_bad and _tele_n > 0,
       f"{_tele_n} used, {_tele_bad[:4]}")
 check("every run has somebody along that knows Teleport where the route uses it", not _tele_who, f"{len(_tele_who)}: {_tele_who[:4]}")
 
