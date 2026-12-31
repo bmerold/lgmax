@@ -6748,6 +6748,17 @@ for sk, per in secs.items():
         _carried = _SEC.party_out(int(st), _mine, _carried, av)
 check("no fight a section counts as cleared leaves the whole party fainted", not _all_down,
       f"{len(_all_down)}: {_all_down[:4]}")
+# The same in a core six's League replays, whose wins set its level: a Weezing whose Explosion
+# takes the last foe down with it has lost where it is the last one, and won where another stands.
+def _explodes_with(*others):
+    foe = {"name": "the last foe", "id": "the last foe", "kind": "elite4", "location": "", "items": [],
+           "_mons": [E.make_mon("SPECIES_RATTATA", 5)]}
+    team = [_SEC.Member(E.make_mon(sp, 60), [mv]) for sp, mv in (("SPECIES_WEEZING", "MOVE_EXPLOSION"), *others)]
+    return _SEC.replays({"team": team, "battles": [foe], "badges": _SEC.O.badges_for(_K.TAC.LEAGUE_STAGE), "heal_idx": [], "carry": None,
+                         "stage": _K.TAC.LEAGUE_STAGE})(0)
+_alone, _helped = _explodes_with(), _explodes_with(("SPECIES_MAGIKARP", "MOVE_SPLASH"))
+check("a core six's League replay that ends with the last of both sides down is a loss",
+      _alone["faints"] == 1 and not _alone["won"] and _helped["won"], f"{_alone} {_helped}")
 check("no fainted member is credited with a KO it never landed", not _ghost_ko,
       str(_ghost_ko[:4]))
 check("a foe a fainted member leaves standing is always picked up or a wipe",

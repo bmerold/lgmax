@@ -2790,16 +2790,19 @@ def run_section(team, battles, badges, heal_after_idx, tm_value=None,
         # B_OUTCOME_DREW is HandleEndTurn_BattleLost, src/battle_main.c). Only who is along
         # counts: one not caught yet, or in the PC, saves nobody, and nor does the Lapras Silph
         # Co. hands over after its Rival is beaten (SilphCo_7F scripts.inc). Every foe was
-        # answered, and the player blacks out all the same. Not applied in the League yet
-        # (`kit`), where the same draw still counts as a win in the replays: it is a loss
-        # there too, and moves clear levels (LeafGreen's Blastoise, Lapras, Magneton,
-        # Ninetales, Snorlax, Weezing from L53 to L55), so it needs league_sets.py rerun.
-        if kit is None and entries and failed == failed_before and not any(
-                m.hp > 0 and JOIN_AT.get(m.species, 0) <= before_it and has_room(m, team, before_it) for m in team):
+        # answered, and the player blacks out all the same. In the League (`kit`) it is marked
+        # instead (`draw`): a core six's replays count it as lost (replays), while the League
+        # tab's (league_sets.clear_rate) still count it as won. It is a loss there too, and
+        # moves clear levels (LeafGreen's Blastoise, Lapras, Magneton, Ninetales, Snorlax,
+        # Weezing from L53 to L55), so that half needs league_sets.py rerun.
+        drew = bool(entries) and failed == failed_before and not any(
+            m.hp > 0 and JOIN_AT.get(m.species, 0) <= before_it and has_room(m, team, before_it) for m in team)
+        if drew and kit is None:
             failed += 1
         log.append({"enc": enc["name"], "id": enc["id"], "kind": enc["kind"],
                     "location": enc["location"], "steps": entries,
                     "group": enc.get("group"), "bag": len(slots)})
+        if drew and kit is not None: log[-1]["draw"] = True
         if walk is not None and enc["kind"] != "wild":
             log[-1]["levels"] = walk.leave(enc, entries, have, failed)
             if walk.use.now: log[-1]["bagUse"] = walk.use.now
@@ -3456,6 +3459,11 @@ def league_hitters(log):
     return {C.line_root(s["bySpecies"]) for e in log if e.get("kind") in LEAGUE_KINDS
             for s in e.get("steps", []) if s.get("landed") and not s.get("selfKO")}
 
+def league_drawn(log):
+    """Did a League fight in this battle log end with the last of both sides down? The game
+    counts that as a loss (run_section)."""
+    return any(e.get("draw") for e in log)
+
 def replays(z):
     """seed -> that seeded replay of the solve in `z` (LAST_SOLVE), played the first time
     it is asked for: {won, faints, hitters: league_hitters, thrown: [(species, move)] used
@@ -3467,7 +3475,7 @@ def replays(z):
                             carry=z["carry"], stage=z["stage"], rng=random.Random(seed),
                             pp_items=z.get("pp") or ())
             games[seed] = {
-                "won": not r["failed"], "faints": r["faints"],
+                "won": not r["failed"] and not league_drawn(r["log"]), "faints": r["faints"],
                 "hitters": league_hitters(r["log"]),
                 "thrown": [(m.species, mv) for m in z["team"] for mv, u in m.used.items() if u > 0]}
         return games[seed]

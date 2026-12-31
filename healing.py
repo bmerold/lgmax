@@ -47,6 +47,10 @@ TRIALS = 300
 # How often the bag is to be enough from one shop to the next, for each item: the same as a
 # Snorlax's balls (balls.SURE). A shortage costs a walk back to a Pokémon Center.
 SURE = 0.85
+# Nothing is bought that fewer plays than this get to use, though the plays a Potion of that
+# size can't save (`ahead`) leave the count short of SURE: they take most of the 15 in 100,
+# and what is left of it then asked for 19 Potions where the last was drunk 4 times in 100.
+WORTH = 0.08
 MAX_HEALS = 2                # Potions on one foe, as in the League (tactics.MAX_HEALS)
 TURN_CAP = 40                # a fight still on after this many turns is let go
 POISON_STEPS = 5             # UpdatePoisonStepCounter: 1 HP each time the count comes round
@@ -468,12 +472,14 @@ class _Trial:
 
 def _enough(uses, lost=()):
     """The fewest of an item that are enough in SURE of the trials. `lost`: the trials no count
-    of it is enough in; where those alone are more than 1 - SURE, SURE of the others."""
-    if any(lost):
-        left = [u for u, x in zip(uses, lost) if not x]
-        sure = math.ceil(SURE * len(uses))
-        uses = left + [math.inf] * (len(uses) - len(left)) if sure <= len(left) else left or [0]
-    return sorted(uses)[max(0, math.ceil(SURE * len(uses)) - 1)]
+    of it is enough in; where those alone are more than 1 - SURE, SURE of the others. The last
+    one is used in WORTH of the trials at least."""
+    at = lambda xs, share: sorted(xs)[max(0, math.ceil(share * len(xs)) - 1)]
+    if not any(lost): return at(uses, SURE)
+    left = [u for u, x in zip(uses, lost) if not x]
+    if math.ceil(SURE * len(uses)) > len(left): return at(left or [0], SURE)
+    worth = sorted(left, reverse=True)[math.ceil(WORTH * len(uses)) - 1]
+    return min(at(left + [math.inf] * (len(uses) - len(left)), SURE), worth)
 
 
 def as_good(item):

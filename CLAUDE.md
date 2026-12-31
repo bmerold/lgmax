@@ -131,7 +131,12 @@ JSON in `data/`. `tour.py` runs before `sections.py`, so `sections.py` may read 
   one's level without it), and the page says so.
   The core's League level is set by real-roll replays (`core.league_replays`: the lowest level
   winning `LEAGUE_RATE` of 200 and holding above it), not the typical run; where that run isn't a
-  win the guide shows a winning replay. `core.PICKED_SIXES` adds sixes the player chose from the
+  win the guide shows a winning replay. A replay that ends with the last of both sides down is a loss (`sections.league_drawn`), as in the
+  game; the League tab still counts it as a win until its next rerun (issue 231). Where a six wins but
+  one of them never lands a KO, the search stops `PASSENGER_RAISE` levels on and the next spare is offered.
+  A field move nobody can make counts as uncleared, and a line a few levels short of a form that
+  learns it is raised first (`grown_for`).
+  `core.PICKED_SIXES` adds sixes the player chose from the
   League tab: solved and guarded like the rest, but helpers may carry the HMs they can't learn.
   `LGMAX_APPROACHES="max"` skips pass 3. The core guards live in verify.py
   ("the core approach" block); core runs also pass every party guard as `core/<mode>/<starter>`.
