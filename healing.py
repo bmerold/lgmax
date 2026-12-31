@@ -456,8 +456,9 @@ class _Trial:
             lost = self.lost.get(root, 0)
             # skipped by one that these rolls left with little to heal
             if not lost or 2 * lost < min(HP[item], tops.get(root, FULL)): continue
-            use = item if self.bag[item] > 0 else self.open.get("hp") or min(
-                (i for i in HP if self.bag[i] > 0), key=lambda i: (abs(HP[i] - HP[item]), i), default=None)
+            # the closest in size of the bag's and the shop's, in the one order `potion` keeps to
+            have = {i for i in HP if self.bag[i] > 0} | ({self.open["hp"]} if self.open.get("hp") else set())
+            use = min(have, key=lambda i: (abs(HP[i] - HP[item]), i), default=None)
             if use is None: self.lacked["hp"] += 1; self.gap = min(self.gap, lost); continue
             self._take(use); self.lost[root] = max(0, lost - HP[use])
         for d in e["duels"]: self.duel(rng, d)

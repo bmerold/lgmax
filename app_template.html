@@ -3130,11 +3130,14 @@ function renderSecPanel(id, leg){
   // who joins them here, and who would be too low here if the player skipped those grinds
   if (coreOn() && d.ap){
     const [led, after, spec, short = []] = d.ap;
-    const raised = d.lv > led, onWay = (d.tr || []).some(t => t[6]);
+    const onWay = (d.tr || []).some(t => t[6]), first = (d.tr || []).filter(t => !t[6] && !spec.includes(t[0]));
+    /* each has its own level to reach (in the League above all), not the section's highest */
+    const raised = d.lv > led || first.length > 0;
     prep += `<section class="card"><div class="card-h"><h2>Your six here</h2>
         <span class="note">Lv ${d.lv}${raised ? ` (their experience reached Lv ${led})` : ""} → about Lv ${after} after</span></div>
       <p class="note kitnote">${raised
-        ? `The six can't clear this section at the level their experience reached, so they grind to Lv ${d.lv} first (below).`
+        ? `The six can't clear this section at the level their experience reached, so ${first.length
+          ? first.map(t => `${esc(str(t[0]))} goes to Lv ${t[2]}`).join(", ") + " first" : `they grind to Lv ${d.lv} first`} (below).`
         : onWay
         ? `Their experience so far has the six at this level going in, and they gain more fight by fight. One fight on the way needs a grind first (below, and at that fight in Step by step).`
         : `Their experience so far has the six at this level going in: the fights, the wild battles on the way, and their half of the Pokédex evolution grinds. No grinding is needed for them here. They level up fight by fight, from the fights they are sent into: Step by step shows the level expected at each one, and who to send out first for the experience.`}

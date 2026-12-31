@@ -170,7 +170,7 @@ for _run, _per in secs.items():
     for _st, _sec in _per.items():
         if not _sec: continue
         _untimed += [(_run, int(_st), b["name"]) for b in _sec.get("training", [])
-                     if b["to"] > b["from"] and not b.get("sec")]
+                     if b["to"] - b.get("candies", 0) > b["from"] and not b.get("sec")]
         _untimed += [(_run, int(_st), r["to"]) for r in _sec.get("dexEvos", [])
                      if "sec" not in r]
 check("every grind the playtime estimate counts carries a time", not _untimed, str(_untimed[:4]))
@@ -4367,7 +4367,7 @@ for run, per_stage in secs.items():
             _areas = [(_pool[a], _pool[m], lo, hi) for a, m, lo, hi in x[18][1]]
             if any(_wild_open.get((a, m), 99) > int(stg) for a, m, _, _ in _areas):
                 _train_bad.append((run, stg, e["name"], "area not open yet", _areas))
-            if _areas and ([_areas[0][2], _areas[-1][3]] != [e["from"], e["to"]]
+            if _areas and ([_areas[0][2], _areas[-1][3]] != [e["from"], e["to"] - e.get("candies", 0)]
                            or any(p[3] != q[2] for p, q in zip(_areas, _areas[1:]))):
                 _train_bad.append((run, stg, e["name"], "levels", _areas))
 check("every grind a section bills is a Train stop, with its Pokémon in the party, before the first trainer it is sent into",
@@ -6857,7 +6857,11 @@ for sk, per_stage in secs.items():
                 frm = ledger[root] if back else TC.obtained_level(t["species"], av)
                 cost = TC.join_cost(t["species"], t["level"], frm, av)
                 if cost > 0:
-                    want[t["name"]] = (frm, t["level"], round(cost, 1), back)
+                    # (the levels its Rare Candies give are neither turns nor time)
+                    top = t["level"] - billed.get(t["name"], {}).get("candies", 0)
+                    want[t["name"]] = (frm, t["level"], round(TC.join_cost(t["species"], top, frm, av), 1), back)
+                    if t["name"] in billed and billed[t["name"]]["sec"] != round(TC.grind_seconds(t["species"], frm, top, av)):
+                        _tr_wrong.append((sk, st, t["name"], "seconds"))
                 continue
             back = root in has_level
             frm = max(has_level[root] if back else TC.obtained_level(t["species"], av),

@@ -413,8 +413,8 @@ def battle_shares(steps, kind, core_species, avail, holder=None):
     """{core species: the XP it gained} in one battle, from its log steps. A foe's steps
     run until its HP reaches 0; everyone sent in against it shares the KO (integer
     split, then the trainer and traded multipliers, as the battle script does:
-    Cmd_getexp, src/battle_script_commands.c). One that was not sent in gets none, but for
-    the Exp. Share's `holder`, who gets half of the KO and leaves the other half to them."""
+    Cmd_getexp, src/battle_script_commands.c). One that has fainted by then gets none and is
+    not counted in the split. One that was not sent in gets none either, but for the Exp. Share's `holder`, who gets half of the KO and leaves the other half to them."""
     T = _exp()
     got = {}
     bonus = TRAINER_BONUS if kind not in ("wild", "scripted") else 1.0
@@ -428,6 +428,7 @@ def battle_shares(steps, kind, core_species, avail, holder=None):
             by, foe_key = [], key
         if st.get("leadSpecies"): by.append(st["leadSpecies"])   # out first, switched at once
         by.append(st.get("bySpecies"))
+        if st.get("faint"): by = [b for b in by if b != st.get("bySpecies")]
         if st.get("foeHpLeft", 1) <= 0 or st.get("selfKO"):
             foe = _species_by_name(st["opp"])
             if foe:
@@ -585,14 +586,14 @@ class _Walk:
         self._in = ({m.name: m.level for m, _t in here}, failed)
         # The Exp. Share stays on one Pokemon for the section, the one furthest behind,
         # and moves only if that one is down: nobody with 0 HP earns (Cmd_getexp)
-        up = [(self.ledger.exp[t], m.species) for m, t in here if m.alive()]
-        if p.has_share and up and self.holder not in {sp for _x, sp in up}: self.holder = min(up)[1]
+        up = [(self.ledger.level(t), self.ledger.exp[t], m.species) for m, t in here if m.alive()]
+        if p.has_share and up and self.holder not in {sp for _lv, _x, sp in up}: self.holder = min(up)[2]
 
     def choose(self, have, opp, plan, entries, fresh, plan_for, active):
         """How one foe is taken: (who leads for the experience or None, the plan, turns spent
         on a Potion first). The plan is made again after each Potion, since who can fight on
         changes what is quickest. `plan_for(members, lead)` plans the foe."""
-        use, waited = self.use, 0.0
+        use, waited, out = self.use, 0.0, None      # out: who took a Potion in the battle, so is on the field
         plan = use.ether(have, plan, lambda: plan_for(have, active))
         pupil = None
         if plan and fresh: pupil, plan = self.teach(have, opp, plan, lambda m: plan_for(have, m))
@@ -602,14 +603,14 @@ class _Walk:
             if use.before_it(m, need, entries):
                 plan = plan_for(have, lead); continue
             # no room for one before the battle: somebody else, or a Potion in it
-            rest = plan_for([x for x in have if x is not m], None if lead is m else lead)
+            rest = plan_for([x for x in have if x is not m], out or (None if lead is m else lead))
             turns = sum(seg[3] for seg in plan)
             if lead is m and pupil is m: rest = None
             if rest and not use.short(rest) and sum(seg[3] for seg in rest) <= turns + FB.OTHER_TURNS:
                 plan = rest; break
             if use.within(m, thr, need):
                 # (whoever led for the experience switches first, a turn no plan has now)
-                waited += 1.0 + (pupil is not None and lead is pupil and m is not pupil); plan = plan_for(have, m); lead = m; continue
+                waited += 1.0 + (pupil is not None and lead is pupil and m is not pupil); plan = plan_for(have, m); lead = out = m; continue
             use.low += 1; break
         if plan and pupil is not None and plan[0][0] is pupil: pupil = None
         return pupil, plan, waited
@@ -977,7 +978,7 @@ def solve_core_run(starter, targets, avail, tm_value=None):
             if tries[-1][0][0]:
                 for t in sorted(own, key=lambda t: (-own[t], targets.index(t)))[:LEADERS_RAISED]:
                     for floor in range(own[t] + 1, own[t] + RAISE_MAX + 1):
-                        one = attempt(floor, False, who={t})
+                        one = lean_raise(attempt(floor, False, who={t}))
                         if one[0][1] >= min((x[0][1] for x in tries if not x[0][0]), default=math.inf): break
                         tries.append(one)
                         if not one[0][0]: break

@@ -2158,20 +2158,26 @@ def teleport_back(route):
         start = next((k for k, s in enumerate(steps) if s["kind"] == "heal" and s["map"] == heal["map"]), None)
         got = next((k for k, s in enumerate(steps) if TELEPORT_USER in str(s.get("what")) and s["kind"] == "catch"), None)
         if heal["kind"] != "heal" or start is None or got is None: continue
-        if any(_passes_heal(s) and s["path"][-1][0] != heal["map"] and k > start + 1 for k, s in enumerate(steps)): continue
+        # (every other town's Center counts, wherever the walk past it ends; a flight or a Dig too)
+        away = lambda s: {**s, "path": [p for p in s["path"] if p[0] != heal["map"]]}
+        if any(_passes_heal(away(s)) for s in steps[start + 1:]): continue
         last = max(k for k, s in enumerate(steps) if s["kind"] not in ("item", "hidden"))
         if last <= got: continue
         opened = {tok for st in route[:si - 1] for s in st["steps"]
                   if (tok := gate_token({**s, "x": s["at"][0], "y": s["at"][1]}))}
         before = {const(s) for st in route[:si - 1] for s in st["steps"]}
+        hop = lambda s: any(s.get(k) for k in ("fly", "teleport", "dig"))
+        if any(hop(s) for s in steps[last + 1:]): continue
         def fill(kept, back):
-            """The stage's stops with each of `back` where it lengthens the walk least."""
+            """The stage's stops with each of `back` where it lengthens the walk least, never
+            before a hop: that stop's walk is drawn from where the hop lands."""
             out = [dict(s) for s in kept]
             for s in back:
                 target = (s["path"][-1][0], *s["path"][-1][1:])
                 best = None
                 for k in range(got + 1, len(out) + 1):
                     a, nxt = tuple(out[k - 1]["path"][-1]), out[k] if k < len(out) else None
+                    if nxt and hop(nxt): continue
                     p1 = draw_gated(a, target, stage, gates_before(out, k, opened))
                     p2 = nxt and draw_gated(target, tuple(nxt["path"][-1]), stage, gates_before(out, k, opened))
                     if not p1 or nxt and not p2: continue
