@@ -334,6 +334,13 @@ JSON in `data/`. `tour.py` runs before `sections.py`, so `sections.py` may read 
   leg's `st` and `mp`, and `up` = `[stop, x, y, last stop they still stand there]`, which `standsAt`
   in the page reads): the route, the order of stops, the parties and the wild-battle counts stay. A new
   kind of drawn walk goes in before `spotted.redraw`. verify.py replays every run with its own code.
+- **Everybody is on the maps** (`npcs.py`, read by `render_maps.py` into the payload's `people`): each
+  person and Pokémon of `map.json`, there from one stop and until another. The times come from the
+  scripts that set or clear their hide flag; what no stop's own script does is in `BY_STORY`, who only
+  comes in for a scene in `SCENES`, and who a map's script stands elsewhere in `MOVED`, each with its
+  source. A stop is named `[stage, name, map, x, y]` as in the stop rows, so renaming one needs a rebuild
+  of the maps too. The page leaves out whoever is at a pin of the leg (`peopleOn`), and draws a red
+  arrow from each trainer's place to where `up` says they stop (`svgApproach`).
 - **Game Corner TMs are a store** (`tms.GAME_CORNER_STORE`): the prize room sets no flag, so
   Thunderbolt, Ice Beam, Flamethrower, Shadow Ball and Iron Tail are unlimited from Celadon;
   `economy.py` prices each copy. A section buys one only if it uses it (`drop_idle_buys`): the freed

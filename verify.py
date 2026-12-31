@@ -1923,6 +1923,74 @@ _ow_dangling = [(m, k, a[0]) for m, anc in _owby.items() for k, a in anc.items()
                 if a[0] not in _ow]
 check("every overworld sprite anchor resolves to a real sprite",
       not _ow_dangling, str(_ow_dangling[:4]))
+# Everybody else on the maps (npcs.py). Followed here stop by stop: whoever has no hide flag is
+# there from the first stop to the last, once; one with a flag is there, a scene's own, or never
+# shown by the route; nobody shares a tile; and every flag, person and stop the module names is
+# one the scripts really hide, show or move, on that map.
+import npcs as _NPC
+_people = _mapart.get("people", {})
+_npc_story, _npc_wrong, _npc_seen = _NPC.Story(_routej), [], collections.Counter()
+_stop_n = collections.defaultdict(list)
+for _n, (_stg, _s) in enumerate(_npc_story.steps): _stop_n[(_stg, _s["what"], _s["map"], *_s["at"])].append(_n)
+def _npc_look(gfx):
+    """Who a graphics id or sprite key is, whichever way they face or lie."""
+    return re.sub("OLD_MAN_LYING_DOWN$", "OLD_MAN_1", re.sub(r"_(up|down|left|right)$", "", gfx.replace("OBJ_EVENT_GFX_", "")))
+def _npc_there(row, n):
+    """Is this row's person there on the way to stop `n`?"""
+    since, until = (_stop_n[tuple(x)][-1] if x else None for x in row[5:7])
+    return (since is None or since < n) and (until is None or until >= n)
+for _m, _rows in _people.items():
+    for _r in _rows:
+        if _r[0] not in _ow: _npc_wrong.append((_m, _r[0], "no sprite"))
+        _npc_wrong += [(_m, _r[0], x, "no such stop") for x in _r[5:7] if x and tuple(x) not in _stop_n]
+if not _npc_wrong:
+    _turns = sorted({k for rows in _people.values() for r in rows for x in r[5:7] if x for n in _stop_n[tuple(x)] for k in (n, n + 1)} | {0})
+    for _m in _mapart["maps"]:
+        _stand = [(o, _npc_look(_NPC.GFX.get((_m, o.get("local_id")), [o["graphics_id"]])[0])) for o in RO.maps()[_m].get("object_events", [])
+                  if o.get("type") != "clone" and "INVISIBLE" not in o.get("movement_type", "") and not any(t in o["graphics_id"] for t in _NPC.THINGS)
+                  and (not o["graphics_id"].startswith("OBJ_EVENT_GFX_VAR") or (_m, o.get("local_id")) in _NPC.GFX)]
+        _always = collections.Counter(g for o, g in _stand if o.get("flag", "0") == "0")
+        _ever = collections.Counter(g for o, g in _stand if o.get("flag", "0") not in _NPC.SCENES)
+        _lost = _ever - collections.Counter(_npc_look(r[0]) for r in _people.get(_m, []))
+        if _lost: _npc_wrong.append((_m, "never there", dict(_lost)))
+        for _n in _turns:
+            _here = [r for r in _people.get(_m, []) if _npc_there(r, _n)]
+            _now = [tuple(r[3:5]) for r in _here]
+            _npc_seen[_m] = max(_npc_seen[_m], len(_now))
+            if len(set(_now)) < len(_now): _npc_wrong.append((_m, _n, "two on one tile"))
+            _lost = _always - collections.Counter(_npc_look(r[0]) for r in _here)
+            if _lost: _npc_wrong.append((_m, _n, "missing", dict(_lost)))
+_drawn_flags = {o["flag"] for m in _mapart["maps"] for o in RO.maps()[m].get("object_events", []) if o.get("flag", "0") != "0"}
+_npc_wrong += [(f, "is not on a drawn map") for f in {*_NPC.SCENES, *_NPC.BY_STORY} - _drawn_flags]
+_npc_wrong += [(f, k, "by no script") for f, how in _NPC.BY_STORY.items() for k in how
+               if not any(h == (k == "hidden") for h, *_ in _NPC.changes().get(f, ()))]
+_npc_wrong += [(f, "starts hidden, and nothing says when it shows") for f in _drawn_flags & _NPC.start_flags()
+               if f not in _NPC.SCENES and _npc_story.shown(f) is False
+               and any(o.get("flag") == f and not any(t in o.get("graphics_id", "") for t in _NPC.THINGS)
+                       for m in _mapart["maps"] for o in RO.maps()[m].get("object_events", []))]
+# whoever a script stands elsewhere is placed, or moves only inside a scene
+_NPC_MOVE_OK = {("PalletTown_ProfessorOaksLab", "LOCALID_OAKS_LAB_PROF_OAK"),     # by the door, for the starter scene
+                ("PalletTown_ProfessorOaksLab", "LOCALID_OAKS_LAB_RIVAL"),        # his battle on the way out
+                ("Route25_SeaCottage", "LOCALID_BILL_HUMAN"),                     # inside the teleporter, before he steps out
+                ("IndigoPlateau_PokemonCenter_1F", "LOCALID_LEAGUE_DOOR_GUARD")}  # aside for the National Dex and One Island done
+for _m in _mapart["maps"]:
+    _sp = f"{E.REPO}/data/maps/{_m}/scripts.inc"
+    _at = {(l, int(x), int(y)) for l, x, y in re.findall(r"setobjectxyperm (\w+), (\d+), (\d+)", open(_sp).read())} if os.path.exists(_sp) else set()
+    _npc_wrong += [(_m, l, x, y, "is where no script puts them") for (mp, l), places in _NPC.MOVED.items() if mp == _m
+                   for x, y, *_ in places if (l, x, y) not in _at]
+    _flag_of = {o.get("local_id"): o.get("flag") for o in RO.maps()[_m].get("object_events", [])}
+    _npc_wrong += [(_m, l, "is moved by a script and not placed") for l in {l for l, *_ in _at}
+                   if (_m, l) not in _NPC.MOVED and (_m, l) not in _NPC_MOVE_OK and _flag_of.get(l) not in _NPC.SCENES]
+check("everybody the game has on a map is on it at each point of the route, on a tile of their own, and nobody the story hides",
+      sum(_npc_seen.values()) > 600 and not _npc_wrong, f"{sum(_npc_seen.values())} people; {len(_npc_wrong)}: {_npc_wrong[:5]}")
+# known by the story: Saffron's streets belong to Team Rocket until Giovanni is beaten in Silph Co.
+_silph = _npc_story.at(("SilphCo_11F", "Boss Giovanni"))
+_saffron = [sum(r[0].startswith("ROCKET") for r in _people.get("SaffronCity", []) if _npc_there(r, n)) for n in (0, _silph, _silph + 1)]
+check("Cerulean Cave is guarded the whole route (its guard leaves after the League)",
+      [r[5:] for r in _people.get("CeruleanCity", []) if r[0].startswith("COOLTRAINER_M")] == [[0, 0]],
+      str([r for r in _people.get("CeruleanCity", []) if r[0].startswith("COOLTRAINER_M")]))
+check("Team Rocket stands in Saffron until Giovanni is beaten at Silph Co., and not after",
+      _saffron[0] == _saffron[1] > 0 == _saffron[2], str(_saffron))
 _item_nosprite = []
 for _st in _routej["stages"]:
     for _s in _st["steps"]:
@@ -4672,6 +4740,15 @@ _old = [(s["kind"], s["map"], [tuple(p) for p in s["path"]], (s.get("enc") or ""
 _caught = collections.Counter(x[1] for x in _walk_faults(_old)[0])
 check("the replay sees a walk that goes on past a trainer's line, and one through a trainer",
       _caught["walks on after being seen"] and any("trainer who walked up" in k or "in their place" in k for k in _caught), str(dict(_caught)))
+# The page finds the stop that brings somebody in or takes them away by its name and place among
+# the stops of the run it shows (`peopleOn`): one a run doesn't have would never come to pass.
+_story_turns = {(m, tuple(x)) for m, rows in _pl["people"].items() for r in rows for x in r[5:7] if x}
+_no_turn = {(run, x) for run, rows in _packed.items()
+            for have in [{(int(stg), _pool[y[1]], *y[2:5]) for stg, d in rows.items() for L in d["legs"] for y in L["rt"]}]
+            for _, x in _story_turns if x not in have}
+check("the page has everybody on its maps, and every run has the stops that bring people in or take them away",
+      _pl["people"] == {m: r for m, r in _people.items() if m in _pl["mapart"]} and len(_story_turns) > 25 and not _no_turn,
+      f"{len(_story_turns)} turns; {len(_no_turn)}: {sorted(_no_turn, key=str)[:4]}")
 # A catch line (`cb`) is the plan's catch, word for word, and names nothing the player lacks
 # there. Whoever weakens it, or adds a status, is one of three: a member of the section's
 # team, in the party at that stop by the page's own party lines (Player.held, as the player

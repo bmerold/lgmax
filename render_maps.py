@@ -439,6 +439,39 @@ def _ow_frame(gid, facing):
             for y in range(H) for x in range(W)]
     return W, H, flat, pal
 
+def _ow_key(gid, face, files):
+    """The key of an object's still sprite, its png written the first time it is asked for
+    (`files`: key -> png), or None if it can't be drawn. One per (graphics id, facing it
+    stands) -- an item ball is inanimate so it keeps its bare id (and the hidden-item marker
+    keys off "ITEM_BALL"); a Lass facing right is "LASS_right", so two Lasses looking opposite
+    ways don't collapse to one png."""
+    if gid not in _ow_resolve(): return None
+    key = gid.replace("OBJ_EVENT_GFX_", "") + ("" if _ow_resolve()[gid][3] else "_" + face)
+    if key not in files:
+        try:
+            W, H, flat, pal = _ow_frame(gid, face)
+            os.makedirs(os.path.join(ART, "ow"), exist_ok=True)
+            write_indexed_png(os.path.join(ART, "ow", f"{key}.png"), W, H, flat, pal, transparent0=True)
+            files[key] = f"ow/{key}.png"
+        except Exception as ex:
+            print(f"  ow skip {key}: {ex}"); return None
+    return key
+
+def everyone(files):
+    """map -> [[sprite key, pixel height, pixel width, x, y, from, until]]: everybody who stands
+    on a map the page draws, stop or not, there once the stop `from` is done and until `until`
+    is (npcs.people). Adds their sprites to `files`."""
+    import npcs
+    rp = f"{OUT}/route.json"
+    if not os.path.exists(rp): return {}
+    out = {}
+    for m, rows in npcs.people(json.load(open(rp)), maps_needed()).items():
+        for gid, face, x, y, since, until in rows:
+            if (key := _ow_key(gid, face, files)):
+                _, wt, ht, _ = _ow_resolve()[gid]
+                out.setdefault(m, []).append([key, ht * 8, wt * 8, x, y, since, until])
+    return out
+
 def overworld_sprites():
     """Overworld sprites for the objects the route actually stops at -- every
     trainer's body, every item ball, and any NPC/event tile you interact with --
@@ -457,9 +490,7 @@ def overworld_sprites():
         for s in st["steps"]:
             stops[s["map"]].add((s["at"][0], s["at"][1]))
     resolve = _ow_resolve()
-    odir = os.path.join(ART, "ow")
-    os.makedirs(odir, exist_ok=True)
-    files, by_map, written = {}, {}, set()
+    files, by_map = {}, {}
     for m, tiles in stops.items():
         mj = R.maps().get(m) or {}
         oe = {(o.get("x", 0), o.get("y", 0)):
@@ -468,22 +499,9 @@ def overworld_sprites():
         for (x, y) in tiles:
             gid, mt = oe.get((x, y), ("", ""))
             if not gid or gid not in resolve: continue
-            _, wt, ht, inanimate = resolve[gid]
-            face = facing_of(mt)
-            # one sprite per (graphics id, facing it stands) -- an item ball is
-            # inanimate so it keeps its bare id (and the hidden-item marker keys
-            # off "ITEM_BALL"); a Lass facing right is "LASS_right", so two Lasses
-            # looking opposite ways don't collapse to one png.
-            key = gid.replace("OBJ_EVENT_GFX_", "") + ("" if inanimate else "_" + face)
-            if key not in written:
-                try:
-                    W, H, flat, pal = _ow_frame(gid, face)
-                    write_indexed_png(os.path.join(odir, f"{key}.png"),
-                                      W, H, flat, pal, transparent0=True)
-                    files[key] = f"ow/{key}.png"
-                    written.add(key)
-                except Exception as ex:
-                    print(f"  ow skip {key}: {ex}"); continue
+            _, wt, ht, _ = resolve[gid]
+            key = _ow_key(gid, facing_of(mt), files)
+            if not key: continue
             # carry BOTH pixel dims: the page anchors the sprite's feet on the
             # tile by height, and sizes its width from wt so non-16-wide sprites
             # (the 32x32 legendary-bird pokemon, 64x64/128x64 specials) keep
@@ -524,14 +542,16 @@ def main():
         if rows: conns[m] = rows
     sprites = team_sprites()
     ow_files, ow_by_map = overworld_sprites()
+    people = everyone(ow_files)
     with open(os.path.join(ART, "index.json"), "w") as f:
         json.dump({"maps": index, "trainers": trainers,
                    "connections": conns, "sprites": sprites, "tpics": trainer_pics(),
-                   "ow": ow_files, "owByMap": ow_by_map}, f)
+                   "ow": ow_files, "owByMap": ow_by_map, "people": people}, f)
     size = sum(os.path.getsize(os.path.join(ART, f"{m}.png")) for m in index)
     print(f"maps: {len(index)} ({drawn} drawn, {kept} kept), "
           f"{size/1e6:.2f} MB of PNG; trainers placed: {len(trainers)}; "
-          f"sprites: {len(sprites)}; overworld sprites: {len(ow_files)}")
+          f"sprites: {len(sprites)}; overworld sprites: {len(ow_files)}; "
+          f"people: {sum(map(len, people.values()))}")
 
 if __name__ == "__main__":
     main()
