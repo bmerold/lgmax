@@ -1174,7 +1174,8 @@ details.notes[open] summary::after{content:"−"}
         <div class="sync-p">This is a step-by-step guide to a complete run of Pokémon FireRed or LeafGreen. It
           shows where to walk, what to pick up, who you will fight, and which Pokémon and moves to bring.</div>
         <div class="sync-p">It is worked out from the game's own data and damage formula. The run is split into
-          sections, with a full heal between each. Outside the League, the plans use no items in battle.</div>
+          sections, with a full heal between each. Outside the League, a Maximalist run
+          uses no items in battle; a core six uses a Potion or an Ether where the guide says to.</div>
       </div>
       <div class="sync-sec sync-adv">
         <h4>Your picks</h4>
@@ -4197,8 +4198,10 @@ function secNotes(d, L, multi){
     <h4>The run</h4>
     <ul>
       <li>One continuous run through all ${L.b} trainer battle${L.b === 1 ? "" : "s"} in this
-        section at level ${d.lv}, <strong>with no items at all</strong> — no potions,
-        no ethers, no revives.</li>
+        section at level ${d.lv}${approach === "max"
+          ? `, <strong>with no items at all</strong> — no potions, no ethers, no revives.`
+          : `. A Potion, Ether or Elixir is used only at the fights that say so: to keep everyone over a
+        quarter of its HP, or where a move would run out.`}</li>
       <li><strong>The order is the completionist route's</strong>: a travelling-salesman pass
         over the game's real tile graph — every walkable tile, ledge, warp, ferry and spin
         floor from the decomp — decides the walk, and the simulation fights in exactly that

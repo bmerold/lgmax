@@ -112,7 +112,8 @@ JSON in `data/`. `tour.py` runs before `sections.py`, so `sections.py` may read 
   its own Eevee/fossil/Dojo choice (`core_commitments`) and is solved in full, and the player
   picks one (app `approach` = `"max"` or `"core:"` plus the six's names, never its position; synced as an opaque string). A core is seated in every section once held (`solve_section(core=…)` — never pruned,
   swapped, or evicted for an HM carrier; it gives up a move instead). Its levels come from
-  `core.CoreLedger` (XP actually earned: trainers, pooled to the laggard; the walk's wild battles,
+  `core.CoreLedger` (XP actually earned: a trainer's Pokémon pays whoever was sent out against it,
+  `core.battle_shares`, with half to the Exp. Share's holder; the walk's wild battles,
   to their lead, `core.wild_xp`; and the partner's half of each lead-and-switch evolution grind,
   `core.dex_grinds`), not the curve; a
   section the six can't clear at that level gets the cheaper of a specialist or a grind, and
@@ -134,6 +135,22 @@ JSON in `data/`. `tour.py` runs before `sections.py`, so `sections.py` may read 
   League tab: solved and guarded like the rest, but helpers may carry the HMs they can't learn.
   `LGMAX_APPROACHES="max"` skips pass 3. The core guards live in verify.py
   ("the core approach" block); core runs also pass every party guard as `core/<mode>/<starter>`.
+- **A core six earns its XP by fighting** (`core._Walk.choose`). Before each of a foe's Pokémon it weighs
+  letting somebody behind win alone, or lead and be switched out, against the quickest answer: the
+  XP is worth the grind it saves (`training_cost.turns_per_xp`, real time), a switch costs the turn the
+  foe gets. Nobody ends a fight outside the League under `field_bag.HP_FLOOR` (25%, the owner's choice)
+  where a Potion, somebody else or a heal can prevent it; what couldn't be helped is counted in
+  `bagUse.low`. `field_bag.Bag` holds only what the route has picked up or a Mart on the way sells by
+  then, and `healing.py`'s shopping list plays the same uses. Ethers left over go between the League's
+  rooms (`between_rooms`; `LEAGUE_PP`, part of the replay key). The League's levels are found per
+  member (`trimmed`): each is lowered as far as `LEAGUE_RATE` allows. `candies.py` then gives the Rare
+  Candies to the dearest last levels: annotation, the levels don't move. Log row slots 9-11
+  (`bagUse`, `expShare`, `ppUse`), step slot 19 (`leadFor`), `tr` slot 8 and Mart slot 19's sales
+  carry it to the page. What is sold where is `economy.sales`; it was always counted as income.
+- **Teleport is one hop, added to the finished route** (`tour.teleport_back`): back to the Center last
+  healed at, from the open air, only between the Abra catch and Fly, and never with another Center
+  passed in between. The pickups of the way back move to the way out. `sections.assign_hms` treats it
+  like an HM where the route uses it: somebody always carries it.
 - **The matchup space is standalone (not in build.sh yet).** `matchups.py` tabulates every
   one-on-one fight (species × level × move vs every trainer Pokémon, plus the foe's four moves
   back) independent of version/starter/trades into `data/matchups.bin.gz` (~90 s). `mq.py`
