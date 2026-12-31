@@ -1815,10 +1815,14 @@ def flee_loss(m, dist, badges):
     for foe, share in dist:
         held, turns = flee.held(m.mon, foe["species"]), flee.fails(m.mon, foe)
         lost += share * (1 - held) * turns * threat(foe, m.mon, badges)["avg"]
-        held += (1 - held) * min(1.0, turns * flee.traps(m.mon, foe))
-        if held:
-            turns, dmg = lead_cost(m, [(foe, 1.0)], badges)
-            lost += share * held * (dmg if turns < LEAD_PENALTY else m.mon["stats"]["hp"])
+        bound, kept = flee.traps(m.mon, foe)
+        bound = (1 - held) * min(1.0, turns * bound); held += (1 - held) * min(1.0, turns * kept)
+        if not held and not bound: continue
+        full = m.mon["stats"]["hp"]
+        fight, dmg = lead_cost(m, [(foe, 1.0)], badges)
+        whole = min(full, dmg) if fight < LEAD_PENALTY else full
+        waits = sum(flee.BOUND) / 2 * (threat(foe, m.mon, badges)["avg"] + full / flee.BOUND_CHIP)
+        lost += share * (held * whole + bound * min(whole, waits))
     return lost / m.mon["stats"]["hp"]
 
 def wild_plan(team, stage, badges, avail):

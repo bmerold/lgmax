@@ -333,7 +333,7 @@ JSON in `data/`. `tour.py` runs before `sections.py`, so `sections.py` may read 
   `bw` (the seat, `strip.benched` and the page's `benchSeats`), two `bx` lines (the PC visits) and the
   log rows' levels.
 - **Healing items are bought with the balls, one list a shop visit** (`healing.py`, an annotation too:
-  no party, level or battle changes). It plays the run's own fights, wild battles and shorter catches
+  no party, level or battle changes). It plays the run's own fights, the runs from wild battles (`flee.py`) and shorter catches
   `TRIALS` times with real rolls between the route's heals, uses the bag as a player would (pickups
   first), and at each section's first shop of a kind buys what is enough up to the next in `SURE` of
   the plays; the League's own bag (`leagueKit`) is bought at the last shop with each thing, or one as

@@ -2950,9 +2950,9 @@ function wildPlanHtml(d, onlyMap){
             dmg=r[5], hp=r[6], faster=r[7], walled=r[8], spr=SPRITES[nm];
       const pct = hp ? Math.min(100, dmg / hp * 100) : 0;
       const run = r[9], held = r[10];
-      const away = safari ? "" : `<div class="ans"><span class="ans-mv">${
-        run >= 1 ? "Run: always gets away" : `Run: ${Math.round(run * 100)}% on the first try, more on each after`}</span></div>`;
-      const holds = held ? `<div class="ans"><span class="ans-mv bad">${held < 1 ? "Some have" : "It has"} an ability that stops you running. If so:</span></div>` : "";
+      const away = safari || held >= 1 ? "" : `<div class="ans"><span class="ans-mv">${
+        run >= 1 ? "Run: always gets away" : `Run: ${Math.round(run * 100)}% on the first try, better on the next few`}${held ? ", unless its ability holds you" : ""}</span></div>`;
+      const holds = held ? `<div class="ans"><span class="ans-mv bad">${held < 1 ? "Some have an ability that stops you running. If so:" : "Its ability stops you running:"}</span></div>` : "";
       const ans = safari || !held ? ""
         : walled ? `<div class="ans"><span class="ans-mv bad">it can't be hurt, fled or switched from: put somebody else in front here</span></div>`
         : `<div class="ans" title="${esc(by)} — ${dmg} of ${hp} HP per hit">

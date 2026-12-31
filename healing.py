@@ -211,7 +211,7 @@ def _touch(move, foe, mon):
 # one that is run from: the chance of each try, how often it can't be run from, how often a
 # turn of its own ends the running)
 Duel = collections.namedtuple("Duel", "root max ours least hp to first late acts top avg touch falls early acting run held traps",
-                              defaults=((), 0.0, 0.0))
+                              defaults=((), 0.0, (0.0, 0.0)))
 
 
 def _duel(root, mon, foe, move, acts, badges, hp=None, to=0, late=False, falls=False):
@@ -400,12 +400,17 @@ class _Trial:
             sure = len(d.run) == 1
             if not sure and hp <= d.top + chip and hp < d.max and healed < MAX_HEALS and (got := self.potion(d, hp, chip)):
                 hp += got; healed += 1
-            elif rng.random() < next(tries, 1.0): break
+            elif rng.random() < next(tries, d.run[-1]): break
             hp = self.foe_acts(rng, d, hp)
             if hp > 0 and self.status.get(d.root, (None,))[0] in ("poison", "burn"): hp -= max(1, d.max // 8)
-            if hp > 0 and d.traps and rng.random() < d.traps:
-                self.lost[d.root] = d.max - hp
-                return self.duel(rng, d)
+            roll = rng.random() if hp > 0 and any(d.traps) else 1.0
+            if roll < sum(d.traps):
+                # held for the battle, or bound for some turns, which it fights out if it can hit
+                if d.ours or roll < d.traps[1]:
+                    self.lost[d.root] = d.max - hp
+                    return self.duel(rng, d)
+                for _ in range(rng.randint(*flee.BOUND)):
+                    if hp > 0: hp = self.foe_acts(rng, d, hp) - max(1, d.max // flee.BOUND_CHIP)
         if hp <= 0: self.fell += 1; self.lost[d.root] = None; self.status.pop(d.root, None)
         else: self.lost[d.root] = d.max - hp
 

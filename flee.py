@@ -3,7 +3,7 @@
 The guide runs from every wild battle of a walk that isn't a catch, so none of them is counted
 on for experience: where a section can't be cleared at the level the trainers' experience
 gives, a grind is planned and billed (sections.TC, core.py). One as fast as the wild Pokémon,
-or faster, always gets away; a slower one by Speed, surer each try (TryRunFromBattle,
+or faster, always gets away; a slower one by Speed, surer for the next few tries (TryRunFromBattle,
 src/battle_main.c), and the wild one moves after a try that fails. The Speeds are the plain
 ones: a badge boosts Speed only in the order of moves (GetWhoStrikesFirst). What holds
 somebody there (IsRunningFromBattleImpossible): an ability of the wild one, and a move it gets to
@@ -14,7 +14,11 @@ import engine as E
 
 RUN_ROLL = 256      # Random() & 0xFF
 SURER = 30          # runTries * 30
-TRAPS = frozenset({"TRAP", "MEAN_LOOK"})
+TRIES = 24          # tries looked at: hardly any battle lasts as long
+# STATUS2_WRAPPED_TURN((Random() & 3) + 3), counted down from the end of the turn it lands
+# (src/battle_util.c), so it can't run for one turn less; 1/16 of its HP each
+BOUND = (2, 5)
+BOUND_CHIP = 16
 
 
 def _abilities(species): return {a for a in E.SPECIES[species]["abilities"] if a and a != "NONE"}
@@ -24,13 +28,11 @@ def runs_away(mon): return _abilities(mon["species"]) == {"RUN_AWAY"}
 
 
 def tries(mon, foe):
-    """[chance of each try to get away, the last of them sure]."""
+    """[chance of each try to get away]: one sure try, or the first `TRIES`. speedVar is a u8, so
+    it climbs with every try that fails until it passes 255 and starts again near 0."""
     mine, its = mon["stats"]["speed"], foe["stats"]["speed"]
     if runs_away(mon) or mine >= its: return [1.0]
-    out = []
-    while not out or out[-1] < 1:
-        out.append(min(1.0, (mine * 128 // its + SURER * len(out)) / RUN_ROLL))
-    return out
+    return [(mine * 128 // its + SURER * n) % RUN_ROLL / RUN_ROLL for n in range(TRIES)]
 
 
 def fails(mon, foe):
@@ -41,10 +43,16 @@ def fails(mon, foe):
 
 
 def traps(mon, foe):
-    """How often a turn of a wild Pokémon ends the running: a trapping move, picked as likely as
-    any of its others, that lands."""
-    if runs_away(mon) or not foe["moves"]: return 0.0
-    return sum((E.MOVES[mv]["accuracy"] or 100) / 100 for mv in foe["moves"] if E.MOVES[mv]["effect"] in TRAPS) / len(foe["moves"])
+    """(how often a turn of a wild Pokémon binds it for some turns, how often for the battle):
+    a trapping move, picked as likely as any of its others, that lands. Wrap and its like do
+    nothing to a type they can't touch; Mean Look asks for no type."""
+    if runs_away(mon) or not foe["moves"]: return 0.0, 0.0
+    def lands(effect):
+        got = [E.MOVES[mv] for mv in foe["moves"] if E.MOVES[mv]["effect"] == effect]
+        return sum((m["accuracy"] or 100) / 100 for m in got
+                   if effect == "MEAN_LOOK" or E.type_mult(m["type"], mon["types"])
+                   and (m["type"], mon["ability"]) != ("GROUND", "LEVITATE")) / len(foe["moves"])
+    return lands("TRAP"), lands("MEAN_LOOK")
 
 
 def held(mon, species):
