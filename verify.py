@@ -6424,16 +6424,20 @@ check("the budget rescue wins back a fight by paying for its copy first",
       " 1 rescue(s), 0 section(s) lost to money" in _said and not _won[16]["unanswered"]
       and [m["moves"][0]["name"] for st in _two for m in _won[st]["team"]] == ["Ice Beam", "Tackle", "Thunderbolt"],
       _said.strip())
-# A stone comes before the rescue's copy too. Section 16 has the money for Shadow Ball
-# (¥90,000) but not with Jolteon's Thunderstone (¥2,100) bought first, so paying for Shadow
-# Ball first can't win the fight back: the try is dropped with the stone bought, where it
-# once took the stone's money and stopped the build. The toy holds while the money in hand
-# there is within a stone of the TM's price, which the check says first.
-_JOLT = "SPECIES_JOLTEON"
-_stone = {16: [(_LAX, "MOVE_SHADOW_BALL", 1), (_JOLT, "MOVE_THUNDERBOLT", 9)], 26: [(_JOLT, "MOVE_THUNDERBOLT", 9)]}
-_at16 = _CEL.buying_point(_routej, 16, EC.cash(graph, _routej, "Squirtle", {}))[1]
-check("the stone toy's premise: section 16 can pay for Shadow Ball, and not after a Thunderstone",
-      _at16 - E.ITEMS["ITEM_THUNDER_STONE"]["price"] < _eco_sup["Shadow Ball"]["yen"] <= _at16, f"¥{_at16:,} in hand")
+# A stone comes before the rescue's copy too. Section 16 has the money for Ice Beam but not
+# with Jolteon's Thunderstone (¥2,100) bought first, so paying for Ice Beam first can't win
+# the fight back: the try is dropped with the stone bought, where it once took the stone's
+# money and stopped the build. That takes money in hand within a stone of the TM's price, so
+# the toy's bag holds back what the route has earned past it (the route's income moves:
+# #243 put the Copycat's Nugget after section 16). The check below says it came out so.
+_JOLT, _stone_yen = "SPECIES_JOLTEON", E.ITEMS["ITEM_THUNDER_STONE"]["price"]
+_stone = {16: [(_LAX, "MOVE_ICE_BEAM", 1), (_JOLT, "MOVE_THUNDERBOLT", 9)], 26: [(_JOLT, "MOVE_THUNDERBOLT", 9)]}
+_in_hand16 = lambda: _CEL.buying_point(_routej, 16, EC.earned(graph, _routej, "Squirtle", {}))[1]
+_past = _in_hand16() - _eco_sup["Ice Beam"]["yen"] - _stone_yen // 2
+EC.held = lambda *a: [(16, 0, _past)]
+_at16 = _in_hand16()
+check("the stone toy's premise: section 16 can pay for Ice Beam, and not after a Thunderstone",
+      _past >= 0 and _at16 - _stone_yen < _eco_sup["Ice Beam"]["yen"] <= _at16, f"¥{_at16:,} in hand")
 try:
     _won, _said = _settled(_stone, (16, _LAX))
 except SystemExit as _e:
@@ -6444,6 +6448,7 @@ check("a budget rescue never takes the money of an evolution stone",
       and [(r["what"], [a[-1] for a in r["at"]]) for r in _stone_rows] == [("Thunderstone", [EC.BUY])]
       and not _bought_back(_keyed(_won), "Squirtle"),
       f"{_said.strip()} {[(r['what'], r['at']) for r in _stone_rows]}")
+EC.held = lambda *a: []
 # Shadow Ball costs ¥90,000 and section 15 comes before that is earned: no rescue can help
 _won, _said = _settled({15: [(_LAX, "MOVE_SHADOW_BALL", 1)]}, (15, _LAX))
 check("a fight no money could win back stays marked, and passes the money-cost guard",

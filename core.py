@@ -504,8 +504,12 @@ class FightLevels:
             while cap < new and core_form(line, self.stage, cap + 1, self.avail) == species:
                 cap += 1
             was = set(O.move_pool(species, old, self.stage))
+            # its own learnset alone: until the section is over the run hasn't noted the
+            # level it evolved at (optimize.EVOLVED), and the pool may still count an
+            # earlier form's levels (a Nidoqueen from 17 with Nidorina's Lv 18 move)
+            own = {mv for lv, mv in E.LEVELUP.get(species, []) if old < lv <= cap}
             self._learns[key] = [mv for mv in O.move_pool(species, cap, self.stage)
-                                 if mv not in was]
+                                 if mv not in was and mv in own]
         return self._learns[key]
 
     def key(self):
