@@ -961,7 +961,7 @@ def solve_core_run(starter, targets, avail, tm_value=None):
                     floor = min(options, key=lambda at: (ground(at), sorted(at.items())))
                     t, rate, seed, good = wins(floor)
                 if good:
-                    show = t[0][0] or league_idle(targets, t[1]["log"]) or S.league_drawn(t[1]["log"])
+                    show = t[0][0] or league_idle(targets, t[1]["log"])
                     expected = t[1]["foeItemUses"]
                     # a shop TM few of the replays throw isn't bought, if they still win
                     # without it

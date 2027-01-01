@@ -132,8 +132,8 @@ JSON in `data/`. `tour.py` runs before `sections.py`, so `sections.py` may read 
   one's level without it), and the page says so.
   The core's League level is set by real-roll replays (`core.league_replays`: the lowest level
   winning `LEAGUE_RATE` of 200 and holding above it), not the typical run; where that run isn't a
-  win the guide shows a winning replay. A replay that ends with the last of both sides down is a loss (`sections.league_drawn`), as in the
-  game; the League tab still counts it as a win until its next rerun (issue 231). Where a six wins but
+  win the guide shows a winning replay. A fight that ends with the last of both sides down is a
+  loss everywhere, the League tab included (`sections.run_section`). Where a six wins but
   one of them never lands a KO, the search stops `PASSENGER_RAISE` levels on and the next spare is offered.
   A field move nobody can make counts as uncleared, and a line a few levels short of a form that
   learns it is raised first (`grown_for`).
