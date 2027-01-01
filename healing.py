@@ -15,8 +15,10 @@ heal. This plays the run's own fights again TRIALS times with real rolls, in rou
     alone scores a move down only where it can't work, so each move that can is as likely;
     TRY_TO_FAINT also scores down every hit but the strongest (data/battle_ai_scripts.s);
   - the wild battles of the walk (the section's wildPlan: who leads, how many, what
-    against). A wild Pokémon picks any of its moves (OpponentHandleChooseMove,
-    src/battle_controller_opponent.c). The others met on a hunt are run from;
+    against), and the lead runs from each (flee.py): a wild Pokémon gets a turn for every try
+    that fails, with any of its moves (OpponentHandleChooseMove,
+    src/battle_controller_opponent.c), and one that holds the lead there is fought. The
+    others met on a hunt are run from;
   - the shorter catches, with the Pokémon the catch line keeps in front. The long ones
     (balls.LONG) have their own words on the page, and are not counted.
 
@@ -41,12 +43,17 @@ import collections, functools, math, os, random, re
 import abilities as A
 import constraints as C
 import engine as E
+import flee
 import trainer_items as TI
 
 TRIALS = 300
 # How often the bag is to be enough from one shop to the next, for each item: the same as a
 # Snorlax's balls (balls.SURE). A shortage costs a walk back to a Pokémon Center.
 SURE = 0.85
+# Nothing is bought that fewer plays than this get to use, though the plays a Potion of that
+# size can't save (`ahead`) leave the count short of SURE: they take most of the 15 in 100,
+# and what is left of it then asked for 19 Potions where the last was drunk 4 times in 100.
+WORTH = 0.08
 MAX_HEALS = 2                # Potions on one foe, as in the League (tactics.MAX_HEALS)
 TURN_CAP = 40                # a fight still on after this many turns is let go
 POISON_STEPS = 5             # UpdatePoisonStepCounter: 1 HP each time the count comes round
@@ -200,8 +207,11 @@ def _touch(move, foe, mon):
 
 # (root, max HP, our move's (hits, accuracy), sure KO's least damage, foe HP from, to, moves
 #  first, comes in on a hit, foe's choices, its top roll, its average, touch, sent to fall
-# on purpose, how fast it wakes, how much of its turns a wild one with a status acts in)
-Duel = collections.namedtuple("Duel", "root max ours least hp to first late acts top avg touch falls early acting")
+# on purpose, how fast it wakes, how much of its turns a wild one with a status acts in, and for
+# one that is run from: the chance of each try, how often it can't be run from, how often a
+# turn of its own ends the running)
+Duel = collections.namedtuple("Duel", "root max ours least hp to first late acts top avg touch falls early acting run held traps",
+                              defaults=((), 0.0, (0.0, 0.0)))
 
 
 def _duel(root, mon, foe, move, acts, badges, hp=None, to=0, late=False, falls=False):
@@ -267,14 +277,15 @@ def script(route, run, hand, states):
             level = next((r["levels"][t["name"]] for r in reversed(rows) if t["name"] in (r.get("levels") or {})), t["level"])
             mon, met = O.player_mon(t["species"], level), []
             for r in w["rows"]:
-                if not r.get("by"): continue
                 foe = E.make_mon(r["species"], r["level"])
-                d = _duel(C.line_root(t["species"]), mon, foe, _MOVE[r["by"]], _wild_acts(foe, mon, badges), badges)
-                if d: met.append((r["share"], d))
+                acts = _wild_acts(foe, mon, badges)
+                d = _duel(C.line_root(t["species"]), mon, foe, _MOVE[r["by"]], acts, badges) if r.get("by") else \
+                    Duel(C.line_root(t["species"]), mon["stats"]["hp"], None, 0, foe["stats"]["hp"], 0, False, False, *acts, None, False, 1, 1.0)
+                if d: met.append((r["share"], d._replace(run=tuple(flee.tries(mon, foe)), held=flee.held(mon, r["species"]), traps=flee.traps(mon, foe))))
             if met: lead[w["map"]] = (w["battles"] / walked[w["map"]], met)
         fought, fights = 0, sum(s["kind"] == "trainer" for s in st["steps"])
         for i, s in enumerate(st["steps"]):
-            e = {"stage": stage, "steps": s["walk"], "wild": [], "duels": [], "catch": [], "after": False,
+            e = {"stage": stage, "steps": s["walk"], "wild": [], "duels": [], "catch": [], "after": False, "mends": (),
                  # the heals the solver has: the section's start (unless the walk passes none),
                  # the route's own stops, the ones the log puts after a battle, and one the walk
                  # passes after the section's last trainer: the next section's start, which the
@@ -285,6 +296,10 @@ def script(route, run, hand, states):
                 if m in lead: e["wild"].append((lead[m][0] * tiles, lead[m][1]))
             if s["kind"] == "trainer":
                 if fought < len(rows):
+                    # a core run's Potions before the battle (field_bag.py); the ones in it
+                    # are used by the trials' own rule
+                    e["mends"] = [(C.line_root(names[u["on"]]), u["item"]) for u in rows[fought].get("bagUse", ())
+                                  if not u["when"] and u["item"] in HP]
                     if not league: e["duels"] = _fight(rows[fought], sec, badges)
                     e["after"] = bool(rows[fought].get("healedAfter"))
                 fought += 1
@@ -373,6 +388,32 @@ class _Trial:
         if status and hp > 0 and (chance >= 1 or rng.random() < chance): self.give(rng, d.root, status, d.early)
         return hp
 
+    def flee(self, rng, d):
+        """One wild Pokémon run from: it moves after each try that fails."""
+        if d.held and rng.random() < d.held: return self.duel(rng, d)
+        lost, healed = self.lost.get(d.root, 0), 0
+        if lost is None or lost >= d.max: return           # down since the last heal
+        hp, tries = d.max - lost, iter(d.run)
+        while hp > 0:
+            chip = max(1, d.max // 8) if self.status.get(d.root, (None,))[0] in ("poison", "burn") else 0
+            # as in `duel`: a Potion where the next hit could knock it out, and it isn't sure to be away first
+            sure = len(d.run) == 1
+            if not sure and hp <= d.top + chip and hp < d.max and healed < MAX_HEALS and (got := self.potion(d, hp, chip)):
+                hp += got; healed += 1
+            elif rng.random() < next(tries, d.run[-1]): break
+            hp = self.foe_acts(rng, d, hp)
+            if hp > 0 and self.status.get(d.root, (None,))[0] in ("poison", "burn"): hp -= max(1, d.max // 8)
+            roll = rng.random() if hp > 0 and any(d.traps) else 1.0
+            if roll < sum(d.traps):
+                # held for the battle, or bound for some turns, which it fights out if it can hit
+                if d.ours or roll < d.traps[1]:
+                    self.lost[d.root] = d.max - hp
+                    return self.duel(rng, d)
+                for _ in range(rng.randint(*flee.BOUND)):
+                    if hp > 0: hp = self.foe_acts(rng, d, hp) - max(1, d.max // flee.BOUND_CHIP)
+        if hp <= 0: self.fell += 1; self.lost[d.root] = None; self.status.pop(d.root, None)
+        else: self.lost[d.root] = d.max - hp
+
     def duel(self, rng, d, turns=None):
         """One foe. `turns`: a catch: nobody hits it, it is thrown at for that long, and
         one that no Potion helps is switched out, not left to fall."""
@@ -442,20 +483,36 @@ class _Trial:
                 for share, d in met:
                     r -= share
                     if r <= 0: break
-                self.duel(rng, d); self.mend(e, tops, root, later)
+                self.flee(rng, d); self.mend(e, tops, root, later)
         for root, (s, _) in list(self.status.items()):     # not cured, or nothing to cure it with
             if s != "poison" or self.lost.get(root, 0) is None: continue
             self.lost[root] = self.lost.get(root, 0) + e["steps"] // POISON_STEPS
             if self.lost[root] >= tops[root]: self.lost[root] = None; del self.status[root]
         for d, turns in e["catch"]: self.duel(rng, d, math.ceil(turns)); self.mend(e, tops, d.root, ())
+        for root, item in e["mends"]:
+            lost = self.lost.get(root, 0)
+            # skipped by one that these rolls left with little to heal
+            if not lost or 2 * lost < min(HP[item], tops.get(root, FULL)): continue
+            # the closest in size of the bag's and the shop's, in the one order `potion` keeps to
+            have = {i for i in HP if self.bag[i] > 0} | ({self.open["hp"]} if self.open.get("hp") else set())
+            use = min(have, key=lambda i: (abs(HP[i] - HP[item]), i), default=None)
+            if use is None: self.lacked["hp"] += 1; self.gap = min(self.gap, lost); continue
+            self._take(use); self.lost[root] = max(0, lost - HP[use])
         for d in e["duels"]: self.duel(rng, d)
         for root in {d.root for d in e["duels"]}: self.mend(e, tops, root, ())
         if e["after"]: self.lost.clear(); self.status.clear()
 
 
-def _enough(uses):
-    """The fewest of an item that are enough in SURE of the trials."""
-    return sorted(uses)[max(0, math.ceil(SURE * len(uses)) - 1)]
+def _enough(uses, lost=()):
+    """The fewest of an item that are enough in SURE of the trials. `lost`: the trials no count
+    of it is enough in; where those alone are more than 1 - SURE, SURE of the others. The last
+    one is used in WORTH of the trials at least."""
+    at = lambda xs, share: sorted(xs)[max(0, math.ceil(share * len(xs)) - 1)]
+    if not any(lost): return at(uses, SURE)
+    left = [u for u, x in zip(uses, lost) if not x]
+    if math.ceil(SURE * len(uses)) > len(left): return at(left or [0], SURE)
+    worth = sorted(left, reverse=True)[math.ceil(WORTH * len(uses)) - 1]
+    return min(at(left + [math.inf] * (len(uses) - len(left)), SURE), worth)
 
 
 def as_good(item):
@@ -504,7 +561,7 @@ def plan(made, caps=None):
         ends = {c: next((x for x in first[c] if x > k), len(stops)) for c in due}
         cure = {c: min((i for i in sells(k, c)), key=lambda i: (price(i), i)) for c in due if c != "hp"}
         cures = set(cure.values())
-        used, small = [], 0
+        used, weak, small, was_small = [], [], 0, 0
         for t in trials:
             t = t.copy()
             t.open = {"hp": hp}
@@ -521,21 +578,25 @@ def plan(made, caps=None):
                     if any(x < ends[c] for c in due if (i == hp if c == "hp" else i in cures and c in CURES[i])): seen[i] += n
             if ends.get("hp") == max(ends.values()): small += t.lacked["hp"] > 0
             used.append({i: seen[i] for i in cures | ({hp} if hp else set())})
-        return used, small / TRIALS
+            weak.append(small > was_small); was_small = small
+        return used, weak
     for k in range(len(stops)):
         due = [c for c in classes if k in first[c]]
         if due:
             best = None
             for hp in sorted(sells(k, "hp")) if "hp" in due else [None]:
-                used, small = ahead(k, due, hp)
-                n = _enough([u[hp] for u in used]) if hp else 0
+                used, weak = ahead(k, due, hp)
+                small = sum(weak) / TRIALS
+                # a play that a Potion of this size can't save is short however many are bought,
+                # so it comes out of the same 1 - SURE as the plays that run out of them
+                n = _enough([u[hp] for u in used], weak) if hp else 0
                 cost = n * price(hp) + balls.TURN_YEN * sum(u[hp] for u in used) / TRIALS if hp else 0
                 # one too small to help costs nothing, so it has to be large enough first
                 cost = max(0, small - (1 - SURE)), cost
-                if best is None or cost < best[0]: best = cost, used
+                if best is None or cost < best[0]: best = cost, used, hp, weak
             where = {i: m for c in due for i, m in sells(k, c).items()}
             for item in sorted(best[1][0], key=lambda i: (i not in HP, price(i), i)):
-                want = _enough([u[item] for u in best[1]])
+                want = _enough([u[item] for u in best[1]], best[3] if item == best[2] else ())
                 if want: buys.append({"stop": k, "stage": stops[k][0], "step": stops[k][1], "mart": where[item],
                                       "item": item, "count": want, "yen": want * price(item)})
                 for t in trials: t.bag[item] += min(want, caps.get((k, where[item], item), want))

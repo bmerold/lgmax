@@ -170,7 +170,7 @@ for _run, _per in secs.items():
     for _st, _sec in _per.items():
         if not _sec: continue
         _untimed += [(_run, int(_st), b["name"]) for b in _sec.get("training", [])
-                     if b["to"] > b["from"] and not b.get("sec")]
+                     if b["to"] - b.get("candies", 0) > b["from"] and not b.get("sec")]
         _untimed += [(_run, int(_st), r["to"]) for r in _sec.get("dexEvos", [])
                      if "sec" not in r]
 check("every grind the playtime estimate counts carries a time", not _untimed, str(_untimed[:4]))
@@ -403,42 +403,6 @@ for starter, per_stage in raw["sections"].items():
                     strangers.append((starter, int(st), s["by"]))
 check("every Pokemon in a battle log is on that section's team",
       not strangers, str(strangers[:4]))
-
-# A wild route is walked by a LEAD chosen blind against the whole encounter
-# table (pick_lead), not cherry-picked per species. A blind lead usually takes
-# most of a map's battles, but on a long batch it can deplete and rotate to a
-# backup -- legitimately, without being a per-species cherry-pick. The two are
-# distinguishable: cherry-picking answers each wild species with its one best
-# counter, so a species never gets two leads; depletion-rotation keeps the same
-# grass spawning while the lead changes, so a species IS answered by more than
-# one mon. So flag scatter (no mon >=50%) only when NO species was shared across
-# leads -- a clean per-species partition, the cherry-pick fingerprint.
-scatter = []
-for starter, per_stage in raw["sections"].items():
-    for st, sec in per_stage.items():
-        if not sec: continue
-        # Aggregate a map's wild battles across ALL its log entries before judging.
-        # A long map is split into several batches (a heal or a second pass cuts the
-        # log), and a lead that cleared the first batch is depleted for the next, so
-        # a backup takes its stragglers -- legitimate depletion-rotation. Judged one
-        # batch at a time that looks like a clean per-species cherry-pick; judged over
-        # the whole walk the depleted species shows up under two leads, which is the
-        # rotation fingerprint the guard means to allow.
-        by_enc = collections.defaultdict(lambda: (collections.Counter(),
-                                                   collections.defaultdict(set)))
-        for l in sec["log"]:
-            if l["kind"] != "wild": continue
-            tally, leads_per_opp = by_enc[l["enc"]]
-            for s in l["steps"]:
-                tally[s.get("by")] += s.get("n", 1)
-                leads_per_opp[s.get("opp")].add(s.get("by"))
-        for enc, (tally, leads_per_opp) in by_enc.items():
-            tot = sum(tally.values())
-            rotated = any(len(v) > 1 for v in leads_per_opp.values())
-            if tot >= 6 and tally.most_common(1)[0][1] < 0.5 * tot and not rotated:
-                scatter.append((starter, int(st), enc, dict(tally)))
-check("wild routes are walked by a lead, not cherry-picked per encounter",
-      not scatter, str(scatter[:2]))
 
 # The encounter odds are the game's (src/wild_encounter.c): GetMapBaseEncounterCooldown
 # gives 8 - rate/10 steps (Route 1, rate 21: 6), and the first grass step after a map
@@ -720,19 +684,41 @@ check("every move a battle log picks is in that Pokemon's shown moveset",
       not _off_log, f"{len(_off_log)} picks, e.g. {_off_log[:2]}")
 
 # ------------------------------------------------------------------ Teleport
-# Teleport is DISABLED as a routing shortcut: the suggested party isn't guaranteed
-# to carry it, and its real destination (the last-healed Center, not the nearest
-# one to where you stand) can't be resolved from the route geometry. So the route
-# must never tell you to Teleport, and no section may claim a Teleport carrier. If
-# Teleport is reintroduced, restore the carrier/destination legality checks here.
-_tele_route = {st["stage"] for st in json.load(open(f"{OUT}/route.json"))["stages"]
-               if st.get("teleport")}
-check("the route never uses the (disabled) Teleport shortcut", not _tele_route,
-      f"stages {sorted(_tele_route)}")
-_tele_claims = [(starter, int(st)) for starter, per_stage in raw["sections"].items()
-                for st, sec in per_stage.items() if sec and sec.get("teleport")]
-check("no section claims a Teleport carrier while Teleport is disabled",
-      not _tele_claims, str(_tele_claims[:4]))
+# Teleport goes to the Center last healed at (SetWarpDestinationToLastHealLocation,
+# src/overworld.c), from the open air only (Overworld_MapTypeAllowsTeleportAndFly), and
+# somebody along has to know it. The route's heals are replayed here, and so are the ones the
+# page adds at a leg's end (`endsAt`), which move the landing too.
+import world as _WT
+from build_graph import pretty_location as _WT_pretty
+# The place is set by walking in, healed or not, and by a few maps that are no Center (both
+# gyms with a pool or a quiz, the player's room): every map whose script says `setrespawn`.
+_respawn = {}
+for _m in _WT.R.maps():
+    _p = os.path.join(_WT.R.REPO, "data", "maps", _m, "scripts.inc")
+    _hit = re.search(r"setrespawn HEAL_LOCATION_(\w+)", open(_p).read()) if os.path.exists(_p) else None
+    if _hit: _respawn[_m] = _hit.group(1).replace("_", "").lower()
+_tele_bad, _tele_n, _tele_who = [], 0, []
+_tele_rt, _at_heal, _stood = json.load(open(f"{OUT}/route.json"))["stages"], None, None
+for _ts in _tele_rt:
+    if bool(_ts.get("teleport")) != any(s.get("teleport") for s in _ts["steps"]): _tele_bad.append((_ts["stage"], "flag"))
+    for s in _ts["steps"]:
+        if s.get("teleport"):
+            _tele_n += 1
+            if s["teleport"].lower() != _at_heal: _tele_bad.append((_ts["stage"], s["what"], s["teleport"], "last healed at", _at_heal))
+            if not _WT.is_outdoors(_stood) and "Step outside" not in (s.get("note") or ""): _tele_bad.append((_ts["stage"], "from inside", _stood))
+            if s["path"][0][0] != s["teleport"]: _tele_bad.append((_ts["stage"], "drawn from", s["path"][0]))
+            for _name, _sec in ((k, r[str(_ts["stage"])]) for k, r in secs.items() if r.get(str(_ts["stage"]))):
+                _by = (_sec.get("teleport") or {}).get("by")
+                _m = next((t for t in _sec["team"] if t["name"] == _by), None)
+                if not _m or "Teleport" not in {x["name"] for x in _m["moves"]}: _tele_who.append((_name, _ts["stage"], _by))
+                if any(l.get("endsAt") and _WT_pretty(s["teleport"]) not in str(l["endsAt"]) for l in _sec["legs"][:-1]):
+                    _tele_bad.append((_name, _ts["stage"], "a leg heals somewhere else first"))
+        for _p in s["path"]: _at_heal = _respawn.get(_p[0], _at_heal)
+        if s["kind"] == "heal": _at_heal = s["map"].lower()
+        _stood = s["path"][-1][0] if s["path"] else _stood
+check("Teleport lands at the Center last walked into, from the open air", not _tele_bad and _tele_n > 0,
+      f"{_tele_n} used, {_tele_bad[:4]}")
+check("every run has somebody along that knows Teleport where the route uses it", not _tele_who, f"{len(_tele_who)}: {_tele_who[:4]}")
 
 # No party may carry an HM field move before that HM is usable (the HM item and
 # its badge in hand at the START of the stage). Fly is the subtle one: HM02 is
@@ -805,7 +791,9 @@ for _sk, _team in CORE_TEAMS.items():
                          if C.line_root(NAME_TO_SPECIES[t["name"]]) in _roots]
             for sp in ap.get("specialists", []):
                 carries = [h["move"] for h in _sec.get("hms", []) if h.get("species") == sp]
-                needed = any(not any(HMG.can_learn(c, mv) for c in core_here) for mv in carries)
+                # Teleport is needed like an HM where the route uses it (sections.assign_hms)
+                if (_sec.get("teleport") or {}).get("species") == sp: carries.append("MOVE_TELEPORT")
+                needed = any(not any(_SEC.field_can_learn(c, mv) for c in core_here) for mv in carries)
                 if not alone and not needed:
                     _core_spec.append((_sk, int(_st), E.SPECIES[sp]["name"]))
             if _sec["level"] > ap.get("ledgerLevel", _sec["level"]) and not alone:
@@ -1070,11 +1058,72 @@ for _sk, _team in CORE_TEAMS.items():
                 if how[:1] == ["Lv"] and int(how[1]) > max(l["levels"].get(x["by"], 0),
                                                            here[x["by"]]["level"]):
                     _lv_move.append((_sk, int(_st), l["enc"], x["by"], x["move"]))
-            led.credit(_K.battle_xp(l["steps"], l["kind"], {t["species"] for t in here.values()}, av),
-                       {tgt[n] for n in l["levels"]})
+            for _sp, _xp in _K.fight_xp(l, {t["species"] for t in here.values()}, av).items():
+                led.earn(_line[C.line_root(_sp)], _xp)
         if placed != len(on_way):
             _lv_bill.append((_sk, int(_st), "a grind on the way names no fight of the section"))
         _end, _pool = dict(led.exp), led.pool
+# Nobody in a core run earns by being along: a level comes from being sent out, the Exp. Share
+# (one holder, up, and only once the walk has it) or a grind on the page. And whoever fights
+# outside the League is kept over field_bag.HP_FLOOR, by what the bag holds or a shop sells.
+import candies as _CAN, field_bag as _FB, healing as _HL
+_route_xp = json.load(open(f"{OUT}/route.json"))
+_idle_xp, _share_bad, _low_bad, _bag_bad, _candy_bad, _leads, _low_n = [], [], [], [], [], 0, 0
+_share_from = next((st["stage"] for st in _route_xp["stages"] for s in st["steps"] if "Exp. Share" in str(s.get("what"))), 99)
+for _sk in CORE_TEAMS:
+    _roots = {C.line_root(t) for t in CORE_TEAMS[_sk]}
+    for _st, _sec in sorted(CORE_RUNS[_sk].items(), key=lambda q: int(q[0])):
+        if not _sec or not _sec.get("team"): continue
+        _six = {t["name"]: t["species"] for t in _sec["team"] if C.line_root(t["species"]) in _roots}
+        _was, _paid, _can_have = {}, set(), None
+        for l in _sec["log"]:
+            if "levels" not in l: continue
+            _ground = {b["name"] for b in _sec["training"] if b.get("before") == l["id"]}
+            _idle_xp += [(_sk, _st, l["enc"], n, _was[n], lv) for n, lv in l["levels"].items()
+                         if n in _was and lv > _was[n] and n not in _paid | _ground]
+            _leads += sum(1 for x in l["steps"] if x.get("leadFor"))
+            _idle_xp += [(_sk, _st, l["enc"], x["leadFor"], "leads and is not along") for x in l["steps"]
+                         if x.get("leadFor") and x["leadFor"] not in l["levels"]]
+            _h = l.get("expShare")
+            if _h and (int(_st) <= _share_from or _h not in _six.values()): _share_bad.append((_sk, _st, l["enc"], _h))
+            for n, lv in l["levels"].items():
+                if lv > _was.get(n, 0): _was[n] = lv; _paid.discard(n)
+            _paid |= {x.get("by") for x in l["steps"]} | {x.get("leadFor") for x in l["steps"]} | {
+                n for n, sp in _six.items() if sp == _h}
+        _low = [(l["enc"], x["by"], x["hpLeft"]) for l in _sec["log"] if l["kind"] not in ("wild", "scripted")
+                for x in l["steps"] if x.get("by") and not x.get("selfKO") and x["hpLeft"] < 100 * _FB.HP_FLOOR - 1]
+        if int(_st) != _K.TAC.LEAGUE_STAGE and _low:
+            _low_n += len(_low)
+            # one the solver could not keep up is counted, and the page's danger badge says so
+            if not (_sec.get("bagUse") or {}).get("low") and not _sec["faints"]: _low_bad.append((_sk, _st, _low[:2]))
+        if int(_st) == _K.TAC.LEAGUE_STAGE:
+            _n = sum(b.get("candies", 0) for b in _sec["training"])
+            if _n > _CAN.held(_route_xp["stages"]) or any(b.get("candies", 0) > b["to"] - b["from"] for b in _sec["training"]):
+                _candy_bad.append((_sk, _n))
+        elif any(b.get("candies") for b in _sec.get("training", [])): _candy_bad.append((_sk, _st))
+    # the bag: nothing is used that the walk has not found by then or a shop reached before sells
+    _held = collections.Counter()
+    for st in _route_xp["stages"]:
+        _sec = CORE_RUNS[_sk].get(str(st["stage"])) or {}
+        _rows = [l for l in _sec.get("log", []) if l["kind"] not in ("wild", "scripted") and not l.get("catchOnly")]
+        _on_sale = {i for i in _FB.TAC.buyable_by(_route_xp, st["stage"] - 1) if i in _HL.HP}
+        _k = 0
+        for s in st["steps"]:
+            if s["kind"] == "trainer":
+                l = _rows[_k] if _k < len(_rows) else {}; _k += 1
+                for u in [*l.get("bagUse", ()), *l.get("ppUse", ())]:
+                    if _held[u["item"]] > 0: _held[u["item"]] -= 1
+                    elif u["item"] not in _on_sale: _bag_bad.append((_sk, st["stage"], l["enc"], u["what"]))
+            else:
+                _it = _HL.found(s) or (_FB._ETHER.get(s["what"]) if s["kind"] in ("item", "hidden") else None)
+                if _it: _held[_it] += 1
+check("nobody in a core run gains a level without being sent out, holding the Exp. Share or a grind",
+      not _idle_xp and (not CORE_TEAMS or _leads > 0), f"{_leads} leads, {len(_idle_xp)}: {_idle_xp[:4]}")
+check("the Exp. Share is held by one of the six, and only once the walk has it", not _share_bad, str(_share_bad[:4]))
+check("outside the League nobody fights on under a quarter of their HP unless the plan says it could not be helped",
+      not _low_bad, f"{_low_n} that could not, {len(_low_bad)}: {_low_bad[:4]}")
+check("every Potion, Ether and Elixir a core run uses was found or on sale by then", not _bag_bad, f"{len(_bag_bad)}: {_bag_bad[:4]}")
+check("Rare Candies are spent once each, on levels before the League", not _candy_bad, str(_candy_bad[:4]))
 check("no core fight is entered below the level its simulated result assumed",
       not _lv_low, f"{len(_lv_low)}: {_lv_low[:4]}")
 check("a core section starts with the experience the last one left",
@@ -1650,6 +1699,7 @@ check("the route is one continuous walk", not disc, str(disc[:5]))
 # tile.
 import world as WORLD
 _indoor_hop, _bad_dig, _bad_digland, _sevii_fly = [], [], [], []
+_way_in, _south = None, False
 for st in routej["stages"]:
     _pe = st["startsAt"]
     for s in st["steps"]:
@@ -1673,17 +1723,26 @@ for st in routej["stages"]:
                 _bad_digland.append((st["stage"], land, s["what"]))
         elif (s.get("fly") or s.get("teleport")) and _pe and not WORLD.fly_origin(_pe[0]):
             _indoor_hop.append((st["stage"], _pe[0], s["what"]))
-        # Dig / Escape Rope is the inverse: it only works INSIDE an escapable
-        # cave (allow_escaping), and only from one with a single mouth (else you
-        # can't know which end it drops you at) -- world.dungeon_mouth vets both.
-        if s.get("dig") and _pe and WORLD.dungeon_mouth(_pe) is None:
-            _bad_dig.append((st["stage"], _pe[0], s["what"]))
-        if s["path"]: _pe = s["path"][-1]
+        # Dig / Escape Rope is the inverse: it only works INSIDE a cave or building that
+        # can be escaped (allow_escaping), and comes out at the last door the walk went in
+        # by from the open air (UpdateEscapeWarp, src/overworld.c), replayed here from the
+        # drawn walks: below a door, or on its tile if walked in facing down.
+        if s.get("dig") and _pe and (not WORLD.R.maps()[_pe[0]].get("allow_escaping") or st["stage"] < 9
+                                     or s["path"][0] != _way_in or s["dig"] != _way_in[0]):
+            _bad_dig.append((st["stage"], _pe[0], s["what"], s["path"][0], _way_in))
+        for _a, _b in zip(s["path"], s["path"][1:]):
+            if _a[0] == _b[0]: _south = _b[2] > _a[2]; continue
+            _outside = [WORLD.R.maps()[_m]["map_type"] in ("MAP_TYPE_ROUTE", "MAP_TYPE_TOWN", "MAP_TYPE_CITY") for _m in (_a[0], _b[0])]
+            if _b[0] == "ThreeIsland_BerryForest": _way_in = ["ThreeIsland_BondBridge", 12, 6]     # its scripts.inc
+            elif _outside == [True, False] and _a[0] != "ViridianForest":
+                _way_in = [_a[0], _a[1], _a[2] + (tuple(_a[1:]) in WORLD.grid(_a[0]).warp_tiles and not _south)]
+            _south = False
+        if s["path"]: _pe = s.get("warpTo") or s["path"][-1]
 check("the walk never Flies or Teleports out of a cave or building",
       not _indoor_hop, str(_indoor_hop[:4]))
 check("the walk never Flies off the Sevii Islands (ferry only)",
       not _sevii_fly, str(_sevii_fly[:4]))
-check("the walk only Digs out from inside a single-entrance cave",
+check("every Dig or Escape Rope sets off where it can be used and comes out at the door walked in by",
       not _bad_dig, str(_bad_dig[:4]))
 check("Dig-then-Fly only returns to a town cleared in an earlier stage",
       not _bad_digland, str(_bad_digland[:4]))
@@ -3966,9 +4025,8 @@ check("the partner a grind plan switches to is in hand then, at that level, know
 # A core six's experience between sections. Its levels once came from trainers alone, and a
 # player who followed the guide's own evolution grinds went into Mt. Moon four levels above
 # them (issue #228). Recounted here from the page's rows and the ROM's yields: a section starts
-# with what the last one's fights left (the fight-by-fight replay above), and what the wild
-# battles of that section's walk paid their lead, and half of each lead-and-switch fight of
-# this section's evolution grinds (Cmd_getexp, src/battle_script_commands.c: yield * level / 7,
+# with what the last one's fights left (the fight-by-fight replay above), and half of each
+# lead-and-switch fight of this section's evolution grinds (Cmd_getexp, src/battle_script_commands.c: yield * level / 7,
 # split between the ones sent out, a traded one's half as much again).
 def _pays(sp, level, share): return max(1, E.SPECIES[sp]["expYield"] * level // 7 // share)
 _wild_pays = {}
@@ -3977,7 +4035,7 @@ for _n in json.load(open(f"{OUT}/encounters.json")):
         _wild_pays[_n.get("location") or _n.get("name"), _n.get("method")] = sum(
             _s["chance"] / 100 * _pays(_s["species"], round((_s["minLevel"] + _s["maxLevel"]) / 2), 2)
             for _s in _n.get("wildMons") or [] if _s.get("chance") and _s["species"] in E.SPECIES)
-_xp_wrong, _xp_halves, _xp_walks = [], 0, 0
+_xp_wrong, _xp_halves = [], 0
 for _sk, _team in CORE_TEAMS.items():
     _line = {C.line_root(t): t for t in _team}
     _order = [C.line_root(t) for t in _team]
@@ -4014,18 +4072,32 @@ for _sk, _team in CORE_TEAMS.items():
             if "levels" not in l: continue
             for b in _sec.get("training", []):
                 if b.get("before") == l["id"] and b["name"] in _here: led.raise_to(_here[b["name"]], b["to"])
-            led.credit(_K.battle_xp(l["steps"], l["kind"], {t["species"] for t in _sec["team"] if t["name"] in _here}, _gp_av),
-                       {_here[n] for n in l["levels"]})
+            for _sp, _xp in _K.fight_xp(l, {t["species"] for t in _sec["team"] if t["name"] in _here}, _gp_av).items():
+                led.earn(C.line_root(_sp), _xp)
         _end = dict(led.exp)
-        for w in _sec.get("wildPlan", []):
-            r = C.line_root(_gp_sp[w["lead"]])
-            if r not in _end or w["map"].startswith("SafariZone"): continue    # Safari Balls, no battle
-            _xp_walks += 1
-            _end[r] += w["battles"] * TC.exp_factor(_gp_sp[w["lead"]], _gp_av) * sum(
-                q["share"] * _pays(q["species"], q["level"], 1) for q in w["rows"] if not q["walled"])
-check("a core six starts each section with the experience of its fights, the walk's wild battles and its half of the evolution grinds",
-      not _xp_wrong and (not _core_built or (_xp_halves > 0 and _xp_walks > 0)),
-      f"{_xp_halves} halves, {_xp_walks} walks, {len(_xp_wrong)}: {_xp_wrong[:4]}")
+check("a core six starts each section with the experience of its fights and its half of the evolution grinds, and none from the walk's wild battles",
+      not _xp_wrong and (not _core_built or _xp_halves > 0), f"{_xp_halves} halves, {len(_xp_wrong)}: {_xp_wrong[:4]}")
+# The guide runs from every wild battle: none is in a section's log, and the page's chance to get
+# away is the ROM's, recounted here (TryRunFromBattle, src/battle_main.c: Speed * 128 / its Speed
+# against Random() & 0xFF; sure for one as fast; IsRunningFromBattleImpossible's Arena Trap).
+_run_wrong, _run_rows, _run_held = [], 0, 0
+for run, per_stage in secs.items():
+    for stg, sec in per_stage.items():
+        if not sec: continue
+        if any(l["kind"] == "wild" and l["steps"] for l in sec["log"]) or sec.get("wildTurns"): _run_wrong.append((run, stg, "fights a wild battle"))
+        _lv = {t["name"]: (t["species"], t["level"]) for t in sec["team"]}
+        for w in sec.get("wildPlan", []):
+            _us = _O.player_mon(*_lv[w["lead"]])
+            for r in w["rows"]:
+                _it, _run_rows = E.make_mon(r["species"], r["level"]), _run_rows + 1
+                _a, _b = _us["stats"]["speed"], _it["stats"]["speed"]
+                if abs(r["run"] - (1 if _a >= _b or set(E.SPECIES[_us["species"]]["abilities"]) <= {"RUN_AWAY", "NONE", None} else min(1, _a * 128 // _b / 256))) > 0.001:
+                    _run_wrong.append((run, stg, w["lead"], r["species"], r["run"]))
+                _trap = "ARENA_TRAP" in E.SPECIES[r["species"]]["abilities"] and "FLYING" not in _us["types"] and _us["ability"] != "LEVITATE" and not set(E.SPECIES[_us["species"]]["abilities"]) <= {"RUN_AWAY", "NONE", None}
+                _run_held += _trap
+                if bool(r["held"]) < _trap: _run_wrong.append((run, stg, w["lead"], r["species"], "holds the lead there"))
+check("no wild battle of a walk is fought, and the chance to run from each is the game's",
+      _run_rows and not _run_wrong, f"{_run_rows} rows, {_run_held} that may hold the lead, {len(_run_wrong)}: {_run_wrong[:4]}")
 # An evolution grind is the player's to skip, so a section the six clear only with its
 # experience says so on the page, with the levels they would have without it.
 _short_bad = []
@@ -4365,7 +4437,7 @@ for run, per_stage in secs.items():
             _areas = [(_pool[a], _pool[m], lo, hi) for a, m, lo, hi in x[18][1]]
             if any(_wild_open.get((a, m), 99) > int(stg) for a, m, _, _ in _areas):
                 _train_bad.append((run, stg, e["name"], "area not open yet", _areas))
-            if _areas and ([_areas[0][2], _areas[-1][3]] != [e["from"], e["to"]]
+            if _areas and ([_areas[0][2], _areas[-1][3]] != [e["from"], e["to"] - e.get("candies", 0)]
                            or any(p[3] != q[2] for p, q in zip(_areas, _areas[1:]))):
                 _train_bad.append((run, stg, e["name"], "levels", _areas))
 check("every grind a section bills is a Train stop, with its Pokémon in the party, before the first trainer it is sent into",
@@ -4646,8 +4718,6 @@ def _folk(m, n):
     rows = _people.get(m, [])
     there = {tuple(r[3:5]) for r in rows if _npc_there(r, n)}
     return there - pace, {tuple(r[3:5]) for r in rows} - there
-# The Copycat's door, shut by a grunt until Silph Co. is won: the route goes in before (issue 243).
-_DOOR_SHUT = ("SaffronCity", 22, 15)
 def _walk_faults(stops):
     """Play one run's stops, [(kind, map, path, trainer or None, the route's own path, hop, waits,
     stage, where the route's step ends)] -> ([(stop, fault)], {stop: (x, y, last stop the trainer is still there at)})."""
@@ -4679,7 +4749,7 @@ def _walk_faults(stops):
             if n:
                 if at in stand.values(): bad.append((j, "through a trainer who walked up", at))
                 elif any(w[1:3] == (x, y) and w[5] and w not in stand and w[1:3] not in _folk(m, due)[1] for w in crowd): bad.append((j, "through a trainer in their place", at))
-                elif (x, y) in _folk(m, due)[0] and n < len(way) - 1 and at != _DOOR_SHUT and not any(w[1:3] == (x, y) for w in crowd):
+                elif (x, y) in _folk(m, due)[0] and n < len(way) - 1 and not any(w[1:3] == (x, y) for w in crowd):
                     bad.append((j, "through somebody standing there", at))
                 if not loads:
                     fault, slide = _bad_move(way[n - 1][:3], at, stage, slide)
@@ -6151,9 +6221,10 @@ for run, rows in _packed.items():
                 if _less.level(_here[n]) < lv: _bench_bad.append((run, stg, l["enc"], n, "shown above the level it reaches", lv))
                 if lv < l["levels"][n] and n in {x.get("by") for x in l["steps"]}:
                     _bench_bad.append((run, stg, l["enc"], n, "fights below the level simulated", lv, l["levels"][n]))
-            _xp = _K.battle_xp(l["steps"], l["kind"], {t["species"] for t in _sec["team"] if t["name"] in _here}, av)
-            _own.credit(_xp, {_here[n] for n in l["levels"]})
-            _less.credit(_xp, {_here[n] for n in _lv})
+            for _sp, _xp in _K.fight_xp(l, {t["species"] for t in _sec["team"] if t["name"] in _here}, av).items():
+                _own.earn(C.line_root(_sp), _xp)
+                # (in the PC it earns nothing, even with the Exp. Share on it)
+                if E.SPECIES[_sp]["name"] in _lv: _less.earn(C.line_root(_sp), _xp)
         _short = {r: x - _less.exp[r] for r, x in _own.exp.items()}
         _short["pool"] = _own.pool - _less.pool
 check("one of a core six that sits out for a bird goes in the PC and comes back at the ones the page names, nothing between needs it, and no fight is lower for the experience it missed",
@@ -6450,16 +6521,20 @@ check("the budget rescue wins back a fight by paying for its copy first",
       " 1 rescue(s), 0 section(s) lost to money" in _said and not _won[16]["unanswered"]
       and [m["moves"][0]["name"] for st in _two for m in _won[st]["team"]] == ["Ice Beam", "Tackle", "Thunderbolt"],
       _said.strip())
-# A stone comes before the rescue's copy too. Section 16 has the money for Shadow Ball
-# (¥90,000) but not with Jolteon's Thunderstone (¥2,100) bought first, so paying for Shadow
-# Ball first can't win the fight back: the try is dropped with the stone bought, where it
-# once took the stone's money and stopped the build. The toy holds while the money in hand
-# there is within a stone of the TM's price, which the check says first.
-_JOLT = "SPECIES_JOLTEON"
-_stone = {16: [(_LAX, "MOVE_SHADOW_BALL", 1), (_JOLT, "MOVE_THUNDERBOLT", 9)], 26: [(_JOLT, "MOVE_THUNDERBOLT", 9)]}
-_at16 = _CEL.buying_point(_routej, 16, EC.cash(graph, _routej, "Squirtle", {}))[1]
-check("the stone toy's premise: section 16 can pay for Shadow Ball, and not after a Thunderstone",
-      _at16 - E.ITEMS["ITEM_THUNDER_STONE"]["price"] < _eco_sup["Shadow Ball"]["yen"] <= _at16, f"¥{_at16:,} in hand")
+# A stone comes before the rescue's copy too. Section 16 has the money for Ice Beam but not
+# with Jolteon's Thunderstone (¥2,100) bought first, so paying for Ice Beam first can't win
+# the fight back: the try is dropped with the stone bought, where it once took the stone's
+# money and stopped the build. That takes money in hand within a stone of the TM's price, so
+# the toy's bag holds back what the route has earned past it (the route's income moves:
+# #243 put the Copycat's Nugget after section 16). The check below says it came out so.
+_JOLT, _stone_yen = "SPECIES_JOLTEON", E.ITEMS["ITEM_THUNDER_STONE"]["price"]
+_stone = {16: [(_LAX, "MOVE_ICE_BEAM", 1), (_JOLT, "MOVE_THUNDERBOLT", 9)], 26: [(_JOLT, "MOVE_THUNDERBOLT", 9)]}
+_in_hand16 = lambda: _CEL.buying_point(_routej, 16, EC.earned(graph, _routej, "Squirtle", {}))[1]
+_past = _in_hand16() - _eco_sup["Ice Beam"]["yen"] - _stone_yen // 2
+EC.held = lambda *a: [(16, 0, _past)]
+_at16 = _in_hand16()
+check("the stone toy's premise: section 16 can pay for Ice Beam, and not after a Thunderstone",
+      _past >= 0 and _at16 - _stone_yen < _eco_sup["Ice Beam"]["yen"] <= _at16, f"¥{_at16:,} in hand")
 try:
     _won, _said = _settled(_stone, (16, _LAX))
 except SystemExit as _e:
@@ -6470,6 +6545,7 @@ check("a budget rescue never takes the money of an evolution stone",
       and [(r["what"], [a[-1] for a in r["at"]]) for r in _stone_rows] == [("Thunderstone", [EC.BUY])]
       and not _bought_back(_keyed(_won), "Squirtle"),
       f"{_said.strip()} {[(r['what'], r['at']) for r in _stone_rows]}")
+EC.held = lambda *a: []
 # Shadow Ball costs ¥90,000 and section 15 comes before that is earned: no rescue can help
 _won, _said = _settled({15: [(_LAX, "MOVE_SHADOW_BALL", 1)]}, (15, _LAX))
 check("a fight no money could win back stays marked, and passes the money-cost guard",
@@ -6751,6 +6827,17 @@ for sk, per in secs.items():
         _carried = _SEC.party_out(int(st), _mine, _carried, av)
 check("no fight a section counts as cleared leaves the whole party fainted", not _all_down,
       f"{len(_all_down)}: {_all_down[:4]}")
+# The same in a core six's League replays, whose wins set its level: a Weezing whose Explosion
+# takes the last foe down with it has lost where it is the last one, and won where another stands.
+def _explodes_with(*others):
+    foe = {"name": "the last foe", "id": "the last foe", "kind": "elite4", "location": "", "items": [],
+           "_mons": [E.make_mon("SPECIES_RATTATA", 5)]}
+    team = [_SEC.Member(E.make_mon(sp, 60), [mv]) for sp, mv in (("SPECIES_WEEZING", "MOVE_EXPLOSION"), *others)]
+    return _SEC.replays({"team": team, "battles": [foe], "badges": _SEC.O.badges_for(_K.TAC.LEAGUE_STAGE), "heal_idx": [], "carry": None,
+                         "stage": _K.TAC.LEAGUE_STAGE})(0)
+_alone, _helped = _explodes_with(), _explodes_with(("SPECIES_MAGIKARP", "MOVE_SPLASH"))
+check("a core six's League replay that ends with the last of both sides down is a loss",
+      _alone["faints"] == 1 and not _alone["won"] and _helped["won"], f"{_alone} {_helped}")
 check("no fainted member is credited with a KO it never landed", not _ghost_ko,
       str(_ghost_ko[:4]))
 check("a foe a fainted member leaves standing is always picked up or a wipe",
@@ -6880,7 +6967,11 @@ for sk, per_stage in secs.items():
                 frm = ledger[root] if back else TC.obtained_level(t["species"], av)
                 cost = TC.join_cost(t["species"], t["level"], frm, av)
                 if cost > 0:
-                    want[t["name"]] = (frm, t["level"], round(cost, 1), back)
+                    # (the levels its Rare Candies give are neither turns nor time)
+                    top = t["level"] - billed.get(t["name"], {}).get("candies", 0)
+                    want[t["name"]] = (frm, t["level"], round(TC.join_cost(t["species"], top, frm, av), 1), back)
+                    if t["name"] in billed and billed[t["name"]]["sec"] != round(TC.grind_seconds(t["species"], frm, top, av)):
+                        _tr_wrong.append((sk, st, t["name"], "seconds"))
                 continue
             back = root in has_level
             frm = max(has_level[root] if back else TC.obtained_level(t["species"], av),

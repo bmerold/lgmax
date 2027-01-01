@@ -1492,13 +1492,9 @@ def solve(max_stage=None, verbose=True):
         # the town you're working out of, i.e. the one nearest where you're
         # STANDING, never one near the target. Both depart from the open air only.
         fly = stage >= P.HM_STAGE["FLY"]
-        # Teleport shortcut is disabled: the suggested party is not guaranteed to
-        # carry Teleport, and its true landing (the Center you LAST HEALED at) can't
-        # be resolved from tile geometry here -- the nearest-to-departure Center is
-        # often the wrong town (Route 12 resolves to Vermilion, not Lavender). So
-        # the route walks those legs instead of printing a wrong "use Teleport"
-        # step. Fly (a guaranteed HM) and Dig still apply. (Backlog: a proper
-        # Teleport model would thread last-healed state and force a carrier.)
+        # Not here: Teleport lands at the Center you LAST HEALED at, which tile geometry
+        # can't tell (the nearest to Route 12 is Vermilion's, not Lavender's). It is
+        # added to the finished route instead, where the heals are known: teleport_back.
         teleport = False
         cdist, cparent, centers = {}, {}, []
         cdist_prior, cparent_prior = {}, {}
@@ -2133,9 +2129,166 @@ def solve(max_stage=None, verbose=True):
     leftovers = [(n["kind"], n["what"], n["map"]) for n in pending]
     return {"stages": route, "stepTotal": int(total), "left": leftovers}
 
+TELEPORT_USER = "Abra"       # knows it from Lv 1 (sAbraLevelUpLearnset), wild on Route 24 in both versions
+
+def _clears(path, fought, cones, t2c):
+    """No walked tile is in the sight (or on the body) of a trainer not yet beaten."""
+    w = walked_tiles(path)
+    return not any(name in w and atiles & w[name] and (c := t2c.get((name, *pos0))) and c not in fought
+                   for name, atiles, pos0 in cones)
+
+def teleport_back(route):
+    """The walk back to the Center you last healed at, made by Teleport where that is
+    quicker, in place: from the catch of an Abra until Fly. It lands at the last Center
+    healed at and no other (SetWarpDestinationToLastHealLocation, src/overworld.c), so only
+    a heal stop at the Center of the heal stop before it qualifies, with no other Center
+    passed in between: the page may have the player heal at one. It leaves from the open
+    air (Overworld_MapTypeAllowsTeleportAndFly). The pickups on the way back are made on
+    the way out where that costs less than walking on for them. The heal then ends its own
+    section, whose party has the Abra: the next one's is only taken out of the PC there.
+    -> steps saved."""
+    cones, t2c, saved = aggro_cones(), {v: k for k, v in R.trainer_tiles().items()}, 0
+    const = lambda s: (s.get("enc") or "").split(":")[-1] if s["kind"] == "trainer" else None
+    legs = lambda p: [[m, x, y] for m, x, y in corners(p)]
+    for si in range(1, len(route)):
+        prev, here = route[si - 1], route[si]
+        stage, steps = prev["stage"], prev["steps"]
+        if not (TELEPORT_STAGE <= stage and here["stage"] < P.HM_STAGE["FLY"]): continue
+        heal = here["steps"][0]
+        start = next((k for k, s in enumerate(steps) if s["kind"] == "heal" and s["map"] == heal["map"]), None)
+        got = next((k for k, s in enumerate(steps) if TELEPORT_USER in str(s.get("what")) and s["kind"] == "catch"), None)
+        if heal["kind"] != "heal" or start is None or got is None: continue
+        # (every other town's Center counts, wherever the walk past it ends; a flight or a Dig too)
+        away = lambda s: {**s, "path": [p for p in s["path"] if p[0] != heal["map"]]}
+        if any(_passes_heal(away(s)) for s in steps[start + 1:]): continue
+        last = max(k for k, s in enumerate(steps) if s["kind"] not in ("item", "hidden"))
+        if last <= got: continue
+        opened = {tok for st in route[:si - 1] for s in st["steps"]
+                  if (tok := gate_token({**s, "x": s["at"][0], "y": s["at"][1]}))}
+        before = {const(s) for st in route[:si - 1] for s in st["steps"]}
+        hop = lambda s: any(s.get(k) for k in ("fly", "teleport", "dig"))
+        if any(hop(s) for s in steps[last + 1:]): continue
+        def fill(kept, back):
+            """The stage's stops with each of `back` where it lengthens the walk least, never
+            before a hop: that stop's walk is drawn from where the hop lands."""
+            out = [dict(s) for s in kept]
+            for s in back:
+                target = (s["path"][-1][0], *s["path"][-1][1:])
+                best = None
+                for k in range(got + 1, len(out) + 1):
+                    a, nxt = tuple(out[k - 1]["path"][-1]), out[k] if k < len(out) else None
+                    if nxt and hop(nxt): continue
+                    p1 = draw_gated(a, target, stage, gates_before(out, k, opened))
+                    p2 = nxt and draw_gated(target, tuple(nxt["path"][-1]), stage, gates_before(out, k, opened))
+                    if not p1 or nxt and not p2: continue
+                    fought = before | {const(x) for x in out[:k]}
+                    if not _clears(p1, fought, cones, t2c) or p2 and not _clears(p2, fought | {const(nxt)}, cones, t2c): continue
+                    more = len(p1) - 1 + (len(p2) - 1 - nxt["walk"] if nxt else 0)
+                    if best is None or more < best[0]: best = (more, k, p1, p2)
+                if best is None: return None
+                _m, k, p1, p2 = best
+                if p2: out[k].update(path=legs(p2), walk=len(p2) - 1)
+                out.insert(k, {**s, "path": legs(p1), "walk": len(p1) - 1})
+            return out
+        walk = lambda xs: sum(s["walk"] for s in xs)
+        new = fill(steps[:last + 1], steps[last + 1:])
+        if not new: continue
+        end = new[-1]["path"][-1]
+        # out of a building first: its door is the nearest open air
+        out_of = 0 if WD.is_outdoors(end[0]) else WD.fly_launch_cost(tuple(end), stage)
+        door = [heal["map"], *heal["at"]]
+        gain = walk(steps) + heal["walk"] - walk(new) - out_of - TELEPORT_COST
+        if out_of >= INF or gain <= 0: continue
+        new.append({**heal, "walk": int(out_of) + TELEPORT_COST, "path": [door], "teleport": heal["map"],
+                    "note": f"Step outside and use Teleport with {TELEPORT_USER}: it takes you to the Center you last healed at."
+                            if out_of else f"Use Teleport with {TELEPORT_USER}: it takes you to the Center you last healed at."})
+        prev.update(steps=new, stepTotal=walk(new), teleport=True, endsAt=door)
+        here.update(steps=here["steps"][1:], startsAt=door)
+        here["stepTotal"] -= heal["walk"]
+        saved += gain
+        print(f"  Teleport back to {heal['map']} at the end of section {stage}: {gain} steps saved")
+    return saved
+
+# The Berry Forest is an outdoor map, so its scripts set the way out themselves
+# (setescapewarp, data/maps/ThreeIsland_BerryForest/scripts.inc)
+SCRIPTED_ESCAPE = {"ThreeIsland_BerryForest": ("ThreeIsland_BondBridge", 12, 6)}
+_GAME_OUTDOORS = {"MAP_TYPE_ROUTE", "MAP_TYPE_TOWN", "MAP_TYPE_CITY", "MAP_TYPE_OCEAN_ROUTE"}   # IsMapTypeOutdoors
+
+def escape_warp(path, last):
+    """Where Dig or an Escape Rope comes out after walking `path`: before the last door that
+    led in from the open air, whatever caves and floors followed (UpdateEscapeWarp,
+    src/overworld.c). `last` is the answer before this walk."""
+    out = lambda m: R.maps()[m]["map_type"] in _GAME_OUTDOORS
+    for i, (a, b) in enumerate(zip(path, path[1:])):
+        if b[0] in SCRIPTED_ESCAPE and a[0] != b[0]: last = SCRIPTED_ESCAPE[b[0]]
+        elif a[0] != b[0] and out(a[0]) and not out(b[0]) and a[0] != "ViridianForest":
+            m, x, y = a
+            south = i and path[i - 1][0] == m and path[i - 1][2] < y      # walked in facing down
+            if (x, y) in WD.grid(m).warp_tiles and not south: y += 1
+            last = (m, x, y)
+    return last
+
+def dig_out(route):
+    """Dig or an Escape Rope for every walk out of a cave or building it shortens, in place:
+    the order of the stops stays. solve() prices only a cave with one door, since where the
+    others drop you hangs on the way in; on the finished route that is known. It also sets
+    down each hop solve() made at the door really come in by. -> steps saved."""
+    cones, t2c, saved = aggro_cones(), {v: k for k, v in R.trainer_tiles().items()}, 0
+    legs = lambda p: [[m, x, y] for m, x, y in corners(p)]
+    opened, fought, here, last = set(), set(), None, None
+    ropes = 0
+    for st in route:
+        stage, steps = st["stage"], st["steps"]
+        for k, s in enumerate(steps):
+            path, had = s["path"], s.get("dig")
+            if (stage >= DIG_STAGE and path and here and last and not (s.get("fly") or s.get("teleport") or s.get("digFly"))
+                    and not s.get("boulderPaths") and R.maps()[here[0]].get("allow_escaping")):
+                gates, goal = gates_before(steps, k, opened), tuple(path[-1])
+                # a Mansion walk hangs on its switches, which a stored path no longer shows
+                fixed = goal[0] in WD.MANSION_FLOORS or bool(s.get("presses"))
+                p = draw_gated(tuple(last), goal, stage, gates)
+                foot = draw_gated(here, goal, stage, gates) if had and here[0] not in WD.MANSION_FLOORS else None
+                walk = len(foot) - 1 if foot and _clears(foot, fought, cones, t2c) else INF if had else s["walk"]
+                if had and goal[0] in WD.MANSION_FLOORS:
+                    # drawn through its switches already: it only sets off at the door's step
+                    if tuple(path[0]) != tuple(last) and path[0][0] == last[0]:
+                        s.update(path=[list(last)] + path, walk=s["walk"] + 1); saved -= 1
+                elif p and not fixed and _clears(p, fought | {(s.get("enc") or "").split(":")[-1]}, cones, t2c) \
+                        and len(p) - 1 + DIG_COST < walk:
+                    saved += s["walk"] - (len(p) - 1 + DIG_COST)
+                    s.update(path=legs(p), walk=len(p) - 1 + DIG_COST, dig=last[0])
+                elif had and foot and walk < INF:
+                    saved += s["walk"] - walk
+                    s.update(path=legs(foot), walk=walk); del s["dig"]
+            if s.get("dig") and tuple(s["path"][0]) != tuple(last or ()):
+                raise RuntimeError(f"stage {stage}: no safe walk to {s['what']} from where Dig comes out, {last}")
+            if had or s.get("dig") or s.get("digFly"):
+                note = re.sub(r"\s*Use Dig \(or an Escape Rope\) — you pop straight out to .*?no fight wants it\.", "", s.get("note") or "")
+                if s.get("dig"):
+                    how = (f"Use an Escape Rope (you have {ropes} left from the way here; Dig does the same)" if ropes else
+                           "Use Dig (TM28, from Cerulean's Rocket grunt, on anyone along), or an Escape Rope (¥550 at a Poké Mart)")
+                    note = f"{how}: you come out in {G.pretty_location(s['dig'])}, then walk on. {note}".strip()
+                if s.get("dig") or s.get("digFly"): ropes = max(0, ropes - 1)
+                if note: s["note"] = note
+                else: s.pop("note", None)
+            if s["kind"] in ("item", "hidden") and s["what"] == "Escape Rope": ropes += 1
+            if s["kind"] == "trainer": fought.add((s.get("enc") or "").split(":")[-1])
+            last = escape_warp(s["path"], last)
+            # Mr. Fuji takes the player from the top of his Tower to his house (warpTo)
+            if s["path"]: here = tuple(s.get("warpTo") or s["path"][-1])
+        st["stepTotal"] = sum(s["walk"] for s in steps)
+        for s in steps:
+            tok = gate_token({**s, "x": s["at"][0], "y": s["at"][1]})
+            if tok: opened.add(tok)
+    return saved
+
 def main():
     print("routing the whole game...", flush=True)
     out = solve()
+    dug = int(dig_out(out["stages"]))
+    print(f"  Dig and Escape Ropes, from the door last come in by: {dug} steps saved")
+    out["stepTotal"] -= dug
+    out["stepTotal"] -= int(teleport_back(out["stages"]))
     out["renewables"] = ambient_renewables()
     with open(f"{OUT}/route.json", "w") as f:
         json.dump(out, f)

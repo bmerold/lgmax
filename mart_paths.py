@@ -19,12 +19,20 @@ import tour as T
 import world as WD
 
 
+def pad(a, b):
+    """Is a -> b a warp inside one map (Saffron's Gym, Silph Co)?"""
+    g, here = WD.grid(a[0]), WD._const_to_folder()
+    return any((x, y) == a[1:] and here.get(to) == a[0] and w.isdigit() and int(w) < len(g.warps)
+               and g.warps[int(w)][:2] == b[1:] for x, y, to, w in g.warps)
+
+
 def tiles(path):
     """Every tile of a corner-point path, in order; a ledge hop's includes the ledge, since the
-    hop is two steps long (world.neighbours)."""
+    hop is two steps long (world.neighbours). A warp pad has no tiles between it and where it
+    lands: the walk from Saffron's shop was once drawn straight across the Gym's walls."""
     out = []
     for p in map(tuple, path):
-        if out and out[-1][0] == p[0]:
+        if out and out[-1][0] == p[0] and not pad(out[-1], p):
             m, x, y = out[-1]
             n = max(abs(p[1] - x), abs(p[2] - y))
             out += [(m, x + (p[1] - x) * t // n, y + (p[2] - y) * t // n) for t in range(1, n)]

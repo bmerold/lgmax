@@ -241,6 +241,24 @@ def _pre_evo(species):
         _PRE = {ev["to"]: frm for frm, evs in E.EVOS.items() for ev in evs}
     return _PRE.get(species)
 
+def _form_from(species):
+    """The lowest level `species` can be raised at as itself. A level evolution sets it, and a
+    trade or a stone after one keeps it (Kadabra at 16, so Alakazam too). A form the route
+    catches wild is raised from its catch level, so only one it raises (P.RAISED) or that no
+    grass holds is held to this."""
+    pre = _pre_evo(species)
+    if not pre: return 0
+    here = min((P.evolve_level(pre, species, ev["param"]) for ev in E.EVOS[pre]
+                if ev["to"] == species and ev["method"].startswith("LEVEL")), default=0)
+    if here and species not in P.RAISED: return 0
+    return max(here, _raised_from(pre))
+
+def _raised_from(species):
+    pre = _pre_evo(species)
+    if not pre: return 0
+    return max(min((P.evolve_level(pre, species, ev["param"]) for ev in E.EVOS[pre]
+                    if ev["to"] == species and ev["method"].startswith("LEVEL")), default=0), _raised_from(pre))
+
 _MEDIAN = {}
 def _level_value(table, species, lv):
     """The table's value for `species` (or, below its evolution level, its
@@ -249,8 +267,8 @@ def _level_value(table, species, lv):
     sp = species
     # The itineraries are made before the route, with a wild Dragonair to fight from its catch
     # level down; one the route raises instead is still a Dratini there, and gains as one.
-    while sp in P.RAISED and lv < min((P.evolve_level(_pre_evo(sp), sp, ev["param"]) for ev in E.EVOS[_pre_evo(sp)]
-                                       if ev["to"] == sp), default=0):
+    # So is one that can't be this form yet: a Lv 10 Alakazam is an Abra, which knows Teleport alone.
+    while _pre_evo(sp) and lv < _form_from(sp):
         sp = _pre_evo(sp)
     while sp:
         v = table.get(E.SPECIES[sp]["name"], {}).get(lv)
@@ -266,6 +284,16 @@ def grind_turns(species, frm, to):
     """Turns to grind `species` from level frm up to level to."""
     tpl = _turns_per_level()
     return sum(_level_value(tpl, species, lv) for lv in range(max(1, int(frm)), int(to)))
+
+def turns_per_xp(species, level):
+    """The grinding one point of experience saves `species` at `level`, in turns' worth of
+    real time: what a share of a trainer's knockout is worth to one that is behind. The time
+    and not the battle turns alone, since finding each wild Pokemon and going to heal is most
+    of a grind, and a switch in a trainer battle costs neither."""
+    import training as T      # here: training.py reads this module's inputs at import
+    g = E.SPECIES[species]["growthRate"]
+    step = T.exp_at_level(g, level + 1) - T.exp_at_level(g, level)
+    return grind_seconds(species, level, level + 1) / T.SEC_PER_TURN / max(1, step)
 
 # ------------------------------------------------------------------ grind time
 # The same itineraries priced in real seconds (training.py's effective time per

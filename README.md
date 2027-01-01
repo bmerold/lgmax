@@ -73,7 +73,7 @@ anonymous key, a conflict-resolving merge, no account and no tracking.
 | | |
 |---|---|
 | **Encounters** | 923 encounters (gym leaders, the Elite Four and Champion fought twice, 566 trainer battles including VS Seeker rematches, 319 wild areas), each solved for which level-appropriate Pokémon clears it fastest, with per-opponent counters |
-| **Section parties** | the smallest party that clears each section, simulated end to end **with no items** — HP and PP spent across the whole stretch, HMs carried, and a running list of what to keep levelled for later. Sections are cut at every full heal (a Pokémon Center walked past, or an in-dungeon healing spot), so a PP bar never quietly spans a heal |
+| **Section parties** | the smallest party that clears each section, simulated end to end **with no items** (a core six may use a Potion or an Ether where the guide says so) — HP and PP spent across the whole stretch, HMs carried, and a running list of what to keep levelled for later. Sections are cut at every full heal (a Pokémon Center walked past, or an in-dungeon healing spot), so a PP bar never quietly spans a heal |
 | **TM plan** | 43 of the 49 TMs exist in exactly one copy; this decides who gets each one, judged over the whole run rather than the first fight it helps |
 | **Choices** | starter, fossil, Fighting Dojo, Eevee stone, Game Corner prize — each ranked over whole evolution lines |
 | **Training** | per species, where to grind it fastest at every level to 100, and which move to use against each wild Pokémon there — effective time modelled down to walking, fishing casts and Center trips. Two itineraries: **in-journey** (only what you've reached) and **post-game** (everything unlocked) |
@@ -143,6 +143,8 @@ amended commit so the page never piles up in history).
 | `optimize.py` | per-encounter optimizer (scalar screen → exact turn DP), double-battle model |
 | `stones.py` | which evolution stones a run must buy, and which found ones its other evolutions wait for |
 | `celadon.py` | when the route is in Celadon before a section needs something, and the money in hand there |
+| `field_bag.py` | the bag a core six uses on the route: when a Potion or an Ether is worth it, and which are in hand by then |
+| `candies.py` | where the Rare Candies found on the way go: the dearest last levels before the League |
 | `healing.py` | the Potions, Antidotes and League items to buy at each shop on the way, from the run's own fights played out with real rolls |
 | `economy.py` | income by stage, per run, vs the run's purchases, each at the Celadon visit that makes it |
 | `world.py` | the game as one walkable graph: every tile, ledge, spin floor, warp, ferry and elevator, stage-gated |
@@ -263,10 +265,8 @@ See `docs/` for the working notes behind each of these.
   walks a double's two foes one at a time under Gen 3's free Shift switches.
 - Handovers are searched two segments deep; the party builder is greedy, so individual section
   numbers are not monotonic in the size of the candidate pool.
-- **Teleport and Fly are modelled as a return to the *nearest open* Pokémon Center**, not the exact
-  one the game would send you to. Because the route heals as it passes each Center, the nearest open
-  one is almost always that spot anyway. Teleport is treated like an optional HM — a spare slot or a
-  dedicated carrier takes it, never a sacrificed attack.
+- **Teleport is used only to return to the Center last healed at**, where the route has just
+  walked away from it (back to Cerulean from Bill's house). The party always has an Abra for it.
 
 ## How the page loads
 

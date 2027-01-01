@@ -1066,8 +1066,22 @@ def _dungeon_regions():
             if d.startswith(_CLOSED_PREFIXES) or d.endswith("_Elevator"): continue
             try: wt = grid(d).warps[int(w.get("dest_warp_id", "0"))]
             except (ValueError, IndexError): continue
-            mouths[r].add((d, wt[0], wt[1]))       # where that warp lands you
+            # Dig comes out at the last door from the open air (UpdateEscapeWarp,
+            # src/overworld.c), so past a building in between: from the Rocket Hideout to
+            # Celadon's street, not to the Game Corner's floor
+            outs = [(d, wt[0], wt[1])] if is_outdoors(d) else _street_doors(d)
+            mouths[r].update(outs or [(d, wt[0], wt[1])])
     return {n: find(n) for n in esc}, dict(mouths)
+
+def _street_doors(building):
+    """The outdoor tiles a building's own doors open on."""
+    folder, out = _const_to_folder(), []
+    for w in R.maps()[building].get("warp_events", []):
+        d = folder.get(w.get("dest_map", ""))
+        if d and is_outdoors(d):
+            try: out.append((d, *grid(d).warps[int(w.get("dest_warp_id", "0"))][:2]))
+            except (ValueError, IndexError): continue
+    return out
 
 @functools.lru_cache(maxsize=1)
 def _dungeon_mouths():
