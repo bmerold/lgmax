@@ -4718,8 +4718,6 @@ def _folk(m, n):
     rows = _people.get(m, [])
     there = {tuple(r[3:5]) for r in rows if _npc_there(r, n)}
     return there - pace, {tuple(r[3:5]) for r in rows} - there
-# The Copycat's door, shut by a grunt until Silph Co. is won: the route goes in before (issue 243).
-_DOOR_SHUT = ("SaffronCity", 22, 15)
 def _walk_faults(stops):
     """Play one run's stops, [(kind, map, path, trainer or None, the route's own path, hop, waits,
     stage, where the route's step ends)] -> ([(stop, fault)], {stop: (x, y, last stop the trainer is still there at)})."""
@@ -4751,7 +4749,7 @@ def _walk_faults(stops):
             if n:
                 if at in stand.values(): bad.append((j, "through a trainer who walked up", at))
                 elif any(w[1:3] == (x, y) and w[5] and w not in stand and w[1:3] not in _folk(m, due)[1] for w in crowd): bad.append((j, "through a trainer in their place", at))
-                elif (x, y) in _folk(m, due)[0] and n < len(way) - 1 and at != _DOOR_SHUT and not any(w[1:3] == (x, y) for w in crowd):
+                elif (x, y) in _folk(m, due)[0] and n < len(way) - 1 and not any(w[1:3] == (x, y) for w in crowd):
                     bad.append((j, "through somebody standing there", at))
                 if not loads:
                     fault, slide = _bad_move(way[n - 1][:3], at, stage, slide)
