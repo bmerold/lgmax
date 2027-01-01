@@ -4950,9 +4950,9 @@ def _step_done(until, hp, maxhp):
     """Is a step over at this HP? 1: the bar is no longer green; 2: it is red; 3: 1 HP."""
     return hp <= 1 if until == 3 else _bar_colour(hp, maxhp) < 3 if until == 1 else _bar_colour(hp, maxhp) < 2 if until == 2 else False
 # The type pairs with no effect, read here from the game's own table (gTypeEffectiveness,
-# src/battle_main.c) and not from the engine: engine.damage_rolls hands Night Shade,
-# Seismic Toss, Sonic Boom and Dragon Rage their set amount before it looks at a type,
-# so a check through it would agree with the planner whatever either did.
+# src/battle_main.c) and not from the engine: engine.damage_rolls once handed Night Shade,
+# Seismic Toss, Sonic Boom and Dragon Rage their set amount without looking at a type,
+# and a check through it would agree with the planner whatever either did.
 _NO_EFFECT = {(a, b) for a, b in re.findall(r"TYPE_(\w+), TYPE_(\w+), TYPE_MUL_NO_EFFECT", open(os.path.join(
     os.environ.get("LGMAX_POKEFIRERED", os.path.expanduser("~/pokefirered")), "src/battle_main.c")).read())}
 def _step_safe(sp, top, moves, move, wild, level, until, stage=None):
@@ -6012,6 +6012,26 @@ check("a weakening step is offered only where its top roll is under every HP the
       not _safe_bad and _WEAKEN.TO_YELLOW not in _tb and _WEAKEN.TO_YELLOW in _ts
       and set(_WEAKEN.safe_untils(_scy["species"], 25, _scy["moves"], "MOVE_FALSE_SWIPE", "SPECIES_ARTICUNO", (50,))) == {_WEAKEN.TO_ONE_HP},
       f"{_safe_bad[:3]} Thunderbolt {sorted(_tb)} Thunder Shock {sorted(_ts)}")
+# The same for the engine, which every fight goes through: `typecalc` comes first in each of
+# these scripts (data/battle_scripts_1.s), so an immune type takes nothing, and nothing else
+# about the types changes the amount.
+_SET_MOVES = {m for m, r in E.MOVES.items() if r["effect"] in _SET_AMOUNT - {"FALSE_SWIPE"}}
+_set_bad, _set_none = [], 0
+for _sp in sorted(E.SPECIES):
+    if not E.SPECIES[_sp].get("types"): continue
+    _tgt = E.make_mon(_sp, 30, moves=[])
+    if _tgt["ability"] == "WONDER_GUARD": continue     # its own rule, in abilities.py
+    _usr = E.make_mon("SPECIES_MEW", 30, moves=[])
+    for _mvx in sorted(_SET_MOVES):
+        _none = any((E.MOVES[_mvx]["type"], t) in _NO_EFFECT for t in E.SPECIES[_sp]["types"])
+        _set_none += _none
+        _pr = E.move_profile(_usr, _tgt, _mvx)
+        _amount = {"DRAGON_RAGE": 40, "SONICBOOM": 20, "SUPER_FANG": max(1, _tgt["stats"]["hp"] // 2)}.get(E.MOVES[_mvx]["effect"], 30)
+        if (set(E.damage_rolls(_usr, _tgt, _mvx)) != {0 if _none else _amount} or _pr["immune"] != _none
+                or (_O.scalar_damage(_usr, _tgt, _mvx, {}) > 0) == _none):
+            _set_bad.append((_mvx, _sp))
+check("a set-damage move (Seismic Toss, Night Shade, Sonic Boom, Dragon Rage, Psywave, Super Fang) does nothing to a type immune to it and its full amount to any other",
+      len(_SET_MOVES) >= 6 and _set_none > 0 and not _set_bad, f"{_set_none} immune pairs; wrong: {_set_bad[:4]}")
 # The planner's weakening against the battle played out (_play_policy, seeded): the HP
 # it ends on, how often it ends at or under half, the uses and turns it takes and how
 # often a hitter faints, for one step, two steps, a stand-in and False Swipe.
@@ -6829,15 +6849,45 @@ check("no fight a section counts as cleared leaves the whole party fainted", not
       f"{len(_all_down)}: {_all_down[:4]}")
 # The same in a core six's League replays, whose wins set its level: a Weezing whose Explosion
 # takes the last foe down with it has lost where it is the last one, and won where another stands.
-def _explodes_with(*others):
+def _explodes_with(*others, leave=False):
     foe = {"name": "the last foe", "id": "the last foe", "kind": "elite4", "location": "", "items": [],
            "_mons": [E.make_mon("SPECIES_RATTATA", 5)]}
     team = [_SEC.Member(E.make_mon(sp, 60), [mv]) for sp, mv in (("SPECIES_WEEZING", "MOVE_EXPLOSION"), *others)]
-    return _SEC.replays({"team": team, "battles": [foe], "badges": _SEC.O.badges_for(_K.TAC.LEAGUE_STAGE), "heal_idx": [], "carry": None,
-                         "stage": _K.TAC.LEAGUE_STAGE})(0)
+    z = {"team": team, "battles": [foe], "badges": _SEC.O.badges_for(_K.TAC.LEAGUE_STAGE), "heal_idx": [], "carry": None,
+         "stage": _K.TAC.LEAGUE_STAGE}
+    if leave: _SEC.LAST_SOLVE.update(z); return None
+    return _SEC.replays(z)(0)
 _alone, _helped = _explodes_with(), _explodes_with(("SPECIES_MAGIKARP", "MOVE_SPLASH"))
 check("a core six's League replay that ends with the last of both sides down is a loss",
       _alone["faints"] == 1 and not _alone["won"] and _helped["won"], f"{_alone} {_helped}")
+# And in the League tab's own replays (league_sets.clear_rate), whose share won is a row's rate.
+import league_sets as _LSR
+def _tab_rate(*others):
+    was_solve, was_clears = dict(_SEC.LAST_SOLVE), _LSR._clears
+    def solved(*_a):
+        _SEC.LAST_SOLVE.clear(); _explodes_with(*others, leave=True)
+        return True, {}
+    _LSR._clears = solved
+    try: return _LSR.clear_rate((), "Squirtle", 60, {}, n=5)["rate"]
+    finally:
+        _LSR._clears = was_clears
+        _SEC.LAST_SOLVE.clear(); _SEC.LAST_SOLVE.update(was_solve)
+_tab_alone, _tab_helped = _tab_rate(), _tab_rate(("SPECIES_MAGIKARP", "MOVE_SPLASH"))
+check("a League-tab replay that ends with the last of both sides down is a loss",
+      _tab_alone == 0 and _tab_helped == 1, f"{_tab_alone} {_tab_helped}")
+# No fight, on the route or in the League tab, is won or worn down with a move its foe is
+# immune to (_NO_EFFECT, the game's own table). Hidden Power's type is the user's own.
+_mv_named, _sp_named = {m["name"]: m for m in E.MOVES.values()}, {m["name"]: m for m in E.SPECIES.values()}
+def _no_effect_on(move, opp):
+    m, o = _mv_named.get(move), _sp_named.get(opp)
+    return bool(m and o) and m["effect"] != "HIDDEN_POWER" and any((m["type"], t) in _NO_EFFECT for t in o["types"])
+_useless = [(sk, int(st), x["by"], x["move"], x["opp"]) for sk, per in secs.items() for st, sec in per.items()
+            for e in (sec or {}).get("log", []) for x in e.get("steps", [])
+            if x.get("by") and x.get("turns", 0) > 0 and _no_effect_on(x["move"], x["opp"])]
+if os.path.exists(_lsp):
+    _useless += [("League tab", _st, _m["name"], _b[2], _b[0]) for _st, _r in _ls_rows for _m in _r.get("team", [])
+                 for _b in _m["beats"] if _b[3] >= 0 and _no_effect_on(_b[2], _b[0])]
+check("no fight is planned with a move that has no effect on the foe", not _useless, f"{len(_useless)}: {_useless[:4]}")
 check("no fainted member is credited with a KO it never landed", not _ghost_ko,
       str(_ghost_ko[:4]))
 check("a foe a fainted member leaves standing is always picked up or a wipe",

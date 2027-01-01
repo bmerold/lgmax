@@ -138,13 +138,11 @@ class Space:
         return hit
 
 # ------------------------------------------------------------------ rebuild a profile
-SPECIAL = set(E.FIXED_DAMAGE_EFFECTS) | E.LEVEL_DAMAGE_EFFECTS | {"SUPER_FANG"}
-
 def rolls(move, d):
     """The 16 damage rolls engine.damage_rolls returns, from its first roll.
     Fixed and level-based damage never rolls; everything else went through
     ApplyRandomDmgMultiplier, which is invertible from its r=0 value."""
-    if E.MOVES[move]["effect"] in SPECIAL:
+    if E.MOVES[move]["effect"] in E.SET_DAMAGE_EFFECTS:
         return [d] * 16
     if d == 0:
         return [0] * 16
@@ -167,7 +165,7 @@ def _move_stats(move, dn, dc, att_ability, def_ability, att_iv=PLAYER_IV):
     mv = E.MOVES[move]
     eff = mv["effect"]
     if eff in E.UNUSABLE_EFFECTS: return None
-    if dn == 0 and eff not in SPECIAL: return None
+    if dn == 0: return None
     cc = E.crit_chance(move, def_ability)
     hits = E.MULTI_HIT_EFFECTS.get(eff, 1.0)
     dist = {}

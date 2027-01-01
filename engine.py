@@ -262,6 +262,12 @@ def crit_chance(move_const, def_ability="NONE"):
 
 FIXED_DAMAGE_EFFECTS = {"DRAGON_RAGE": 40, "SONICBOOM": 20}
 LEVEL_DAMAGE_EFFECTS = {"LEVEL_DAMAGE", "PSYWAVE"}   # Night Shade / Seismic Toss / Psywave
+# Damage set without the power formula. Each script still runs `typecalc` first and only
+# clears the super/not very effective flags after it (BattleScript_EffectDragonRage,
+# EffectSonicboom, EffectLevelDamage, EffectPsywave, EffectSuperFang,
+# data/battle_scripts_1.s), so a resistance changes nothing and an immunity still stops the
+# move: Seismic Toss does nothing to a Ghost.
+SET_DAMAGE_EFFECTS = set(FIXED_DAMAGE_EFFECTS) | LEVEL_DAMAGE_EFFECTS | {"SUPER_FANG"}
 
 # Moves whose usefulness can't be represented as "pick it and hit every turn":
 # one-hit KOs (30% accuracy, fail on higher-level targets), moves that need the
@@ -499,9 +505,11 @@ def damage_rolls(attacker, defender, move_const, crit=False, badges=None):
     # A defender ability can zero the move before any damage math: Levitate
     # (Ground), Volt/Water Absorb, Flash Fire, Wonder Guard, Soundproof.
     mt = move_type_for(attacker, move_const)
+    mult = type_mult(mt, defender["types"])
     if A.negates_damage(defender.get("ability", "NONE"), mt, mv["power"],
-                        move_const, type_mult(mt, defender["types"])):
+                        move_const, mult):
         return [0] * 16
+    if mult == 0 and eff in SET_DAMAGE_EFFECTS: return [0] * 16
     if eff in FIXED_DAMAGE_EFFECTS: return [FIXED_DAMAGE_EFFECTS[eff]] * 16
     if eff in LEVEL_DAMAGE_EFFECTS: return [attacker["level"]] * 16
     if eff == "SUPER_FANG":
@@ -535,10 +543,9 @@ MULTI_HIT_EFFECTS = {"MULTI_HIT": 3.0, "DOUBLE_HIT": 2.0,
 def move_profile(attacker, defender, move_const, badges=None):
     """Full statistical profile of using one move against one target."""
     mv = MOVES[move_const]
-    special = set(FIXED_DAMAGE_EFFECTS) | LEVEL_DAMAGE_EFFECTS | {"SUPER_FANG"}
     if mv["effect"] in UNUSABLE_EFFECTS: return None
     rp = effective_power(attacker, defender, move_const)
-    if (rp is None or rp == 0) and mv["effect"] not in special:
+    if (rp is None or rp == 0) and mv["effect"] not in SET_DAMAGE_EFFECTS:
         return None
     mtype = move_type_for(attacker, move_const)
     eff_mult = type_mult(mtype, defender["types"])
@@ -546,7 +553,7 @@ def move_profile(attacker, defender, move_const, badges=None):
     # Soundproof) can make the move do nothing even when the type chart doesn't.
     negated = A.negates_damage(defender.get("ability", "NONE"), mtype,
                                mv["power"], move_const, eff_mult)
-    if (eff_mult == 0 or negated) and mv["effect"] not in special:
+    if eff_mult == 0 or negated:
         return {"move": move_const, "name": mv["name"], "immune": True,
                 "avg": 0.0, "avgNoCrit": 0.0, "avgPerTurn": 0.0,
                 "min": 0, "max": 0, "critMin": 0, "critMax": 0,

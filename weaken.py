@@ -213,11 +213,10 @@ def _top_hit(species, top, moves, move, wild, level, badges=(True, True)):
 # Rage), 20 (Sonic Boom), half the HP left (Super Fang). Each of their scripts still runs
 # `typecalc` first (BattleScript_EffectLevelDamage, EffectDragonRage, EffectSonicboom,
 # EffectSuperFang, data/battle_scripts_1.s), so Seismic Toss does nothing to a Gastly
-# and Night Shade nothing to a Ditto. engine.damage_rolls gives them their amount
-# whatever the types, so the catch planner asks the type chart itself.
+# and Night Shade nothing to a Ditto (engine.SET_DAMAGE_EFFECTS has the same rule).
 # False Swipe is offered without its damage being looked at, so it is asked here too (a
 # Normal move, nothing to a Ghost).
-SET_AMOUNT = frozenset(E.FIXED_DAMAGE_EFFECTS) | frozenset(E.LEVEL_DAMAGE_EFFECTS) | {"SUPER_FANG", "FALSE_SWIPE"}
+SET_AMOUNT = frozenset(E.SET_DAMAGE_EFFECTS) | {"FALSE_SWIPE"}
 
 
 def no_effect(move, wild):

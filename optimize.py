@@ -340,10 +340,6 @@ def scalar_damage(attacker, defender, move_const, badges):
     m = E.MOVES[move_const]
     eff = m["effect"]
     if eff in E.UNUSABLE_EFFECTS: return 0.0
-    if eff == "DRAGON_RAGE": return 40.0
-    if eff == "SONICBOOM": return 20.0
-    if eff in E.LEVEL_DAMAGE_EFFECTS: return float(attacker["level"])
-    if eff == "SUPER_FANG": return defender["stats"]["hp"] / 2.0
     mtype = E.move_type_for(attacker, move_const)
     mult = E.type_mult(mtype, defender["types"])
     if mult == 0: return 0.0
@@ -351,6 +347,10 @@ def scalar_damage(attacker, defender, move_const, badges):
     # Absorb, Flash Fire, Wonder Guard, Soundproof) — same check the full path uses.
     if E.A.negates_damage(defender.get("ability", "NONE"), mtype, m["power"], move_const, mult):
         return 0.0
+    # set damage: an immunity stops it, a resistance doesn't (E.SET_DAMAGE_EFFECTS)
+    if eff in E.FIXED_DAMAGE_EFFECTS: return float(E.FIXED_DAMAGE_EFFECTS[eff])
+    if eff in E.LEVEL_DAMAGE_EFFECTS: return float(attacker["level"])
+    if eff == "SUPER_FANG": return defender["stats"]["hp"] / 2.0
     d = E.base_damage(attacker, defender, move_const, False,
                       badges.get("atk", False), badges.get("def", False),
                       badges.get("spatk", False), badges.get("spdef", False))
