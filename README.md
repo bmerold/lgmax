@@ -152,7 +152,7 @@ amended commit so the page never piles up in history).
 | `wild_matchups.py` | every fight against a wild Pokémon, version-free (with and without badge boosts) |
 | `grind_space.py` | the per-area grind sweep rebuilt from the wild tables |
 | `training.py` | the grind calculator: fastest wild spot per species per level, real-time-modelled, survival-gated, in-journey and post-game; one pass for both versions |
-| `render_maps.py` | renders each section's maps to PNG from the decomp's tilesets/layouts, and pins every trainer and interacted NPC to the tile its object event stands on |
+| `render_maps.py` | renders each section's maps to PNG from the decomp's tilesets/layouts, and pins every trainer and interacted NPC to the tile its object event stands on; everyone else on a map comes from `npcs.py`, which reads from the scripts when the story brings them in or takes them away |
 | `sections.py` | two-pass per-section party optimizer + choice evaluation; pass 3 solves the core approach |
 | `core.py` | the core approach: one fixed six chosen backwards from the League, levelled by an XP ledger, specialists only where it can't clear |
 | `league_sets.py` | the League tab: which sixes clear the Elite Four, and at what shared level (hours; cached) |

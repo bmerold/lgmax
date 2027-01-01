@@ -1288,6 +1288,10 @@ def main():
             ow[_k] = base64.b64encode(open(_fp, "rb").read()).decode()
     ow_by_map = {mp: a for mp, a in (mapart.get("owByMap") or {}).items()
                  if mp in used_maps}
+    # everyone else on them: [sprite, height, width, x, y, from, until], from and until each 0
+    # or the stop that brings the change, [stage, name, map, x, y] (render_maps.everyone). Plain
+    # strings, as they are read against the stop rows, whichever pool those use.
+    people = {mp: a for mp, a in (mapart.get("people") or {}).items() if mp in used_maps}
 
     # ---- Pokédex: every species obtainable in a LeafGreen run, for the Dex tab.
     # [natNo, name, types, firstStage, source, kind, tradeOnly, evolvesFromName,
@@ -1458,7 +1462,7 @@ def main():
 
     payload = {"pool": pool, "stages": stages, "encounters": out_encs,
                "mapart": art, "sprites": sprites, "tpics": tpics,
-               "ow": ow, "owByMap": ow_by_map, "dex": dex,
+               "ow": ow, "owByMap": ow_by_map, "people": people, "dex": dex,
                "economy": economy, "levelTargets": level_targets,
                "catchByRate": catch_by_rate, "playbooks": playbooks,
                "itineraries": itineraries, "grindRange": _train.get("range", [5, 55]),

@@ -586,6 +586,9 @@ tr.loses{opacity:.62}
 .rpath{fill:none;stroke:#fff;stroke-width:5;stroke-linejoin:round;stroke-linecap:round;opacity:.55}
 .bpath{fill:none;stroke:#E8912B;stroke-width:4;stroke-dasharray:7 5;stroke-linejoin:round;stroke-linecap:round}
 .bpath-start{fill:#E8912B;stroke:#3a2400;stroke-width:1.5}
+/* a trainer's walk up to the player who came into their sight */
+.upath0,.upath{fill:none;stroke:#fff;stroke-width:5.5;stroke-linecap:round;stroke-linejoin:round}
+.upath{stroke:#D7263D;stroke-width:2.5}
 .pressmark{position:absolute;width:16px;height:16px;display:flex;align-items:center;justify-content:center;
   font-size:11px;line-height:1;color:#fff;background:#8b3fd6;border:1.5px solid #3a1d5c;border-radius:3px;
   box-shadow:0 1px 3px rgba(0,0,0,.45);z-index:2;pointer-events:auto}
@@ -1868,6 +1871,37 @@ const standsAt = (L, i, now) => {
   const up = (L.up || []).find(u => u[0] === i && now > i && now <= u[3]);
   return up ? [up[1], up[2]] : [L.rt[i][3], L.rt[i][4]];
 };
+/* Everybody else the game has on a map, by the map: [sprite, height, width, x, y, from, until]
+   (npcs.py). They are there once the stop `from` is done and until `until` is, each 0 for no
+   change or [section, name, map, x, y]. `now` is the stop of leg L being walked to. Whoever is at
+   one of the leg's own stops is drawn with its pin, so `others` leaves them out; `gone` holds the
+   tiles ("x,y") of the stops nobody is at now (Daisy up from the table, Bill still a Clefairy). */
+const peopleOn = (map, sec, d, L, now) => {
+  const all = (_vd().people || {})[map] || [];
+  if (!all.length) return {others: [], gone: new Set()};
+  const legs = legsOf(d).filter(Boolean), stops = legs.flatMap(l => l.rt || []);
+  const at = legs.slice(0, legs.indexOf(L)).reduce((n, l) => n + (l.rt || []).length, 0) + Math.max(now, 0);
+  const past = p => sec !== p[0] ? sec > p[0]
+    : stops.slice(0, at).some((s, i) => is(s, p) && !stops.slice(i + 1).some(t => is(t, p)));
+  const is = (s, p) => s[2] === p[2] && s[3] === p[3] && s[4] === p[4] && str(s[1]) === p[1];
+  const own = new Set((L.rt || []).filter(s => s[2] === map && (OWBYMAP[map] || {})[s[3] + "," + s[4]]).map(s => s[3] + "," + s[4]));
+  const tile = p => p[3] + "," + p[4], there = all.filter(p => OW[p[0]] && (!p[5] || past(p[5])) && !(p[6] && past(p[6])));
+  const taken = new Set(there.map(tile));
+  return {others: there.filter(p => !own.has(tile(p))), gone: new Set(all.map(tile).filter(t => own.has(t) && !taken.has(t)))};
+};
+const peopleHtml = (people, ox, oy) => people.map(p => `<img class="owsprite" alt="" aria-hidden="true"
+  src="data:image/png;base64,${OW[p[0]]}"
+  style="left:${(ox + p[3]) * 16 - (p[2] - 16) / 2}px;top:${(oy + p[4] + 1) * 16 - p[1]}px;width:${p[2]}px;height:${p[1]}px">`).join("");
+/* The way each trainer of leg L walks up to the player on seeing them: a line from their place
+   to the tile they stop at (the leg rows `up`, see standsAt). It is always straight. None from
+   one who has left (`gone`, see peopleOn). */
+const svgApproach = (L, map, gone) => (L.up || []).filter(u => L.rt[u[0]][2] === map && !gone.has(L.rt[u[0]][3] + "," + L.rt[u[0]][4])).map(u => {
+  const s = L.rt[u[0]], x0 = (s[3] + .5) * 16, y0 = (s[4] + .5) * 16, x1 = (u[1] + .5) * 16, y1 = (u[2] + .5) * 16;
+  const dx = Math.sign(x1 - x0), dy = Math.sign(y1 - y0);
+  // the head sits at the tile's edge, clear of the player's own line on the next one
+  const head = `${x1 - dx * 6 - dy * 5},${y1 - dy * 6 - dx * 5} ${x1 + dx * 3},${y1 + dy * 3} ${x1 - dx * 6 + dy * 5},${y1 - dy * 6 + dx * 5}`;
+  return ["upath0", "upath"].map(c => `<g class="${c}"><line x1="${x0}" y1="${y0}" x2="${x1}" y2="${y1}"/><polyline points="${head}"/></g>`).join("");
+}).join("");
 /* Choices the run makes once and keeps; the section parties are solved with
    these locked, so a single Eevee can't become a Vaporeon in one town and a
    Jolteon in the next. */
@@ -3316,12 +3350,14 @@ function renderSecPanel(id, leg){
         const svgs = members.map(c => {
           const [name, ox, oy] = c;
           const anc = OWBYMAP[name] || {};
+          const folk = peopleOn(name, id, d, L, nextIdx < 0 ? stops.length : nextIdx);
+          owHtml += peopleHtml(folk.others, ox, oy);
           (pinsByMap[name] || []).forEach(p => {
             nPins++;
             // the game's own graphic under the numbered pin: a sprite for the
             // trainer/NPC/item ball you interact with, its feet on the tile; a
             // ghost marker for a hidden item, which has no on-screen sprite.
-            const a = anc[p.art], spr = a && OW[a[0]];
+            const a = anc[p.art], spr = a && !folk.gone.has(p.art) && OW[a[0]];
             // a hidden item shows no sprite in-game, so its item ball is drawn
             // ghosted; both it and a real sprite are "art" the number badges above
             const ghost = !spr && p.kind === "hidden" && OW["ITEM_BALL"];
@@ -3346,13 +3382,14 @@ function renderSecPanel(id, leg){
           });
           const segs = segsByMap[name] || [];
           const nowSegs = nextRuns.filter(r => r[0] === name).map(r => r[1]);
-          if (!segs.length && !nowSegs.length) return "";
+          if (!segs.length && !nowSegs.length && !(L.up || []).length) return "";
           return `<g transform="translate(${ox * 16} ${oy * 16})">
             ${segs.map(cc => `<polyline class="rpath" points="${svgPath(cc)}"/>`).join("")}
             ${segs.map(cc => `<polyline class="rpath2" points="${svgPath(cc)}"/>`).join("")}
             ${segs.map(cc => svgArrows(cc)).join("")}
             ${nowSegs.map(cc => `<polyline class="rnow0" points="${svgPath(cc)}"/>`).join("")}
             ${nowSegs.map(cc => `<polyline class="rnow" points="${svgPath(cc)}"/>`).join("")}
+            ${svgApproach(L, name, folk.gone)}
           </g>`;
         }).join("");
         const clusterPins = members.flatMap(c => pinsByMap[c[0]] || [])
@@ -3392,7 +3429,7 @@ function renderSecPanel(id, leg){
             ${clusterPins.map(sideRow).join("")}${ambNote}</aside>` : ""}
           </div>`;
       }).join("")}
-      <div class="mapcaption">walk in black · your next stretch marches in green · pins numbered in walk order — they match the checklist</div>
+      <div class="mapcaption">walk in black · your next stretch marches in green · a red arrow is a trainer walking up to you · pins numbered in walk order — they match the checklist</div>
     </section>`;
   }
 
@@ -5095,12 +5132,14 @@ function renderPlayMap(ctx){
   let pins = "", owHtml = "";
   const anc = OWBYMAP[node.map] || {};
   const now = node.stop ? node.stopIdx : (L.rt || []).indexOf(node.st);
+  const folk = peopleOn(node.map, PLAY.sec, ctx.d, L, now);
+  owHtml += peopleHtml(folk.others, 0, 0);
   (L.rt || []).forEach((st, i) => {
     if (st[2] !== node.map) return;
     const [sx, sy] = standsAt(L, i, now);
     const key = stopKey(st);
     const cur = node.stop && node.stopIdx === i;
-    const a = anc[st[3] + "," + st[4]], spr = a && OW[a[0]];
+    const at = st[3] + "," + st[4], a = anc[at], spr = a && !folk.gone.has(at) && OW[a[0]];
     const ghost = !spr && str(st[0]) === "hidden" && OW["ITEM_BALL"];   // faded ball
     const artH = spr ? a[1] : 16;
     const artW = spr ? (a[2] || 16) : 16;   // see region map: width keeps aspect, centred on the tile
@@ -5140,6 +5179,7 @@ function renderPlayMap(ctx){
       ${dim.map(c => svgArrows(c)).join("")}
       ${node.seg ? `<polyline class="rnow0" points="${svgPath(node.seg)}"/>
                     <polyline class="rnow" points="${svgPath(node.seg)}"/>` : ""}
+      ${svgApproach(L, node.map, folk.gone)}
       ${bpaths.length ? `<defs><marker id="bh" markerWidth="12" markerHeight="12" refX="7" refY="4"
           orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#E8912B"/></marker></defs>
         ${bpaths.map(tr => `<polyline class="bpath" points="${svgPath(tr)}" marker-end="url(#bh)"/>`).join("")}
