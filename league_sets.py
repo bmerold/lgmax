@@ -600,6 +600,10 @@ def flags(six, starter, avail):
 # then a sample of the cached sixes is replayed through the full simulation, and
 # each must come out as cached. Only a result that fails either is recomputed.
 SAMPLE_PER_STARTER = 16     # cached sixes replayed per starter, spread over the clear levels
+# What a win is, as the cached rows counted it. A rule that moves only a few sixes can miss
+# the sample, so a listing made under another one is never kept: raise this with the rule.
+# 2: a fight that ends with the last of both sides down is a loss (sections.run_section).
+RULES = 2
 
 def _plan_names(plan):
     return {E.MOVES[mv]["name"]: [E.SPECIES[t]["name"] for t in h] for mv, h in plan.items()}
@@ -725,13 +729,13 @@ if __name__ == "__main__":
     tbl = {t: {lv: rows[lv] for lv in LEVELS} for t, rows in table.items()}
     name = lambda t: E.SPECIES[t]["name"]
     report = {"version": E.VERSION, "inputsHash": want, "levels": [LEVELS[0], LEVELS[-1]],
-              "starters": {}, "showPerCombo": SHOW_PER_COMBO}
+              "starters": {}, "showPerCombo": SHOW_PER_COMBO, "rules": RULES}
     screens = {}
     for st in starters:
         screens[st] = screened(st, table, tbl, foes, need[st], avail)
         print(f"[{st}] {len(screens[st][0])} sixes through L{screens[st][3]}; "
               f"{len(screens[st][4])} for the simulation", flush=True)
-    if cached and sorted(cached.get("starters", {})) == sorted(starters):
+    if cached and cached.get("rules") == RULES and sorted(cached.get("starters", {})) == sorted(starters):
         ok, n, why = still_stands(cached, screens, tbl, need, foes, seed=int(want[:8], 16))
         if ok:
             # keptBy: how this file came to carry a hash it wasn't computed under

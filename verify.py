@@ -1226,6 +1226,8 @@ if os.path.exists(_lsp):
     # inputs). Until then it passes only where this build chose to skip the League.
     import league_sets as _LS
     _ls_fresh = json.load(open(_lsp)).get("inputsHash") == _LS.inputs_hash()
+    check("a League listing that carries this code's hash was made under its rules (a fight that ends with both sides down is a loss)",
+          not _ls_fresh or json.load(open(_lsp)).get("rules") == _LS.RULES, "an older listing was kept")
     _ls_skipped = os.environ.get("LGMAX_LEAGUE") == "0"
     check("every League-tab member's moves are ones one Pokemon can hold at its level"
           + ("" if _ls_fresh else "  (League listing predates this code; rerun with #12)"),
